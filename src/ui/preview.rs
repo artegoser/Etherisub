@@ -2,10 +2,82 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
-use super::{ACCENT, Editor, MUTED, Open, PANEL, Property, button, rgb};
+use super::{ACCENT, Editor, LINE, MONO, MUTED, Open, PANEL, Property, button, icon_button, rgb};
 use crate::model::Cue;
 
 const BLACK: u32 = 0x090a0d;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 6.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct Camera {
+    zoom: f32,
+    center: Point<f32>,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            center: point(0.5, 0.5),
+        }
+    }
+}
+
+impl Camera {
+    fn frame(self, fit: Bounds<Pixels>) -> Bounds<Pixels> {
+        let size = size(fit.size.width * self.zoom, fit.size.height * self.zoom);
+        Bounds::new(
+            fit.center() - point(size.width * self.center.x, size.height * self.center.y),
+            size,
+        )
+    }
+
+    fn set_center(&mut self, center: Point<f32>) {
+        self.center = point(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0));
+    }
+
+    fn zoom_at(
+        &mut self,
+        factor: f32,
+        anchor: Point<Pixels>,
+        stage: Point<Pixels>,
+        frame: Bounds<Pixels>,
+    ) {
+        let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let scale = zoom / self.zoom;
+        let from_frame = anchor - frame.origin;
+        let from_stage = anchor - stage;
+        self.set_center(point(
+            from_frame.x / frame.size.width - from_stage.x / (frame.size.width * scale),
+            from_frame.y / frame.size.height - from_stage.y / (frame.size.height * scale),
+        ));
+        self.zoom = zoom;
+    }
+
+    fn project(
+        self,
+        raster: Bounds<Pixels>,
+        frame: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Bounds<Pixels> {
+        Bounds::new(
+            frame.origin + (bounds.origin - raster.origin) * self.zoom,
+            size(
+                bounds.size.width * self.zoom,
+                bounds.size.height * self.zoom,
+            ),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pan {
+    button: MouseButton,
+    origin: Point<Pixels>,
+    center: Point<f32>,
+    frame: Size<Pixels>,
+}
 
 #[derive(PartialEq)]
 pub(super) struct CaptionInk {
@@ -240,8 +312,8 @@ fn horizontal_anchor(alignment: u8) -> f64 {
 }
 
 fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
-    let w = (f32::from(bounds.size.width) - 30.0).max(1.0);
-    let h = (f32::from(bounds.size.height) - 28.0).max(1.0);
+    let w = (f32::from(bounds.size.width) - 12.0).max(1.0);
+    let h = (f32::from(bounds.size.height) - 12.0).max(1.0);
     let w = w.min(h * ratio);
     let h = w / ratio;
     Bounds::new(
@@ -290,17 +362,34 @@ impl Editor {
         let frame_bounds = self.preview_bounds.clone();
         let empty = self.media.is_none() && self.project.cues.is_empty() && !self.text_tool;
         let loading = self.loading;
+        let camera = self.camera;
         div()
             .size_full()
             .relative()
             .overflow_hidden()
             .bg(rgb(0x0e1115))
             .when(self.text_tool, |element| element.cursor_text())
+            .when(self.pan_tool || self.preview_pan.is_some(), |element| {
+                element.cursor(if self.preview_pan.is_some() {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+            })
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_preview_pan))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
+            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                if !empty && !loading {
+                    let amount = f32::from(event.delta.pixel_delta(px(34.0)).y);
+                    this.zoom_preview((amount * 0.006).exp(), event.position, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        let frame = fit(bounds, ratio);
+                        let raster = fit(bounds, ratio);
+                        let frame = camera.frame(raster);
                         area.set(bounds);
                         let frame_changed = frame_bounds.replace(frame) != frame;
                         let text: Vec<_> = captions
@@ -309,19 +398,26 @@ impl Editor {
                             .collect();
                         let mut renderer = renderer.borrow_mut();
                         let overlay = renderer.as_mut().and_then(|renderer| {
-                            renderer.render(&snapshot, time, frame, window).ok()
+                            renderer
+                                .render(&snapshot, time, raster, window)
+                                .ok()
+                                .map(|overlay| {
+                                    overlay.map(|(image, bounds)| {
+                                        (image, camera.project(raster, frame, bounds))
+                                    })
+                                })
                         });
                         let measurement =
                             renderer
                                 .as_ref()
                                 .and_then(|renderer| match snapshot.cues.as_slice() {
-                                    [cue] => renderer.ink_bounds(frame, window.scale_factor()).map(
-                                        |bounds| CaptionInk {
+                                    [cue] => renderer
+                                        .ink_bounds(raster, window.scale_factor())
+                                        .map(|bounds| CaptionInk {
                                             id: cue.id,
                                             text: cue.text.clone().into(),
-                                            bounds,
-                                        },
-                                    ),
+                                            bounds: camera.project(raster, frame, bounds),
+                                        }),
                                     _ => None,
                                 });
                         let mut ink = ink.borrow_mut();
@@ -332,9 +428,10 @@ impl Editor {
                         }
                         (frame, text, overlay)
                     },
-                    move |_, (frame, text, overlay), window, cx| {
-                        fill_rect(window, frame, rgb(BLACK));
-                        window.with_content_mask(Some(ContentMask { bounds: frame }), |window| {
+                    move |stage, (frame, text, overlay), window, cx| {
+                        let visible = frame.intersect(&stage);
+                        fill_rect(window, visible, rgb(BLACK));
+                        window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
                             if let Some(picture) = picture {
                                 let _ = window.paint_image(
                                     frame,
@@ -370,6 +467,9 @@ impl Editor {
                 .size_full(),
             )
             .when_some(inline, |preview, editor| preview.child(editor))
+            .when(!empty && !loading, |preview| {
+                preview.child(self.preview_controls(cx))
+            })
             .when(self.text_tool, |preview| {
                 preview.child(
                     div()
@@ -439,6 +539,116 @@ impl Editor {
             )
     }
 
+    fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top(px(10.0))
+            .right(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .p(px(3.0))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded(px(6.0))
+            .bg(rgb(PANEL))
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(icon_button(
+                "preview-pan",
+                "arrows-move",
+                "Pan video (middle-drag)",
+                self.pan_tool,
+                true,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_inline(false, window, cx);
+                    this.pan_tool = !this.pan_tool;
+                    if this.pan_tool {
+                        this.text_tool = false;
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(icon_button(
+                "preview-zoom-out",
+                "zoom-out",
+                "Zoom video out",
+                false,
+                true,
+                cx.listener(|this, _, _, cx| {
+                    this.zoom_preview(0.8, this.preview_area.get().center(), cx);
+                }),
+            ))
+            .child(
+                div()
+                    .w(px(42.0))
+                    .text_center()
+                    .font_family(MONO)
+                    .text_color(rgb(MUTED))
+                    .text_size(px(11.0))
+                    .child(format!("{:.0}%", self.camera.zoom * 100.0)),
+            )
+            .child(icon_button(
+                "preview-zoom-in",
+                "zoom-in",
+                "Zoom video in",
+                false,
+                true,
+                cx.listener(|this, _, _, cx| {
+                    this.zoom_preview(1.25, this.preview_area.get().center(), cx);
+                }),
+            ))
+            .child(icon_button(
+                "preview-fit",
+                "arrows-maximize",
+                "Fit",
+                false,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.camera = Camera::default();
+                    cx.notify();
+                }),
+            ))
+    }
+
+    fn zoom_preview(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        let frame = self.preview_bounds.get();
+        if frame.size.width > px(0.0) && frame.size.height > px(0.0) {
+            self.camera
+                .zoom_at(factor, anchor, self.preview_area.get().center(), frame);
+            cx.notify();
+        }
+    }
+
+    fn begin_preview_pan(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let frame = self.preview_bounds.get();
+        if frame.size.width <= px(0.0) || frame.size.height <= px(0.0) {
+            return;
+        }
+        self.finish_inline(false, window, cx);
+        self.focus.focus(window);
+        self.preview_pan = Some(Pan {
+            button: event.button,
+            origin: event.position,
+            center: self.camera.center,
+            frame: frame.size,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn finish_preview_pan(&mut self, button: MouseButton, cx: &mut Context<Self>) {
+        if self.preview_pan.is_some_and(|pan| pan.button == button) {
+            self.preview_pan = None;
+            cx.notify();
+        }
+    }
+
     fn inline_layout(&self, cue: &Cue, window: &Window) -> (TextLayout, Bounds<Pixels>) {
         let frame = self.preview_bounds.get();
         let shaped = shape(
@@ -462,7 +672,7 @@ impl Editor {
         let bounds = ink
             .map_or(shaped.bounds, |ink| shaped.bounds.union(&ink))
             .dilate(px(5.0))
-            .intersect(&frame);
+            .intersect(&frame.intersect(&self.preview_area.get()));
         (layout, bounds)
     }
 
@@ -471,7 +681,7 @@ impl Editor {
         let area = self.preview_area.get();
         self.inline_bounds.set(bounds);
         self.inline_input.update(cx, |input, _| {
-            input.place(layout, self.preview_bounds.get())
+            input.place(layout, self.preview_bounds.get().intersect(&area))
         });
         div()
             .absolute()
@@ -571,6 +781,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pan_tool || (event.modifiers.shift && event.modifiers.alt) {
+            self.begin_preview_pan(event, window, cx);
+            return;
+        }
         let frame = self.preview_bounds.get();
         if !contains(frame, event.position) {
             if !self.text_tool {
@@ -651,6 +865,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(pan) = self.preview_pan {
+            let delta = point - pan.origin;
+            self.camera.set_center(gpui::point(
+                pan.center.x - delta.x / pan.frame.width,
+                pan.center.y - delta.y / pan.frame.height,
+            ));
+            cx.notify();
+            return;
+        }
         let Some(drag) = self.preview_drag else {
             return;
         };
@@ -683,5 +906,27 @@ impl Editor {
         self.note_change(cx);
         self.inspector
             .sync(self.cue(), self.time, false, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Camera;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn zoom_keeps_the_image_point_under_the_pointer() {
+        let fitted = Bounds::new(point(px(100.0), px(50.0)), size(px(800.0), px(450.0)));
+        let cursor = point(px(320.0), px(260.0));
+        let mut camera = Camera::default();
+        camera.zoom_at(2.0, cursor, fitted.center(), camera.frame(fitted));
+        let zoomed = camera.frame(fitted);
+        assert_eq!(zoomed.size.width, px(1600.0));
+        let x_before = (cursor.x - fitted.left()) / fitted.size.width;
+        let x_after = (cursor.x - zoomed.left()) / zoomed.size.width;
+        let y_before = (cursor.y - fitted.top()) / fitted.size.height;
+        let y_after = (cursor.y - zoomed.top()) / zoomed.size.height;
+        assert!((x_before - x_after).abs() < 1e-6);
+        assert!((y_before - y_after).abs() < 1e-6);
     }
 }

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use gpui::{prelude::*, *};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::{
     Root, Sizable, TITLE_BAR_HEIGHT, Theme, ThemeMode, TitleBar, window_paddings,
 };
@@ -46,6 +47,12 @@ const MONO: &str = "monospace";
 
 actions!(etherisub, [Undo, Redo]);
 const KEY_CONTEXT: &str = "Etherisub";
+const HEADER_HEIGHT: f32 = 46.0;
+const STATUS_HEIGHT: f32 = 25.0;
+const MIN_EDITOR_WIDTH: f32 = 510.0;
+const MIN_PROPERTIES_WIDTH: f32 = 236.0;
+const MIN_TIMELINE_HEIGHT: f32 = 128.0;
+const MIN_PLAYER_HEIGHT: f32 = 285.0;
 
 pub fn run(path: Option<PathBuf>) {
     Application::new()
@@ -176,6 +183,9 @@ struct Editor {
     context_cue: Option<u64>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
+    camera: preview::Camera,
+    pan_tool: bool,
+    preview_pan: Option<preview::Pan>,
     ass_preview: Rc<RefCell<Option<ass_render::Renderer>>>,
     inspector: Inspector,
     time: f64,
@@ -257,6 +267,9 @@ impl Editor {
             context_cue: None,
             graph_range: None,
             preview_drag: None,
+            camera: Default::default(),
+            pan_tool: false,
+            preview_pan: None,
             ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new().ok())),
             inspector: Inspector::new(window, cx),
             time: 0.0,
@@ -859,6 +872,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.finish_inline(false, window, cx);
+        self.camera = preview::Camera::default();
+        self.preview_pan = None;
         let path = path.canonicalize().unwrap_or(path);
         if self
             .embedded
@@ -1137,6 +1152,9 @@ impl Editor {
                 "space" => self.toggle_play(window, cx),
                 "t" => {
                     self.text_tool = !self.text_tool;
+                    if self.text_tool {
+                        self.pan_tool = false;
+                    }
                     cx.notify();
                 }
                 "left" => self.seek(
@@ -1265,7 +1283,7 @@ impl Editor {
         div()
             .flex()
             .items_center()
-            .h(px(46.0))
+            .h(px(HEADER_HEIGHT))
             .px(px(14.0))
             .gap(px(7.0))
             .flex_none()
@@ -1400,15 +1418,16 @@ impl Editor {
                     .text_size(px(11.0))
                     .child(format!("F {}", self.project.frame(self.time))),
             )
-            .child(div().flex_1())
-            .when_some(width, |element, label| {
-                element.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
-                        .child(label),
-                )
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .children(width),
+            )
             .child(icon_button(
                 "text-tool",
                 "typography",
@@ -1419,6 +1438,9 @@ impl Editor {
                     this.finish_inline(false, window, cx);
                     this.focus.focus(window);
                     this.text_tool = !this.text_tool;
+                    if this.text_tool {
+                        this.pan_tool = false;
+                    }
                     cx.notify();
                 }),
             ))
@@ -1494,15 +1516,25 @@ impl Render for Editor {
             && matches!(window.window_decorations(), Decorations::Client { .. });
         let paddings = window_paddings(window);
         let viewport = window.viewport_size();
-        let compact = viewport.width - paddings.left - paddings.right < px(1050.0);
-        let mut height = viewport.height - paddings.top - paddings.bottom;
-        if client_title_bar {
-            height -= TITLE_BAR_HEIGHT;
-        }
-        let height: f32 = height.into();
-        let preview_height = ((height - 70.0) * 5.0 / 9.0 - 42.0)
-            .min(height - 426.0)
-            .max(165.0);
+        let width = f32::from(viewport.width - paddings.left - paddings.right);
+        let compact = width < 1050.0;
+        let title_height = if client_title_bar {
+            TITLE_BAR_HEIGHT
+        } else {
+            px(0.0)
+        };
+        let workspace_height =
+            f32::from(viewport.height - paddings.top - paddings.bottom - title_height)
+                - HEADER_HEIGHT
+                - STATUS_HEIGHT;
+        let properties_width = (width * 0.30).clamp(
+            MIN_PROPERTIES_WIDTH,
+            (width - MIN_EDITOR_WIDTH).max(MIN_PROPERTIES_WIDTH),
+        );
+        let player_height = (workspace_height * 0.81).clamp(
+            MIN_PLAYER_HEIGHT,
+            (workspace_height - MIN_TIMELINE_HEIGHT).max(MIN_PLAYER_HEIGHT),
+        );
         let status = self
             .status
             .as_ref()
@@ -1546,6 +1578,7 @@ impl Render for Editor {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.preview_drag = None;
+                    this.finish_preview_pan(MouseButton::Left, cx);
                     this.finish_timeline_drag(MouseButton::Left, window, cx);
                     this.finish_audio_drag(window, cx);
                     if !this.typing_text && this.inline_edit.is_none() {
@@ -1558,6 +1591,7 @@ impl Render for Editor {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.preview_drag = None;
+                    this.finish_preview_pan(MouseButton::Left, cx);
                     this.finish_timeline_drag(MouseButton::Left, window, cx);
                     this.finish_audio_drag(window, cx);
                     if !this.typing_text && this.inline_edit.is_none() {
@@ -1569,12 +1603,14 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, _, window, cx| {
+                    this.finish_preview_pan(MouseButton::Middle, cx);
                     this.finish_timeline_drag(MouseButton::Middle, window, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Middle,
                 cx.listener(|this, _, window, cx| {
+                    this.finish_preview_pan(MouseButton::Middle, cx);
                     this.finish_timeline_drag(MouseButton::Middle, window, cx);
                 }),
             )
@@ -1599,50 +1635,89 @@ impl Render for Editor {
             })
             .child(self.header(client_title_bar, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .w(relative(2.0 / 3.0))
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .h(px(preview_height))
-                                    .flex_none()
-                                    .child(self.preview(window, cx)),
-                            )
-                            .child(self.transport(compact, cx))
-                            .child(self.time_ruler(cx))
-                            .child(self.waveform_view(cx))
-                            .child(self.workspace_tabs(cx))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(if self.tab == Tab::Timeline {
-                                        self.timeline(cx).into_any_element()
-                                    } else {
-                                        self.cue_list(cx).into_any_element()
-                                    })
-                                    .with_animation(
-                                        if self.tab == Tab::Timeline {
-                                            "show-timeline"
-                                        } else {
-                                            "show-cue-list"
-                                        },
-                                        Animation::new(Duration::from_millis(140))
-                                            .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
-                                        |element, progress| element.opacity(0.65 + progress * 0.35),
-                                    ),
-                            ),
-                    )
-                    .child(self.inspector_view(cx)),
+                div().flex_1().min_h_0().child(
+                    h_resizable("workspace-columns")
+                        .child(
+                            resizable_panel()
+                                .size(px(width - properties_width))
+                                .size_range(px(MIN_EDITOR_WIDTH)..Pixels::MAX)
+                                .child(
+                                    v_resizable("workspace-timeline")
+                                        .child(
+                                            resizable_panel()
+                                                .size(px(player_height))
+                                                .size_range(px(MIN_PLAYER_HEIGHT)..Pixels::MAX)
+                                                .child(
+                                                    div()
+                                                        .size_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_h_0()
+                                                                .child(self.preview(window, cx)),
+                                                        )
+                                                        .child(self.transport(compact, cx))
+                                                        .child(self.time_ruler(cx))
+                                                        .child(self.waveform_view(cx)),
+                                                ),
+                                        )
+                                        .child(
+                                            resizable_panel()
+                                                .size(px(workspace_height - player_height))
+                                                .size_range(px(MIN_TIMELINE_HEIGHT)..Pixels::MAX)
+                                                .child(
+                                                    div()
+                                                        .size_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(self.workspace_tabs(cx))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .flex_1()
+                                                                .min_h_0()
+                                                                .child(
+                                                                    if self.tab == Tab::Timeline {
+                                                                        self.timeline(cx)
+                                                                            .into_any_element()
+                                                                    } else {
+                                                                        self.cue_list(cx)
+                                                                            .into_any_element()
+                                                                    },
+                                                                )
+                                                                .with_animation(
+                                                                    if self.tab == Tab::Timeline {
+                                                                        "show-timeline"
+                                                                    } else {
+                                                                        "show-cue-list"
+                                                                    },
+                                                                    Animation::new(
+                                                                        Duration::from_millis(140),
+                                                                    )
+                                                                    .with_easing(|t| {
+                                                                        1.0 - (1.0 - t).powi(3)
+                                                                    }),
+                                                                    |element, progress| {
+                                                                        element.opacity(
+                                                                            0.65 + progress * 0.35,
+                                                                        )
+                                                                    },
+                                                                ),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(properties_width))
+                                .size_range(px(MIN_PROPERTIES_WIDTH)..Pixels::MAX)
+                                .child(self.inspector_view(cx)),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -1650,7 +1725,7 @@ impl Render for Editor {
                     .items_center()
                     .gap(px(16.0))
                     .px(px(13.0))
-                    .h(px(25.0))
+                    .h(px(STATUS_HEIGHT))
                     .flex_none()
                     .bg(rgb(PANEL))
                     .border_t_1()

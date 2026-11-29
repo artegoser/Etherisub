@@ -31,6 +31,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("icons/check.svg", "check"),
     tabler!("adjustments"),
     tabler!("arrows-maximize"),
+    tabler!("arrows-move"),
     tabler!("chart-bar"),
     tabler!("check"),
     tabler!("chevron-down"),

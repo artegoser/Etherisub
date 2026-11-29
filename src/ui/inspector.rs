@@ -656,7 +656,7 @@ impl Editor {
                 .into_any_element()
         };
         div()
-            .w(relative(1.0 / 3.0))
+            .size_full()
             .min_w_0()
             .flex()
             .flex_col()
