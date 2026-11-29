@@ -4,12 +4,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
-use gpui_component::menu::DropdownMenu;
 
 use crate::matroska::{self, SubtitleFormat, Track};
 use crate::video_export;
 
-use super::window_chrome::toolbar_button;
 use super::{Editor, MUTED, TEXT, button, file_picker, icon, unsaved};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -72,42 +70,12 @@ impl Default for RenderPrefs {
 }
 
 impl Editor {
-    pub(super) fn tracks_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tracks = self.info.as_ref()?.subtitles.clone();
-        if tracks.is_empty() {
-            return None;
-        }
-        let selected = self.embedded.as_ref().map(|track| track.index);
-        let target = cx.entity().downgrade();
-        Some(
-            toolbar_button("tracks", "list-details", "Tracks", cx)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for track in &tracks {
-                        let target = target.clone();
-                        let track = track.clone();
-                        let glyph = if selected == Some(track.index) {
-                            "check"
-                        } else {
-                            "file-text"
-                        };
-                        menu = menu.item(
-                            super::PopupMenuItem::new(track.label())
-                                .icon(icon(glyph))
-                                .on_click(move |_, window, cx| {
-                                    let track = track.clone();
-                                    let _ = target.update(cx, |editor, cx| {
-                                        editor.confirm_open_track(track, window, cx)
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element(),
-        )
-    }
-
-    fn confirm_open_track(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_open_track(
+        &mut self,
+        track: Track,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.media_job.is_some()
             || self
                 .embedded

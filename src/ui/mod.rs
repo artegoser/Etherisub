@@ -21,9 +21,7 @@ use anyhow::{Result, anyhow};
 use gpui::{prelude::*, *};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui_component::{
-    Root, Sizable, TITLE_BAR_HEIGHT, Theme, ThemeMode, TitleBar, window_paddings,
-};
+use gpui_component::{Root, Sizable, TITLE_BAR_HEIGHT, Theme, ThemeMode, window_paddings};
 use window_chrome::icon;
 
 use crate::debug_log;
@@ -49,7 +47,6 @@ const MONO: &str = "monospace";
 
 actions!(etherisub, [Undo, Redo]);
 const KEY_CONTEXT: &str = "Etherisub";
-const HEADER_HEIGHT: f32 = 46.0;
 const TRANSPORT_HEIGHT: f32 = 42.0;
 const STATUS_HEIGHT: f32 = 25.0;
 const MIN_EDITOR_WIDTH: f32 = 510.0;
@@ -1511,139 +1508,6 @@ impl Editor {
         window.prevent_default();
     }
 
-    fn header(&self, client_title_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_component::menu::DropdownMenu;
-        use window_chrome::toolbar_button;
-        let embedded = self.embedded.is_some();
-        let can_render =
-            self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
-        let target = cx.entity().downgrade();
-        let export = toolbar_button("export", "download", "Export", cx).dropdown_menu(
-            move |mut menu, _, _| {
-                for (label, format) in [
-                    ("Project (.ether)", Format::Project),
-                    ("SubRip (.srt)", Format::Srt),
-                    ("WebVTT (.vtt)", Format::Vtt),
-                    ("Advanced SubStation Alpha (.ass)", Format::Ass),
-                ] {
-                    let target = target.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = target.update(cx, |editor, cx| {
-                            editor.save(Save::Export(format), window, cx)
-                        });
-                    }));
-                }
-                if embedded {
-                    use crate::matroska::SubtitleFormat;
-                    menu = menu.separator();
-                    for format in [
-                        SubtitleFormat::Ass,
-                        SubtitleFormat::Srt,
-                        SubtitleFormat::Vtt,
-                    ] {
-                        let target = target.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(format!("Save in MKV as {}", format.label()))
-                                .icon(icon("device-floppy"))
-                                .on_click(move |_, window, cx| {
-                                    let _ = target.update(cx, |editor, cx| {
-                                        editor.save_track(Some(format), window, cx)
-                                    });
-                                }),
-                        );
-                    }
-                }
-                if can_render {
-                    let target = target.clone();
-                    menu = menu.separator().item(
-                        PopupMenuItem::new("Render video…")
-                            .icon(icon("video"))
-                            .on_click(move |_, window, cx| {
-                                let _ = target.update(cx, |editor, cx| {
-                                    editor.focus.focus(window);
-                                    editor.render_settings_open = true;
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            },
-        );
-        let name = self
-            .path
-            .as_deref()
-            .and_then(Path::file_stem)
-            .and_then(|name| name.to_str())
-            .unwrap_or("Untitled");
-        let mut title = self.embedded.as_ref().map_or_else(
-            || name.to_owned(),
-            |track| {
-                format!(
-                    "{} · Track {}",
-                    track
-                        .path
-                        .file_name()
-                        .unwrap_or(track.path.as_os_str())
-                        .to_string_lossy(),
-                    track.index
-                )
-            },
-        );
-        if self.dirty {
-            title.push_str(" •");
-        }
-        div()
-            .flex()
-            .items_center()
-            .h(px(HEADER_HEIGHT))
-            .px(px(14.0))
-            .gap(px(7.0))
-            .flex_none()
-            .bg(rgb(BASE))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .when(!client_title_bar, |header| {
-                header
-                    .child(
-                        div()
-                            .text_color(rgb(ACCENT))
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(16.0))
-                            .child("Etherisub"),
-                    )
-                    .child(div().h(px(18.0)).w(px(1.0)).bg(rgb(LINE)).mx(px(6.0)))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title),
-            )
-            .children(self.tracks_menu(cx))
-            .child(Self::open_button("media-toolbar", Open::Media, cx))
-            .child(Self::open_button("subtitles-toolbar", Open::Project, cx))
-            .child(
-                toolbar_button(
-                    "save",
-                    "device-floppy",
-                    if embedded {
-                        "Save track"
-                    } else {
-                        "Save project"
-                    },
-                    cx,
-                )
-                .w(px(122.0))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.save(Save::Project, window, cx);
-                })),
-            )
-            .child(export)
-    }
-
     fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let playing = self.clock.is_some();
         let width = self
@@ -1768,6 +1632,14 @@ impl Editor {
             ))
     }
 
+    fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.cue_list_revealed.set(None);
+            self.tab = tab;
+            cx.notify();
+        }
+    }
+
     fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -1786,8 +1658,7 @@ impl Editor {
                 self.tab == Tab::Timeline,
                 false,
                 cx.listener(|this, _, _, cx| {
-                    this.tab = Tab::Timeline;
-                    cx.notify();
+                    this.show_tab(Tab::Timeline, cx);
                 }),
             ))
             .child(icon_button(
@@ -1797,11 +1668,7 @@ impl Editor {
                 self.tab == Tab::Cues,
                 false,
                 cx.listener(|this, _, _, cx| {
-                    if this.tab != Tab::Cues {
-                        this.cue_list_revealed.set(None);
-                    }
-                    this.tab = Tab::Cues;
-                    cx.notify();
+                    this.show_tab(Tab::Cues, cx);
                 }),
             ))
             .child(div().flex_1())
@@ -1827,14 +1694,8 @@ impl Render for Editor {
             && window.window_bounds().get_bounds().size != viewport;
         let width = f32::from(viewport.width - paddings.left - paddings.right);
         let compact = width < 1050.0;
-        let title_height = if client_title_bar {
-            TITLE_BAR_HEIGHT
-        } else {
-            px(0.0)
-        };
         let workspace_height =
-            f32::from(viewport.height - paddings.top - paddings.bottom - title_height)
-                - HEADER_HEIGHT
+            f32::from(viewport.height - paddings.top - paddings.bottom - TITLE_BAR_HEIGHT)
                 - STATUS_HEIGHT;
         let properties_width = (width * 0.30).clamp(
             MIN_PROPERTIES_WIDTH,
@@ -1914,17 +1775,7 @@ impl Render for Editor {
                 this.move_timeline(event, window, cx);
                 this.move_audio_drag(event, window, cx);
             }))
-            .when(client_title_bar, |editor| {
-                editor.child(
-                    TitleBar::new().child(
-                        div()
-                            .text_color(rgb(TEXT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Etherisub"),
-                    ),
-                )
-            })
-            .child(self.header(client_title_bar, cx))
+            .child(self.window_bar(client_title_bar, cx))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-columns")
