@@ -186,10 +186,6 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                     character,
                     code: tags.to_owned(),
                 });
-                note(
-                    &mut warnings,
-                    "Inline ASS overrides were preserved for export",
-                );
                 continue;
             }
             for (tag, value) in tags_iter(tags) {
