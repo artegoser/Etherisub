@@ -52,6 +52,7 @@ pub enum Event {
 struct Request {
     sequence: u64,
     epoch: u64,
+    play_run: u64,
     time: f64,
     playing: bool,
 }
@@ -74,7 +75,6 @@ pub struct Media {
     frame: Arc<Mutex<Option<Event>>>,
     events: mpsc::Receiver<Event>,
     audio: Arc<Mutex<AudioBuffer>>,
-    _stream: Option<cpal::Stream>,
 }
 
 impl Media {
@@ -84,11 +84,6 @@ impl Media {
         let (send, events) = mpsc::channel();
         let frame = Arc::new(Mutex::new(None));
         let target_frame = frame.clone();
-        let (stream, rate) = match output_audio(Arc::clone(&audio)) {
-            Ok((stream, rate)) => (Some(stream), rate),
-            Err(_) => (None, 48_000),
-        };
-        let sound = stream.is_some();
         let worker_control = Arc::clone(&control);
         let worker_audio = Arc::clone(&audio);
         thread::spawn(move || {
@@ -112,22 +107,11 @@ impl Media {
                                 .send(Event::Warning(format!("Waveform unavailable: {error}")));
                         }
                     });
-                    if sound {
-                        let audio_control = Arc::clone(&worker_control);
-                        let audio_events = send.clone();
-                        thread::spawn(move || {
-                            if let Err(error) =
-                                audio_worker(&path, rate, &audio_control, &worker_audio)
-                            {
-                                let _ = audio_events.send(Event::Warning(format!(
-                                    "Audio playback unavailable: {error}"
-                                )));
-                            }
-                        });
-                    } else {
-                        let _ =
-                            send.send(Event::Warning("No audio output device is available".into()));
-                    }
+                    let audio_control = Arc::clone(&worker_control);
+                    let audio_events = send.clone();
+                    thread::spawn(move || {
+                        audio_worker(&path, &audio_control, &worker_audio, &audio_events);
+                    });
                 }
                 let video = info.video;
                 let _ = send.send(Event::Opened(info));
@@ -145,7 +129,6 @@ impl Media {
             events,
             frame,
             audio,
-            _stream: stream,
         }
     }
 
@@ -158,6 +141,9 @@ impl Media {
             if let Ok(mut audio) = self.audio.lock() {
                 audio.reset(request.epoch, time, playing);
             }
+        }
+        if playing && !request.playing {
+            request.play_run += 1;
         }
         request.playing = playing;
         self.control.wake.notify_all();
@@ -744,19 +730,22 @@ impl AudioBuffer {
     }
 }
 
-fn output_audio(buffer: Arc<Mutex<AudioBuffer>>) -> Result<(cpal::Stream, u32)> {
+fn output_audio(
+    buffer: Arc<Mutex<AudioBuffer>>,
+    failures: mpsc::SyncSender<cpal::StreamError>,
+) -> Result<(cpal::Stream, u32)> {
     let device = cpal::default_host()
         .default_output_device()
         .context("No audio device")?;
     let supported = device.default_output_config()?;
     let config = supported.config();
     let channels = usize::from(config.channels);
-    buffer.lock().unwrap().rate = config.sample_rate;
     fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
         device: &cpal::Device,
         config: &cpal::StreamConfig,
         channels: usize,
         buffer: Arc<Mutex<AudioBuffer>>,
+        failures: mpsc::SyncSender<cpal::StreamError>,
     ) -> Result<cpal::Stream> {
         Ok(device.build_output_stream(
             config,
@@ -767,32 +756,70 @@ fn output_audio(buffer: Arc<Mutex<AudioBuffer>>) -> Result<(cpal::Stream, u32)> 
                     output.fill(T::EQUILIBRIUM);
                 }
             },
-            |error| eprintln!("Audio output: {error}"),
+            move |error| {
+                let _ = failures.try_send(error);
+            },
             None,
         )?)
     }
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => build::<f32>(&device, &config, channels, buffer)?,
-        cpal::SampleFormat::F64 => build::<f64>(&device, &config, channels, buffer)?,
-        cpal::SampleFormat::I16 => build::<i16>(&device, &config, channels, buffer)?,
-        cpal::SampleFormat::U16 => build::<u16>(&device, &config, channels, buffer)?,
-        cpal::SampleFormat::I32 => build::<i32>(&device, &config, channels, buffer)?,
-        cpal::SampleFormat::U32 => build::<u32>(&device, &config, channels, buffer)?,
+        cpal::SampleFormat::F32 => build::<f32>(&device, &config, channels, buffer, failures)?,
+        cpal::SampleFormat::F64 => build::<f64>(&device, &config, channels, buffer, failures)?,
+        cpal::SampleFormat::I16 => build::<i16>(&device, &config, channels, buffer, failures)?,
+        cpal::SampleFormat::U16 => build::<u16>(&device, &config, channels, buffer, failures)?,
+        cpal::SampleFormat::I32 => build::<i32>(&device, &config, channels, buffer, failures)?,
+        cpal::SampleFormat::U32 => build::<u32>(&device, &config, channels, buffer, failures)?,
         _ => anyhow::bail!("Unsupported audio output sample format"),
     };
-    stream.play()?;
     Ok((stream, config.sample_rate))
 }
 
 fn audio_worker(
     path: &Path,
-    rate: u32,
     control: &Control,
-    shared: &Mutex<AudioBuffer>,
-) -> Result<()> {
+    shared: &Arc<Mutex<AudioBuffer>>,
+    events: &mpsc::Sender<Event>,
+) {
+    let mut attempted = 0;
+    loop {
+        let request = control.request.lock().unwrap();
+        let request = control
+            .wake
+            .wait_while(request, |request| {
+                !control.stopped() && (!request.playing || request.play_run == attempted)
+            })
+            .unwrap();
+        if control.stopped() {
+            return;
+        }
+        attempted = request.play_run;
+        drop(request);
+        if let Err(error) = play_audio(path, control, shared) {
+            let _ = events.send(Event::Warning(format!(
+                "Audio output stopped: {error:#}. Pause and play to retry."
+            )));
+        }
+    }
+}
+
+fn play_audio(path: &Path, control: &Control, shared: &Arc<Mutex<AudioBuffer>>) -> Result<()> {
+    // The platform can report the same failed poll repeatedly until its stream
+    // is dropped. Give the worker one error and let it close the device.
+    let (report, failures) = mpsc::sync_channel(1);
+    let (stream, rate) = output_audio(Arc::clone(shared), report)?;
     let mut audio = AudioReader::open(path, rate)?;
+    {
+        let request = control.request.lock().unwrap();
+        let mut buffer = shared.lock().unwrap();
+        buffer.rate = rate;
+        buffer.reset(request.epoch, request.time, request.playing);
+    }
+    stream.play()?;
     let (mut epoch, mut eof) = (0, false);
     while !control.stopped() {
+        if let Ok(error) = failures.try_recv() {
+            return Err(error.into());
+        }
         let request = *control.request.lock().unwrap();
         if request.epoch != epoch {
             epoch = request.epoch;
