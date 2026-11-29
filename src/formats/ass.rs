@@ -298,10 +298,6 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                                 character,
                                 code: format!("\\{tag}{value}"),
                             });
-                            note(
-                                &mut warnings,
-                                "Some ASS overrides were preserved for export",
-                            );
                         }
                     }
                 }
