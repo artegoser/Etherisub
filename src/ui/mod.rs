@@ -8,7 +8,6 @@ mod inline_text;
 mod inspector;
 mod media_workflows;
 mod pane_cursor;
-mod pointer_motion;
 mod preview;
 mod scrolling;
 mod timeline;
@@ -401,7 +400,7 @@ impl Editor {
                 editor.finish_history();
             }
             if !window.is_window_active() {
-                editor.finish_property_scrub(window, cx);
+                editor.finish_property_scrub(cx);
                 editor.cue_range = None;
                 editor.wheel_scroll.cancel();
                 editor.cue_list_thumb.cancel();
@@ -455,7 +454,7 @@ impl Editor {
         }
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
-        self.finish_property_scrub(window, cx);
+        self.finish_property_scrub(cx);
         self.typing_text = false;
         window.focus(&self.focus);
         self.preview_drag = None;
@@ -1180,7 +1179,7 @@ impl Editor {
         self.finish_preview_pan(button, cx);
         self.finish_timeline_drag(button, window, cx);
         if button == MouseButton::Left {
-            self.finish_property_scrub(window, cx);
+            self.finish_property_scrub(cx);
             self.finish_cue_range(event.position.x, window, cx);
             self.preview_drag = None;
             self.finish_audio_drag(window, cx);
@@ -1533,7 +1532,7 @@ impl Editor {
             return;
         }
         if key.key == "escape" && self.inspector.scrubbing() {
-            self.finish_property_scrub(window, cx);
+            self.finish_property_scrub(cx);
             cx.stop_propagation();
             return;
         }
@@ -1847,7 +1846,7 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.wheel_scroll.cancel();
-                this.finish_property_scrub(window, cx);
+                this.finish_property_scrub(cx);
                 this.cue_range = None;
                 debug_log::event(
                     "pointer.down",
@@ -1991,31 +1990,30 @@ impl Render for Editor {
                 self.preview_area.clone(),
                 size(px(width), px(workspace_height)),
             ))
-            .when(self.inspector.scrubbing(), |root| {
-                let hide = self.inspector.hides_cursor();
+            .child({
+                let scrubbing = self.inspector.scrubbing();
                 let editor = cx.entity().downgrade();
-                root.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            if hide {
-                                window.set_window_cursor_style(CursorStyle::None);
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        if scrubbing {
+                            window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                        }
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture
+                                && let Some(editor) = editor.upgrade()
+                                && editor.read(cx).inspector.scrubbing()
+                                && editor.update(cx, |editor, cx| {
+                                    editor.move_property_scrub(event, window, cx)
+                                })
+                            {
+                                cx.stop_propagation();
                             }
-                            window.on_mouse_event(
-                                move |event: &MouseMoveEvent, phase, window, cx| {
-                                    if phase == DispatchPhase::Capture {
-                                        let _ = editor.update(cx, |editor, cx| {
-                                            editor.move_property_scrub(event, window, cx);
-                                        });
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            );
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
+                        });
+                    },
                 )
+                .absolute()
+                .size_full()
             })
     }
 }

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
 use gpui_component::IndexPath;
@@ -8,7 +8,6 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::{Disableable, Sizable};
 
-use super::pointer_motion::PointerMotion;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::{ACCENT, ACCENT_BG, BASE, Editor, LINE, MONO, MUTED, PANEL, TEXT, button, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
@@ -53,6 +52,37 @@ struct ValueDrag {
     property: Property,
     cue: u64,
     value: f64,
+    x: Pixels,
+    edge: Option<Edge>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+    Left,
+    Right,
+}
+
+impl Edge {
+    fn at(x: Pixels, previous_x: Pixels, width: Pixels, current: Option<Self>) -> Option<Self> {
+        let margin = px(12.0).min(width / 4.0);
+        if x <= margin && (x < previous_x || x == previous_x && current == Some(Self::Left)) {
+            Some(Self::Left)
+        } else if x >= width - margin
+            && (x > previous_x || x == previous_x && current == Some(Self::Right))
+        {
+            Some(Self::Right)
+        } else {
+            None
+        }
+    }
+
+    fn delta(self, elapsed: Duration) -> f64 {
+        let distance = elapsed.as_secs_f64() * 300.0;
+        match self {
+            Self::Left => -distance,
+            Self::Right => distance,
+        }
+    }
 }
 
 pub struct Inspector {
@@ -65,17 +95,12 @@ pub struct Inspector {
     scroll: ScrollHandle,
     thumb: ScrollThumb,
     value_drag: Option<ValueDrag>,
-    pointer: PointerMotion,
-    pointer_poll: Option<Task<()>>,
+    edge_repeat: Option<Task<()>>,
 }
 
 impl Inspector {
     pub(super) fn scrubbing(&self) -> bool {
         self.value_drag.is_some()
-    }
-
-    pub(super) fn hides_cursor(&self) -> bool {
-        self.pointer.hides_cursor()
     }
 
     pub(super) fn cancel_scroll_drag(&self) {
@@ -206,8 +231,7 @@ impl Inspector {
             scroll: ScrollHandle::new(),
             thumb: Default::default(),
             value_drag: None,
-            pointer: PointerMotion::default(),
-            pointer_poll: None,
+            edge_repeat: None,
         }
     }
 
@@ -276,14 +300,7 @@ impl Inspector {
                 Field::Layer => cue.layer.to_string(),
                 Field::Actor => cue.layout.actor.clone(),
                 Field::Effect => cue.layout.effect.clone(),
-                Field::Value(property) => {
-                    let value = cue.sample(property, time);
-                    if property.is_percent() {
-                        format!("{:.2}", value * 100.0)
-                    } else {
-                        format!("{value:.2}")
-                    }
-                }
+                Field::Value(property) => format_value(property, cue.sample(property, time)),
             };
             if input.read(cx).value().as_str() != value {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -322,35 +339,11 @@ impl Editor {
             property,
             cue: cue.id,
             value: cue.sample(property, self.time),
+            x: event.position.x,
+            edge: None,
         });
         self.focus.focus(window);
         self.choose_property(property, cx);
-        let relative = self.inspector.pointer.start(window, event.position);
-        crate::debug_log::event(
-            "scrub.start",
-            format_args!("{property:?} relative={relative}"),
-        );
-        if relative {
-            self.inspector.pointer_poll = Some(cx.spawn_in(window, async move |editor, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(8))
-                        .await;
-                    let keep_polling = editor.update_in(cx, |editor, window, cx| {
-                        if let Some(delta) = editor.inspector.pointer.poll() {
-                            editor.apply_property_scrub(delta, window, cx);
-                            true
-                        } else {
-                            editor.finish_property_scrub(window, cx);
-                            false
-                        }
-                    });
-                    if !matches!(keep_polling, Ok(true)) {
-                        break;
-                    }
-                }
-            }));
-        }
         cx.stop_propagation();
         window.prevent_default();
     }
@@ -360,24 +353,61 @@ impl Editor {
         event: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if !self.inspector.scrubbing() {
-            return;
+    ) -> bool {
+        let Some(drag) = self.inspector.value_drag.as_mut() else {
+            return false;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_property_scrub(cx);
+            return false;
         }
-        if event.pressed_button == Some(MouseButton::Left) {
-            let delta = self.inspector.pointer.motion(event.position);
-            self.apply_property_scrub(delta, window, cx);
-        } else {
-            self.finish_property_scrub(window, cx);
+
+        let width = window.viewport_size().width;
+        let x = event.position.x;
+        let previous = std::mem::replace(&mut drag.x, x);
+        let inside = |x: Pixels| x.clamp(px(0.0), width);
+        let delta = f64::from(f32::from(inside(x) - inside(previous)));
+        let edge = Edge::at(x, previous, width, drag.edge);
+        if edge != drag.edge {
+            drag.edge = edge;
+            self.inspector.edge_repeat = edge.map(|edge| {
+                cx.spawn_in(window, async move |editor, cx| {
+                    let executor = cx.background_executor().clone();
+                    let delay = Duration::from_millis(140);
+                    let mut previous = Instant::now() + delay;
+                    executor.timer(delay).await;
+                    loop {
+                        executor.timer(Duration::from_millis(16)).await;
+                        let now = Instant::now();
+                        let delta = edge.delta(now.saturating_duration_since(previous));
+                        previous = now;
+                        if !matches!(
+                            editor.update_in(cx, |editor, window, cx| {
+                                editor.apply_property_scrub(delta, window, cx)
+                            }),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                    }
+                })
+            });
         }
+        self.apply_property_scrub(delta, window, cx);
+        true
     }
 
-    fn apply_property_scrub(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_property_scrub(
+        &mut self,
+        delta: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(drag) = self.inspector.value_drag.as_mut() else {
-            return;
+            return false;
         };
         if delta == 0.0 || self.selected != Some(drag.cue) {
-            return;
+            return false;
         }
         let property = drag.property;
         let step = if property.is_percent() {
@@ -389,23 +419,27 @@ impl Editor {
         };
         let next = property.clamp(drag.value + delta * step);
         if next == drag.value {
-            return;
+            return false;
         }
         drag.value = next;
-        crate::debug_log::event("scrub.value", format_args!("{property:?} {next:.3}"));
         self.set_value(property, next, cx);
-        self.inspector
-            .sync(self.cue(), self.time, false, window, cx);
+        if let Some(cue) = self.cue() {
+            for edited in std::iter::once(property)
+                .chain((property == Property::Width).then_some(Property::X))
+            {
+                let value = format_value(edited, cue.sample(edited, self.time));
+                let input = self.inspector.field(Field::Value(edited));
+                if input.read(cx).value().as_str() != value {
+                    input.update(cx, |state, cx| state.set_value(value, window, cx));
+                }
+            }
+        }
+        true
     }
 
-    pub(super) fn finish_property_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inspector.scrubbing() {
-            if let Some(delta) = self.inspector.pointer.poll() {
-                self.apply_property_scrub(delta, window, cx);
-            }
-            self.inspector.value_drag = None;
-            self.inspector.pointer.finish();
-            self.inspector.pointer_poll = None;
+    pub(super) fn finish_property_scrub(&mut self, cx: &mut Context<Self>) {
+        if self.inspector.value_drag.take().is_some() {
+            self.inspector.edge_repeat = None;
             self.finish_history();
             cx.notify();
         }
@@ -1163,4 +1197,30 @@ fn time_field(title: &'static str, input: Input) -> Div {
                 .child(title),
         )
         .child(input.small())
+}
+
+fn format_value(property: Property, value: f64) -> String {
+    let value = if property.is_percent() {
+        value * 100.0
+    } else {
+        value
+    };
+    format!("{value:.2}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edge, px};
+
+    #[test]
+    fn reaching_an_edge_repeats_until_direction_reverses() {
+        let at = |x, previous, edge| Edge::at(px(x), px(previous), px(800.0), edge);
+        assert_eq!(at(798.0, 760.0, None), Some(Edge::Right));
+        assert_eq!(at(798.0, 798.0, Some(Edge::Right)), Some(Edge::Right));
+        assert_eq!(at(797.0, 798.0, Some(Edge::Right)), None);
+        assert_eq!(at(2.0, 20.0, None), Some(Edge::Left));
+        assert_eq!(at(2.0, 2.0, Some(Edge::Left)), Some(Edge::Left));
+        assert_eq!(at(3.0, 2.0, Some(Edge::Left)), None);
+        assert_eq!(at(2.0, 2.0, None), None);
+    }
 }
