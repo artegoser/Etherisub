@@ -1,0 +1,1078 @@
+use gpui::{prelude::*, *};
+
+use super::drawing::{contains, diamond, fill_rect, label, line, offset};
+use super::{
+    ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, button,
+};
+use crate::model::{Cue, Keyframe, Property, Value, timecode};
+
+pub(super) const GUTTER: f32 = 126.0;
+const RULER: f32 = 27.0;
+const LANE: f32 = 21.0;
+const CUE_LANES: usize = 3;
+const GRAPH_TOP: f32 = RULER + LANE * CUE_LANES as f32 + 7.0;
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub start: f64,
+    pub span: f64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            span: 10.0,
+        }
+    }
+}
+
+impl View {
+    pub fn end(self) -> f64 {
+        self.start + self.span
+    }
+
+    pub fn fit(&mut self, duration: f64) {
+        self.start = 0.0;
+        self.span = (duration * 1.02).max(10.0);
+    }
+
+    pub fn zoom(&mut self, factor: f64, anchor: f64) {
+        let anchor = anchor.clamp(self.start, self.end());
+        let fraction = (anchor - self.start) / self.span;
+        self.span = (self.span * factor).clamp(0.25, 172_800.0);
+        self.start = (anchor - self.span * fraction).max(0.0);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Axis {
+    pub view: View,
+    pub bounds: Bounds<Pixels>,
+}
+
+impl Axis {
+    pub(super) fn width(self) -> f64 {
+        f64::from(f32::from(self.bounds.size.width - px(GUTTER))).max(1.0)
+    }
+
+    pub(super) fn start_x(self) -> Pixels {
+        self.bounds.origin.x + px(GUTTER)
+    }
+
+    pub(super) fn x(self, time: f64) -> Pixels {
+        self.start_x() + px(((time - self.view.start) / self.view.span * self.width()) as f32)
+    }
+
+    pub(super) fn time(self, x: Pixels) -> f64 {
+        self.view.start + f64::from(f32::from(x - self.start_x())) / self.width() * self.view.span
+    }
+
+    pub(super) fn y(self, y: f32) -> Pixels {
+        self.bounds.origin.y + px(y)
+    }
+
+    pub(super) fn audio_rect(self) -> Bounds<Pixels> {
+        Bounds::new(
+            point(self.start_x(), self.bounds.top()),
+            size(px(self.width() as f32), self.bounds.size.height),
+        )
+    }
+}
+
+#[derive(Clone)]
+struct Clip {
+    id: u64,
+    start: f64,
+    end: f64,
+    text: String,
+    lane: usize,
+}
+
+fn clips(mut cues: Vec<&Cue>, view: View) -> Vec<Clip> {
+    cues.retain(|cue| cue.end >= view.start && cue.start <= view.end());
+    let mut last = [f64::NEG_INFINITY; CUE_LANES];
+    cues.into_iter()
+        .map(|cue| {
+            let lane = last
+                .iter()
+                .position(|end| *end <= cue.start)
+                .unwrap_or(CUE_LANES - 1);
+            last[lane] = last[lane].max(cue.end);
+            Clip {
+                id: cue.id,
+                start: cue.start,
+                end: cue.end,
+                text: cue.text.lines().next().unwrap_or_default().to_owned(),
+                lane,
+            }
+        })
+        .collect()
+}
+
+fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
+    let x = axis.x(clip.start).max(axis.start_x());
+    let end = axis.x(clip.end).min(axis.bounds.right());
+    let y = axis.y(RULER + 3.0 + clip.lane as f32 * LANE);
+    Bounds::new(point(x, y), size((end - x).max(px(2.0)), px(LANE - 3.0)))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Range {
+    min: f64,
+    max: f64,
+}
+
+impl Range {
+    fn from_project(cue: &Cue, property: Property, keys: &[Keyframe]) -> Self {
+        if property.is_color() {
+            let (min, max) =
+                keys.iter()
+                    .enumerate()
+                    .fold((0.0_f64, 1.0_f64), |(mut min, mut max), (i, key)| {
+                        for value in [key.curve.out[1], key.curve.incoming[1]] {
+                            let value = if i % 2 == 0 { value } else { 1.0 - value };
+                            min = min.min(value);
+                            max = max.max(value);
+                        }
+                        (min, max)
+                    });
+            let pad = (max - min) * 0.15;
+            return Self {
+                min: min - pad,
+                max: max + pad,
+            };
+        }
+        let base = keys
+            .first()
+            .map_or_else(|| cue.sample(property, cue.start), |key| key.value.scalar());
+        let (mut min, mut max) = keys
+            .iter()
+            .map(|key| key.value.scalar())
+            .fold((base, base), |(min, max), value| {
+                (min.min(value), max.max(value))
+            });
+        for pair in keys.windows(2) {
+            let a = pair[0].value.scalar();
+            let b = pair[1].value.scalar();
+            for value in pair[0].curve.control_values(a, b) {
+                min = min.min(value);
+                max = max.max(value);
+            }
+        }
+        let padding = ((max - min) * 0.16).max(if property.is_percent() { 0.04 } else { 2.0 });
+        Self {
+            min: min - padding,
+            max: max + padding,
+        }
+    }
+
+    fn y(self, axis: Axis, value: f64) -> Pixels {
+        let top = axis.y(GRAPH_TOP + 7.0);
+        let height = (axis.bounds.bottom() - px(12.0) - top).max(px(1.0));
+        top + height * ((self.max - value) / (self.max - self.min)) as f32
+    }
+
+    fn value(self, axis: Axis, y: Pixels) -> f64 {
+        let a = self.y(axis, self.min);
+        let b = self.y(axis, self.max);
+        self.max - f64::from(f32::from(y - b) / f32::from(a - b)) * (self.max - self.min)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TimelineDrag {
+    Seek,
+    Clip {
+        id: u64,
+        start: f64,
+        end: f64,
+        mouse_at: f64,
+        edge: i8,
+    },
+    Key {
+        index: usize,
+        range: Range,
+    },
+    Handle {
+        index: usize,
+        incoming: bool,
+        range: Range,
+    },
+}
+
+struct Graph<'a> {
+    cue: &'a Cue,
+    property: Property,
+    keys: &'a [Keyframe],
+    range: Range,
+    selected: Option<usize>,
+}
+
+impl<'a> Graph<'a> {
+    fn new(
+        cue: &'a Cue,
+        property: Property,
+        selected: Option<usize>,
+        drag: Option<TimelineDrag>,
+        view: Option<Range>,
+    ) -> Self {
+        let keys = cue
+            .tracks
+            .get(&property)
+            .map_or(&[][..], |track| track.keys.as_slice());
+        let range = match drag {
+            Some(TimelineDrag::Key { range, .. } | TimelineDrag::Handle { range, .. }) => range,
+            _ => view.unwrap_or_else(|| Range::from_project(cue, property, keys)),
+        };
+        Self {
+            cue,
+            property,
+            keys,
+            range,
+            selected,
+        }
+    }
+
+    fn value(&self, index: usize) -> f64 {
+        if self.property.is_color() {
+            (index % 2) as f64
+        } else {
+            self.keys[index].value.scalar()
+        }
+    }
+
+    fn point(&self, axis: Axis, key: usize) -> Point<Pixels> {
+        point(
+            axis.x(self.cue.start + self.keys[key].at),
+            self.range.y(axis, self.value(key)),
+        )
+    }
+
+    fn handle(&self, axis: Axis, index: usize, incoming: bool) -> Point<Pixels> {
+        let start = &self.keys[index];
+        let end = &self.keys[index + 1];
+        let curve = if incoming {
+            start.curve.incoming
+        } else {
+            start.curve.out
+        };
+        let at = self.cue.start + start.at + (end.at - start.at) * curve[0];
+        let a = self.value(index);
+        let b = self.value(index + 1);
+        let value = start.curve.control_values(a, b)[usize::from(incoming)];
+        point(axis.x(at), self.range.y(axis, value))
+    }
+
+    fn handles(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        (0..self.keys.len().saturating_sub(1))
+            .filter(|index| {
+                self.selected
+                    .is_some_and(|key| *index == key || *index + 1 == key)
+            })
+            .flat_map(|index| [(index, false), (index, true)])
+    }
+
+    fn paint(&self, axis: Axis, time: f64, window: &mut Window, cx: &mut App) {
+        let from = axis.x(self.cue.start).max(axis.start_x());
+        let to = axis.x(self.cue.end).min(axis.bounds.right());
+        if to > from {
+            fill_rect(
+                window,
+                Bounds::new(
+                    point(from, axis.y(GRAPH_TOP)),
+                    size(
+                        to - from,
+                        (axis.bounds.bottom() - axis.y(GRAPH_TOP)).max(px(0.0)),
+                    ),
+                ),
+                rgb(0x1c2b39),
+            );
+        }
+        for fraction in [0.0, 0.5, 1.0] {
+            let y = self.range.y(
+                axis,
+                self.range.min + fraction * (self.range.max - self.range.min),
+            );
+            line(
+                window,
+                point(axis.start_x(), y),
+                point(axis.bounds.right(), y),
+                LINE,
+                1.0,
+            );
+        }
+        if self.keys.is_empty() {
+            let y = self.range.y(
+                axis,
+                if self.property.is_color() {
+                    0.5
+                } else {
+                    self.cue.sample(self.property, time)
+                },
+            );
+            if to > from {
+                line(window, point(from, y), point(to, y), ACCENT, 1.0);
+            }
+            label(
+                window,
+                cx,
+                point(axis.start_x() + px(12.0), axis.y(GRAPH_TOP + 5.0)),
+                "Add keys to edit the curve",
+                11.0,
+                MUTED,
+                false,
+            );
+            return;
+        }
+        let first = self.point(axis, 0);
+        let last = self.point(axis, self.keys.len() - 1);
+        if first.x > from {
+            line(window, point(from, first.y), first, ACCENT, 1.6);
+        }
+        if last.x < to {
+            line(window, last, point(to, last.y), ACCENT, 1.6);
+        }
+        for index in 0..self.keys.len() - 1 {
+            let left = self.point(axis, index);
+            let right = self.point(axis, index + 1);
+            if right.x < axis.start_x() || left.x > axis.bounds.right() {
+                continue;
+            }
+            let mut path = PathBuilder::stroke(px(1.6));
+            path.move_to(left);
+            path.cubic_bezier_to(
+                right,
+                self.handle(axis, index, false),
+                self.handle(axis, index, true),
+            );
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(ACCENT));
+            }
+        }
+        for (index, incoming) in self.handles() {
+            let at = self.handle(axis, index, incoming);
+            line(
+                window,
+                self.point(axis, index + usize::from(incoming)),
+                at,
+                0x6596bd,
+                1.0,
+            );
+            fill_rect(
+                window,
+                Bounds::new(offset(at, -3.5, -3.5), size(px(7.0), px(7.0))),
+                rgb(ACCENT),
+            );
+        }
+        for (index, key) in self.keys.iter().enumerate() {
+            let at = self.point(axis, index);
+            if at.x >= axis.start_x() && at.x <= axis.bounds.right() {
+                diamond(
+                    window,
+                    at,
+                    6.0,
+                    if self.selected == Some(index) {
+                        PLAYHEAD
+                    } else {
+                        ACCENT
+                    },
+                );
+                if self.property.is_color() {
+                    let [r, g, b] = key.value.rgb();
+                    diamond(window, at, 3.5, u32::from_be_bytes([0, r, g, b]));
+                }
+            }
+        }
+    }
+}
+
+fn cue_rect(
+    window: &mut Window,
+    cx: &mut App,
+    bounds: Bounds<Pixels>,
+    clip: &Clip,
+    selected: bool,
+    compact: bool,
+) {
+    let fill_color = if selected { 0x2f5879 } else { 0x263d4d };
+    let border = if selected { ACCENT } else { 0x496171 };
+    window.paint_quad(quad(
+        bounds,
+        px(3.0),
+        rgb(fill_color),
+        px(1.0),
+        rgb(border),
+        BorderStyle::Solid,
+    ));
+    if bounds.size.width > px(26.0) {
+        let label = if clip.text.is_empty() {
+            format!("Cue {}", clip.id)
+        } else {
+            clip.text.clone()
+        };
+        let (size, y) = if compact { (9.0, 0.0) } else { (10.5, 1.5) };
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            super::drawing::label(
+                window,
+                cx,
+                offset(bounds.origin, 6.0, y),
+                label,
+                size,
+                TEXT,
+                false,
+            );
+        });
+    }
+}
+
+fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
+    let approx = axis.view.span * 93.0 / axis.width();
+    let power = 10.0_f64.powf(approx.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| power * m)
+        .find(|step| *step >= approx)
+        .unwrap_or(power);
+    let small = step / 5.0;
+    let start = (axis.view.start / small).ceil() as i64;
+    let end = (axis.view.end() / small).floor() as i64;
+    for i in start..=end {
+        let time = i as f64 * small;
+        let x = axis.x(time);
+        let major = i % 5 == 0;
+        let y = axis.y(if major { RULER - 9.0 } else { RULER - 5.0 });
+        line(
+            window,
+            point(x, y),
+            point(x, axis.y(RULER)),
+            MUTED,
+            if major { 0.9 } else { 0.5 },
+        );
+        if major {
+            let label = if step < 1.0 {
+                format!("{time:.2}s")
+            } else if time >= 60.0 {
+                format!("{:02}:{:02}", time as u64 / 60, time as u64 % 60)
+            } else {
+                format!("{time:.0}s")
+            };
+            label_at(window, cx, point(x + px(5.0), axis.y(2.0)), label);
+            line(
+                window,
+                point(x, axis.y(RULER)),
+                point(x, axis.bounds.bottom()),
+                LINE,
+                0.7,
+            );
+        }
+    }
+}
+
+fn label_at(window: &mut Window, cx: &mut App, at: Point<Pixels>, name: impl Into<SharedString>) {
+    label(window, cx, at, name, 10.5, MUTED, true);
+}
+
+fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
+    if time < axis.view.start || time > axis.view.end() {
+        return;
+    }
+    let x = axis.x(time);
+    let y = axis.y(top);
+    line(
+        window,
+        point(x, y),
+        point(x, axis.bounds.bottom()),
+        PLAYHEAD,
+        1.3,
+    );
+    if top < 1.0 {
+        let mut path = PathBuilder::fill();
+        path.move_to(point(x - px(5.0), y));
+        path.line_to(point(x + px(5.0), y));
+        path.line_to(point(x + px(5.0), y + px(7.0)));
+        path.line_to(point(x, y + px(12.0)));
+        path.line_to(point(x - px(5.0), y + px(7.0)));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, rgb(PLAYHEAD));
+        }
+    }
+}
+
+impl Editor {
+    pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = clips(self.project.sorted(), self.view);
+        let state = self.timeline_bounds.clone();
+        let view = self.view;
+        let time = self.time;
+        let selected = self.cue().cloned();
+        let property = self.property;
+        let key = self.key;
+        let drag = self.timeline_drag;
+        let graph_range = self.graph_range;
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(BASE))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::timeline_down))
+            .on_scroll_wheel(cx.listener(Self::scroll_timeline))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        state.set(bounds);
+                        Axis { view, bounds }
+                    },
+                    move |_, axis, window, cx| {
+                        let left = Bounds::new(
+                            axis.bounds.origin,
+                            size(px(GUTTER), axis.bounds.size.height),
+                        );
+                        fill_rect(window, left, rgb(PANEL));
+                        fill_rect(
+                            window,
+                            Bounds::new(
+                                point(axis.start_x(), axis.y(0.0)),
+                                size(px(axis.width() as f32), px(RULER)),
+                            ),
+                            rgb(PANEL),
+                        );
+                        label(
+                            window,
+                            cx,
+                            offset(axis.bounds.origin, 13.0, 5.0),
+                            "Time",
+                            11.0,
+                            MUTED,
+                            false,
+                        );
+                        label(
+                            window,
+                            cx,
+                            offset(axis.bounds.origin, 13.0, RULER + 8.0),
+                            "Subtitles",
+                            12.0,
+                            TEXT,
+                            false,
+                        );
+                        label(
+                            window,
+                            cx,
+                            offset(axis.bounds.origin, 13.0, GRAPH_TOP + 4.0),
+                            property.label(),
+                            11.0,
+                            ACCENT,
+                            false,
+                        );
+                        if property.is_color() {
+                            label(
+                                window,
+                                cx,
+                                offset(axis.bounds.origin, 13.0, GRAPH_TOP + 22.0),
+                                "Color easing",
+                                10.0,
+                                MUTED,
+                                false,
+                            );
+                        }
+                        for y in [RULER, GRAPH_TOP] {
+                            line(
+                                window,
+                                point(axis.bounds.left(), axis.y(y)),
+                                point(axis.bounds.right(), axis.y(y)),
+                                LINE,
+                                1.0,
+                            );
+                        }
+                        line(
+                            window,
+                            point(axis.start_x(), axis.bounds.top()),
+                            point(axis.start_x(), axis.bounds.bottom()),
+                            LINE,
+                            1.0,
+                        );
+                        window.with_content_mask(
+                            Some(ContentMask {
+                                bounds: axis.audio_rect(),
+                            }),
+                            |window| {
+                                ruler(axis, window, cx);
+                                let selected_id = selected.as_ref().map(|cue| cue.id);
+                                for clip in visible
+                                    .iter()
+                                    .filter(|clip| Some(clip.id) != selected_id)
+                                    .chain(
+                                        visible.iter().filter(|clip| Some(clip.id) == selected_id),
+                                    )
+                                {
+                                    cue_rect(
+                                        window,
+                                        cx,
+                                        clip_bounds(axis, clip),
+                                        clip,
+                                        Some(clip.id) == selected_id,
+                                        false,
+                                    );
+                                }
+                                if let Some(cue) = &selected {
+                                    let bounds = Bounds::new(
+                                        point(axis.start_x(), axis.y(GRAPH_TOP)),
+                                        size(
+                                            px(axis.width() as f32),
+                                            axis.bounds.bottom() - axis.y(GRAPH_TOP),
+                                        ),
+                                    );
+                                    window.with_content_mask(
+                                        Some(ContentMask { bounds }),
+                                        |window| {
+                                            Graph::new(cue, property, key, drag, graph_range)
+                                                .paint(axis, time, window, cx);
+                                        },
+                                    );
+                                } else {
+                                    label(
+                                        window,
+                                        cx,
+                                        point(axis.start_x() + px(12.0), axis.y(GRAPH_TOP + 5.0)),
+                                        "Select a cue to edit its animation",
+                                        11.0,
+                                        MUTED,
+                                        false,
+                                    );
+                                }
+                                playhead(axis, time, 0.0, window);
+                            },
+                        );
+                    },
+                )
+                .size_full(),
+            )
+            .when(self.graph_range.is_some(), |panel| {
+                panel.child(
+                    div()
+                        .absolute()
+                        .top(px(GRAPH_TOP + 25.0))
+                        .left(px(8.0))
+                        .child(button(
+                            "fit-curve-y",
+                            "Fit Y",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.graph_range = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(5.0))
+                    .left(px(9.0))
+                    .flex()
+                    .gap(px(3.0))
+                    .when(selected_for_buttons(self), |element| {
+                        element
+                            .child(button(
+                                "prev-key",
+                                "Prev",
+                                false,
+                                cx.listener(|this, _, window, cx| {
+                                    this.adjacent_key(false, window, cx)
+                                }),
+                            ))
+                            .child(button(
+                                "next-key",
+                                "Next",
+                                false,
+                                cx.listener(|this, _, window, cx| {
+                                    this.adjacent_key(true, window, cx)
+                                }),
+                            ))
+                    }),
+            )
+    }
+
+    fn scroll_timeline(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.view_transition = None;
+        let bounds = self.timeline_bounds.get();
+        let axis = Axis {
+            view: self.view,
+            bounds,
+        };
+        let delta = event.delta.pixel_delta(px(26.0));
+        if event.position.y >= axis.y(GRAPH_TOP)
+            && (event.modifiers.alt || event.modifiers.shift)
+            && let Some(cue) = self.cue()
+        {
+            let graph = Graph::new(cue, self.property, self.key, None, self.graph_range);
+            let range = graph.range;
+            let delta = f64::from(f32::from(delta.y));
+            self.graph_range = Some(if event.modifiers.alt {
+                let center = range.value(axis, event.position.y);
+                let factor = (-delta * 0.007).exp();
+                Range {
+                    min: center + (range.min - center) * factor,
+                    max: center + (range.max - center) * factor,
+                }
+            } else {
+                let shift = (range.max - range.min) * delta / 300.0;
+                Range {
+                    min: range.min + shift,
+                    max: range.max + shift,
+                }
+            });
+        } else if event.modifiers.control || event.modifiers.platform {
+            let factor = (-f64::from(f32::from(delta.y)) * 0.007).exp();
+            self.view.zoom(factor, axis.time(event.position.x));
+        } else {
+            let offset = if delta.x != px(0.0) { delta.x } else { delta.y };
+            self.view.start = (self.view.start
+                - f64::from(f32::from(offset)) / axis.width() * self.view.span)
+                .clamp(0.0, self.range_end());
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn timeline_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let axis = Axis {
+            view: self.view,
+            bounds: self.timeline_bounds.get(),
+        };
+        let at = event.position;
+        if at.x < axis.start_x() {
+            return;
+        }
+        self.focus.focus(window);
+        self.view_transition = None;
+        let unsnapped = axis.time(at.x);
+        let time = self.project.snap(unsnapped);
+        if at.y >= axis.y(GRAPH_TOP) {
+            if let Some(cue) = self.cue() {
+                let graph = Graph::new(
+                    cue,
+                    self.property,
+                    self.key,
+                    self.timeline_drag,
+                    self.graph_range,
+                );
+                let near = |point: Point<Pixels>| {
+                    (point.x - at.x).abs() <= px(7.0) && (point.y - at.y).abs() <= px(7.0)
+                };
+                let handle = graph
+                    .handles()
+                    .find(|(index, incoming)| near(graph.handle(axis, *index, *incoming)));
+                if let Some((index, incoming)) = handle {
+                    self.timeline_drag = Some(TimelineDrag::Handle {
+                        index,
+                        incoming,
+                        range: graph.range,
+                    });
+                    return;
+                }
+                if let Some((index, key)) = graph
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| near(graph.point(axis, *i)))
+                {
+                    let time = cue.start + key.at;
+                    self.timeline_drag = Some(TimelineDrag::Key {
+                        index,
+                        range: graph.range,
+                    });
+                    self.key = Some(index);
+                    self.seek(time, window, cx);
+                    return;
+                }
+            }
+            if event.click_count > 1 {
+                self.seek(time, window, cx);
+                self.toggle_key(self.property, cx);
+                return;
+            }
+        } else if at.y >= axis.y(RULER) {
+            let visible = clips(self.project.sorted(), self.view);
+            let hit = visible
+                .iter()
+                .rev()
+                .filter(|clip| contains(clip_bounds(axis, clip), at))
+                .max_by_key(|clip| Some(clip.id) == self.selected);
+            if let Some(clip) = hit {
+                let from = axis.x(clip.start);
+                let to = axis.x(clip.end);
+                let edge = if (at.x - from).abs() < px(6.0) {
+                    -1
+                } else if (at.x - to).abs() < px(6.0) {
+                    1
+                } else {
+                    0
+                };
+                self.select(clip.id, false, window, cx);
+                self.seek(time.clamp(clip.start, clip.end), window, cx);
+                self.timeline_drag = Some(TimelineDrag::Clip {
+                    id: clip.id,
+                    start: clip.start,
+                    end: clip.end,
+                    mouse_at: unsnapped,
+                    edge,
+                });
+                return;
+            }
+        }
+        self.key = None;
+        self.timeline_drag = Some(TimelineDrag::Seek);
+        self.seek(time, window, cx);
+    }
+
+    pub(super) fn move_timeline(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.timeline_drag else {
+            return;
+        };
+        let bounds = self.timeline_bounds.get();
+        let axis = Axis {
+            view: self.view,
+            bounds,
+        };
+        let at = axis.time(position.x.clamp(axis.start_x(), bounds.right()));
+        let time = self.project.snap(at);
+        let property = self.property;
+        let interval = 1.0 / self.project.fps;
+        match drag {
+            TimelineDrag::Seek => self.seek(time, window, cx),
+            TimelineDrag::Clip {
+                id,
+                start,
+                end,
+                mouse_at,
+                edge,
+            } => {
+                let delta = ((at - mouse_at) / interval).round() * interval;
+                let (start, end) = match edge {
+                    -1 => ((start + delta).clamp(0.0, (end - interval).max(0.0)), end),
+                    1 => (start, (end + delta).max(start + interval)),
+                    _ => (
+                        (start + delta).max(0.0),
+                        (start + delta).max(0.0) + (end - start),
+                    ),
+                };
+                if let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id)
+                    && (cue.start != start || cue.end != end)
+                {
+                    cue.start = start;
+                    cue.end = end;
+                    self.note_change(cx);
+                    self.seek(start, window, cx);
+                }
+            }
+            TimelineDrag::Key { index, range } => {
+                let Some(cue) = self.cue_mut() else {
+                    return;
+                };
+                let start = cue.start;
+                let local = time - start;
+                let duration = cue.end - start;
+                let track = cue.track_mut(property);
+                let left = index
+                    .checked_sub(1)
+                    .map_or(0.0, |i| track.keys[i].at + 0.00002);
+                let right = track
+                    .keys
+                    .get(index + 1)
+                    .map_or(duration, |key| duration.min(key.at - 0.00002));
+                if left > right {
+                    return;
+                }
+                let to = local.clamp(left, right);
+                track.keys[index].at = to;
+                if !property.is_color() {
+                    track.set_key_value(index, Value::Scalar(range.value(axis, position.y)));
+                }
+                let seek = start + to;
+                self.note_change(cx);
+                self.seek(seek, window, cx);
+            }
+            TimelineDrag::Handle {
+                index,
+                incoming,
+                range,
+            } => {
+                let Some(cue) = self.cue_mut() else {
+                    return;
+                };
+                let start = cue.start;
+                let track = cue.track_mut(property);
+                let a = &track.keys[index];
+                let b = &track.keys[index + 1];
+                let x = (at - start - a.at) / (b.at - a.at);
+                let value = range.value(axis, position.y);
+                if property.is_color() {
+                    let y = if index % 2 == 0 { value } else { 1.0 - value };
+                    track.keys[index].curve.set_handle(incoming, [x, y]);
+                } else {
+                    let (a, b) = (a.value.scalar(), b.value.scalar());
+                    let curve = &mut track.keys[index].curve;
+                    curve.anchor_handles(a, b);
+                    let index = usize::from(incoming);
+                    curve.tangents.as_mut().unwrap()[index] = value - [a, b][index];
+                    let y = if incoming {
+                        curve.incoming[1]
+                    } else {
+                        curve.out[1]
+                    };
+                    curve.set_handle(incoming, [x, y]);
+                }
+                self.note_change(cx);
+                self.inspector
+                    .sync(self.cue(), self.time, false, window, cx);
+            }
+        }
+    }
+
+    pub(super) fn cue_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cues = self.project.sorted();
+        let columns = |labels: [&str; 4]| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(28.0))
+                .px(px(12.0))
+                .gap(px(8.0))
+                .bg(rgb(PANEL))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(MUTED))
+                .text_size(px(11.0))
+                .child(div().w(px(42.0)).child(labels[0].to_owned()))
+                .child(div().w(px(128.0)).child(labels[1].to_owned()))
+                .child(div().w(px(128.0)).child(labels[2].to_owned()))
+                .child(div().flex_1().child(labels[3].to_owned()))
+        };
+        let selected = self.selected;
+        let fps = self.project.fps;
+        let rows: Vec<_> = cues
+            .into_iter()
+            .map(|cue| (cue.id, cue.start, cue.end, cue.text.clone()))
+            .collect();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(BASE))
+            .child(columns(["Cue", "Start / frame", "End / frame", "Subtitle"]))
+            .when(rows.is_empty(), |element| {
+                element.child(
+                    div()
+                        .p(px(13.0))
+                        .text_color(rgb(MUTED))
+                        .child("No subtitle cues"),
+                )
+            })
+            .when(!rows.is_empty(), |element| {
+                let editor = cx.entity().downgrade();
+                element.child(
+                    uniform_list("cues", rows.len(), move |range, _, _| {
+                        range
+                            .map(|i| {
+                                let (id, start, end, text) = &rows[i];
+                                let id = *id;
+                                let color = if Some(id) == selected {
+                                    ACCENT_BG
+                                } else if i % 2 == 0 {
+                                    BASE
+                                } else {
+                                    PANEL
+                                };
+                                let label = |time: f64| {
+                                    format!(
+                                        "{} / {}",
+                                        timecode(time, '.', 3),
+                                        (time * fps + 1e-7).floor() as u64
+                                    )
+                                };
+                                let editor = editor.clone();
+                                div()
+                                    .id(("cue", id))
+                                    .w_full()
+                                    .h(px(31.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .px(px(12.0))
+                                    .border_b_1()
+                                    .border_color(rgb(LINE))
+                                    .bg(rgb(color))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(FIELD)))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = editor.update(cx, |editor, cx| {
+                                            editor.focus.focus(window);
+                                            editor.select(id, true, window, cx);
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(42.0))
+                                            .font_family(MONO)
+                                            .text_color(rgb(MUTED))
+                                            .child(id.to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(128.0))
+                                            .font_family(MONO)
+                                            .text_size(px(11.0))
+                                            .child(label(*start)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(128.0))
+                                            .font_family(MONO)
+                                            .text_size(px(11.0))
+                                            .child(label(*end)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(text.replace('\n', " ")),
+                                    )
+                            })
+                            .collect()
+                    })
+                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
+                    .w_full()
+                    .flex_1()
+                    .min_h_0(),
+                )
+            })
+    }
+}
+
+fn selected_for_buttons(editor: &Editor) -> bool {
+    editor
+        .cue()
+        .and_then(|cue| cue.tracks.get(&editor.property))
+        .is_some_and(|track| !track.keys.is_empty())
+}

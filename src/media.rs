@@ -1,0 +1,969 @@
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use ff::format::{Pixel, Sample, sample::Type};
+use ff::media::Type as Medium;
+use ff::software::{resampling, scaling};
+use ffmpeg_next as ff;
+
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration: f64,
+    pub video: bool,
+    pub audio: bool,
+}
+
+#[derive(Debug)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Clone, Default)]
+pub struct Waveform {
+    pub peaks: Arc<Vec<f32>>,
+    pub bins_per_second: f64,
+    pub spectrum: Arc<Vec<[u8; 32]>>,
+    pub spectrum_per_second: f64,
+    pub complete: bool,
+}
+
+pub enum Event {
+    Opened(Info),
+    Frame(u64, Picture),
+    Waveform(Waveform),
+    Warning(String),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Request {
+    sequence: u64,
+    epoch: u64,
+    time: f64,
+    playing: bool,
+}
+
+#[derive(Default)]
+struct Control {
+    request: Mutex<Request>,
+    wake: Condvar,
+    stopped: AtomicBool,
+}
+
+impl Control {
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+}
+
+pub struct Media {
+    control: Arc<Control>,
+    frame: Arc<Mutex<Option<Event>>>,
+    events: mpsc::Receiver<Event>,
+    audio: Arc<Mutex<AudioBuffer>>,
+    _stream: Option<cpal::Stream>,
+}
+
+impl Media {
+    pub fn open(path: PathBuf) -> Self {
+        let control = Arc::new(Control::default());
+        let audio = Arc::new(Mutex::new(AudioBuffer::default()));
+        let (send, events) = mpsc::channel();
+        let frame = Arc::new(Mutex::new(None));
+        let target_frame = frame.clone();
+        let (stream, rate) = match output_audio(Arc::clone(&audio)) {
+            Ok((stream, rate)) => (Some(stream), rate),
+            Err(_) => (None, 48_000),
+        };
+        let sound = stream.is_some();
+        let worker_control = Arc::clone(&control);
+        let worker_audio = Arc::clone(&audio);
+        thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                let mut reader = Input::open(&path)?;
+                let info = reader.info.clone();
+                if info.audio {
+                    let wave_path = path.clone();
+                    let wave_control = Arc::clone(&worker_control);
+                    let wave_events = send.clone();
+                    let duration = info.duration;
+                    thread::spawn(move || {
+                        if let Err(error) =
+                            waveform(&wave_path, duration, &wave_control, &wave_events)
+                        {
+                            let _ = wave_events
+                                .send(Event::Warning(format!("Waveform unavailable: {error}")));
+                        }
+                    });
+                    if sound {
+                        let audio_control = Arc::clone(&worker_control);
+                        let audio_events = send.clone();
+                        thread::spawn(move || {
+                            if let Err(error) =
+                                audio_worker(&path, rate, &audio_control, &worker_audio)
+                            {
+                                let _ = audio_events.send(Event::Warning(format!(
+                                    "Audio playback unavailable: {error}"
+                                )));
+                            }
+                        });
+                    } else {
+                        let _ =
+                            send.send(Event::Warning("No audio output device is available".into()));
+                    }
+                }
+                let video = info.video;
+                let _ = send.send(Event::Opened(info));
+                if video {
+                    reader.video_loop(&worker_control, &target_frame)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = send.send(Event::Failed(format!("{error:#}")));
+            }
+        });
+        Self {
+            control,
+            events,
+            frame,
+            audio,
+            _stream: stream,
+        }
+    }
+
+    pub fn request(&self, time: f64, playing: bool, seek: bool) -> u64 {
+        let mut request = self.control.request.lock().unwrap();
+        request.sequence += 1;
+        request.time = time;
+        if seek || request.playing != playing {
+            request.epoch += 1;
+            if let Ok(mut audio) = self.audio.lock() {
+                audio.reset(request.epoch, time, playing);
+            }
+        }
+        request.playing = playing;
+        self.control.wake.notify_all();
+        request.epoch
+    }
+
+    pub fn poll(&self) -> impl Iterator<Item = Event> + '_ {
+        self.events
+            .try_iter()
+            .chain(self.frame.lock().unwrap().take())
+    }
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        let _guard = self.control.request.lock().unwrap();
+        self.control.stopped.store(true, Ordering::Relaxed);
+        self.control.wake.notify_all();
+    }
+}
+
+struct Input {
+    container: ff::format::context::Input,
+    info: Info,
+    origin: f64,
+}
+
+impl Input {
+    fn open(path: &Path) -> Result<Self> {
+        ff::init()?;
+        let container =
+            ff::format::input(path).with_context(|| format!("Open {}", path.display()))?;
+        // SAFETY: The input is open and owns this AVFormatContext.
+        let start = unsafe { (*container.as_ptr()).start_time };
+        let origin = if start == ff::ffi::AV_NOPTS_VALUE {
+            0.0
+        } else {
+            start as f64 / 1_000_000.0
+        };
+        let duration = container.duration().max(0) as f64 / 1_000_000.0;
+        let video = container.streams().best(Medium::Video).filter(|stream| {
+            !stream
+                .disposition()
+                .contains(ff::format::stream::Disposition::ATTACHED_PIC)
+        });
+        let audio = container.streams().best(Medium::Audio).is_some();
+        ensure!(
+            video.is_some() || audio,
+            "The file has no video or audio stream"
+        );
+        let (width, height, fps) = if let Some(stream) = video.as_ref() {
+            let parameters = stream.parameters();
+            // SAFETY: parameters owns the stream parameter reference for this scope.
+            let dimensions =
+                unsafe { ((*parameters.as_ptr()).width, (*parameters.as_ptr()).height) };
+            let fps = f64::from(stream.avg_frame_rate());
+            (
+                dimensions.0.max(1) as u32,
+                dimensions.1.max(1) as u32,
+                if (0.01..=480.0).contains(&fps) {
+                    fps
+                } else {
+                    24.0
+                },
+            )
+        } else {
+            (1920, 1080, 24.0)
+        };
+        let info = Info {
+            width,
+            height,
+            fps,
+            duration,
+            video: video.is_some(),
+            audio,
+        };
+        Ok(Self {
+            container,
+            info,
+            origin,
+        })
+    }
+
+    fn seek(&mut self, time: f64) -> Result<()> {
+        let timestamp = ((time + self.origin) * 1_000_000.0).round() as i64;
+        self.container.seek(timestamp, ..timestamp)?;
+        Ok(())
+    }
+
+    fn video_loop(&mut self, control: &Control, target_frame: &Mutex<Option<Event>>) -> Result<()> {
+        let mut reader = VideoReader::open(self, true)?;
+        let mut active: Option<(f64, ff::frame::Video)> = None;
+        let mut next: Option<(f64, ff::frame::Video)> = None;
+        let mut sequence = u64::MAX;
+        let mut published = None;
+        let mut converter = VideoConverter::default();
+        'requests: while !control.stopped() {
+            let request = *control.request.lock().unwrap();
+            if sequence == request.sequence {
+                let lock = control.request.lock().unwrap();
+                if sequence == lock.sequence && !control.stopped() {
+                    drop(
+                        control
+                            .wake
+                            .wait_timeout(lock, Duration::from_millis(12))
+                            .unwrap(),
+                    );
+                }
+                continue;
+            }
+            sequence = request.sequence;
+            let time = if reader.input.info.duration > 0.0 {
+                request
+                    .time
+                    .min((reader.input.info.duration - 0.000_001).max(0.0))
+            } else {
+                request.time
+            };
+            if active
+                .as_ref()
+                .is_some_and(|(pts, _)| time + 0.000_001 < *pts || time > *pts + 0.75)
+                || (active.is_none() && time > 0.75)
+            {
+                reader.input.seek(time)?;
+                reader.decoder.flush();
+                reader.eof = false;
+                reader.next_pts = time;
+                active = None;
+                next = None;
+                published = None;
+            }
+            while !control.stopped() {
+                if next.is_none() {
+                    next = match reader.next() {
+                        Ok(frame) => frame,
+                        Err(_) if reader.hardware.is_some() => {
+                            reader = VideoReader::open(reader.input, false)?;
+                            reader.input.seek(time)?;
+                            reader.next_pts = time;
+                            active = None;
+                            published = None;
+                            sequence = u64::MAX;
+                            continue 'requests;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                }
+                if next
+                    .as_ref()
+                    .is_some_and(|(pts, _)| *pts <= time + 0.000_001 || active.is_none())
+                {
+                    active = next.take();
+                } else {
+                    break;
+                }
+                // A new explicit seek supersedes work on the old playback position.
+                if control.request.lock().unwrap().epoch != request.epoch {
+                    break;
+                }
+            }
+            if let Some((pts, frame)) = active.as_ref() {
+                let identity = (request.epoch, *pts);
+                if published != Some(identity) {
+                    let frame = converter.convert(frame)?;
+                    *target_frame.lock().unwrap() = Some(Event::Frame(request.epoch, frame));
+                    published = Some(identity);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct VideoReader<'a> {
+    index: usize,
+    time_base: f64,
+    decoder: ff::decoder::Video,
+    hardware: Option<Box<ff::ffi::AVPixelFormat>>,
+    input: &'a mut Input,
+    eof: bool,
+    next_pts: f64,
+}
+
+impl<'a> VideoReader<'a> {
+    fn open(input: &'a mut Input, prefer_hardware: bool) -> Result<Self> {
+        let stream = input
+            .container
+            .streams()
+            .best(Medium::Video)
+            .context("No video stream")?;
+        let (index, time_base) = (stream.index(), f64::from(stream.time_base()));
+        let mut context = ff::codec::context::Context::from_parameters(stream.parameters())?;
+        let threading = ff::codec::threading::Config {
+            count: thread::available_parallelism().map_or(2, |count| count.get().min(4)),
+            ..Default::default()
+        };
+        context.set_threading(threading);
+        let hardware = prefer_hardware
+            .then(|| attach_hardware(&mut context))
+            .flatten();
+        let decoder = match context.decoder().video() {
+            Ok(decoder) => decoder,
+            Err(_) if hardware.is_some() => return Self::open(input, false),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self {
+            index,
+            time_base,
+            decoder,
+            hardware,
+            input,
+            eof: false,
+            next_pts: 0.0,
+        })
+    }
+
+    fn next(&mut self) -> Result<Option<(f64, ff::frame::Video)>> {
+        loop {
+            let mut frame = ff::frame::Video::empty();
+            match self.decoder.receive_frame(&mut frame) {
+                Ok(()) => {
+                    let pts = frame.timestamp().map_or(self.next_pts, |pts| {
+                        pts as f64 * self.time_base - self.input.origin
+                    });
+                    self.next_pts = pts + 1.0 / self.input.info.fps;
+                    // SAFETY: Both frames are live AVFrame objects. Transfer only hardware-backed frames.
+                    unsafe {
+                        if !(*frame.as_ptr()).hw_frames_ctx.is_null() {
+                            let mut downloaded = ff::frame::Video::empty();
+                            let result = ff::ffi::av_hwframe_transfer_data(
+                                downloaded.as_mut_ptr(),
+                                frame.as_ptr(),
+                                0,
+                            );
+                            if result < 0 {
+                                return Err(ff::Error::from(result).into());
+                            }
+                            frame = downloaded;
+                        }
+                    }
+                    return Ok(Some((pts, frame)));
+                }
+                Err(ff::Error::Eof) => return Ok(None),
+                Err(ff::Error::Other { errno }) if errno == ff::error::EAGAIN => {}
+                Err(error) => return Err(error.into()),
+            }
+            if self.eof {
+                return Ok(None);
+            }
+            if let Some((_, packet)) = self
+                .input
+                .container
+                .packets()
+                .find(|(stream, _)| stream.index() == self.index)
+            {
+                self.decoder.send_packet(&packet)?;
+            } else {
+                self.decoder.send_eof()?;
+                self.eof = true;
+            }
+        }
+    }
+}
+
+fn attach_hardware(
+    context: &mut ff::codec::context::Context,
+) -> Option<Box<ff::ffi::AVPixelFormat>> {
+    use ff::ffi::{self as raw, AVHWDeviceType::*};
+    let devices = if cfg!(target_os = "macos") {
+        &[AV_HWDEVICE_TYPE_VIDEOTOOLBOX][..]
+    } else if cfg!(target_os = "windows") {
+        &[AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_CUDA][..]
+    } else {
+        &[
+            AV_HWDEVICE_TYPE_VAAPI,
+            AV_HWDEVICE_TYPE_VULKAN,
+            AV_HWDEVICE_TYPE_CUDA,
+        ][..]
+    };
+    // SAFETY: The unopened context owns any installed AVBufferRef. The returned Box
+    // keeps the callback's opaque format alive for the decoder's lifetime.
+    unsafe {
+        let context = context.as_mut_ptr();
+        let decoder = raw::avcodec_find_decoder((*context).codec_id);
+        if decoder.is_null() {
+            return None;
+        }
+        for &device_type in devices {
+            for index in 0.. {
+                let Some(config) = raw::avcodec_get_hw_config(decoder, index).as_ref() else {
+                    break;
+                };
+                if config.device_type != device_type
+                    || config.methods & raw::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32 == 0
+                {
+                    continue;
+                }
+                let mut device = std::ptr::null_mut();
+                let result = raw::av_hwdevice_ctx_create(
+                    &mut device,
+                    device_type,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if result < 0 {
+                    break;
+                }
+                let mut format = Box::new(config.pix_fmt);
+                (*context).hw_device_ctx = device;
+                (*context).opaque = (&mut *format as *mut raw::AVPixelFormat).cast();
+                (*context).get_format = Some(select_pixel_format);
+                return Some(format);
+            }
+        }
+    }
+    None
+}
+
+unsafe extern "C" fn select_pixel_format(
+    context: *mut ff::ffi::AVCodecContext,
+    mut formats: *const ff::ffi::AVPixelFormat,
+) -> ff::ffi::AVPixelFormat {
+    use ff::ffi::{self as raw, AVPixelFormat::AV_PIX_FMT_NONE};
+    // SAFETY: FFmpeg supplies a live context with our opaque value and a
+    // non-null AV_PIX_FMT_NONE-terminated array.
+    unsafe {
+        let requested = *(*context).opaque.cast::<raw::AVPixelFormat>();
+        let mut fallback = AV_PIX_FMT_NONE;
+        while *formats != AV_PIX_FMT_NONE {
+            let format = *formats;
+            let desc = raw::av_pix_fmt_desc_get(format);
+            if format == requested {
+                return format;
+            }
+            if fallback == AV_PIX_FMT_NONE
+                && desc
+                    .as_ref()
+                    .is_some_and(|desc| desc.flags & raw::AV_PIX_FMT_FLAG_HWACCEL as u64 == 0)
+            {
+                fallback = format;
+            }
+            formats = formats.add(1);
+        }
+        fallback
+    }
+}
+
+struct VideoConverter {
+    scaler: Option<scaling::Context>,
+    converted: ff::frame::Video,
+}
+
+impl Default for VideoConverter {
+    fn default() -> Self {
+        Self {
+            scaler: None,
+            converted: ff::frame::Video::empty(),
+        }
+    }
+}
+
+impl VideoConverter {
+    fn convert(&mut self, frame: &ff::frame::Video) -> Result<Picture> {
+        let dimensions = (frame.width(), frame.height());
+        let scale = (1600.0 / f64::from(dimensions.0))
+            .min(900.0 / f64::from(dimensions.1))
+            .min(1.0);
+        let width = (f64::from(dimensions.0) * scale).round().max(1.0) as u32;
+        let height = (f64::from(dimensions.1) * scale).round().max(1.0) as u32;
+        if self.scaler.as_ref().is_none_or(|scaler| {
+            let input = scaler.input();
+            (input.width, input.height) != dimensions || input.format != frame.format()
+        }) {
+            self.scaler = Some(scaling::Context::get(
+                frame.format(),
+                dimensions.0,
+                dimensions.1,
+                Pixel::BGRA,
+                width,
+                height,
+                scaling::Flags::FAST_BILINEAR,
+            )?);
+            self.converted = ff::frame::Video::empty();
+        }
+        self.scaler
+            .as_mut()
+            .unwrap()
+            .run(frame, &mut self.converted)?;
+        let stride = self.converted.stride(0);
+        let row_bytes = width as usize * 4;
+        let mut bgra = Vec::with_capacity(row_bytes * height as usize);
+        for row in self
+            .converted
+            .data(0)
+            .chunks_exact(stride)
+            .take(height as usize)
+        {
+            bgra.extend_from_slice(&row[..row_bytes]);
+        }
+        for alpha in bgra[3..].iter_mut().step_by(4) {
+            *alpha = 255;
+        }
+        Ok(Picture {
+            width,
+            height,
+            bgra,
+        })
+    }
+}
+
+struct AudioReader {
+    input: Input,
+    decoder: ff::decoder::Audio,
+    index: usize,
+    time_base: f64,
+    converter: Option<resampling::Context>,
+    rate: u32,
+    next_sample: Option<i64>,
+    eof: bool,
+}
+
+impl AudioReader {
+    fn open(path: &Path, rate: u32) -> Result<Self> {
+        let input = Input::open(path)?;
+        let stream = input
+            .container
+            .streams()
+            .best(Medium::Audio)
+            .context("No audio stream")?;
+        let (index, time_base) = (stream.index(), f64::from(stream.time_base()));
+        let decoder = ff::codec::context::Context::from_parameters(stream.parameters())?
+            .decoder()
+            .audio()?;
+        Ok(Self {
+            input,
+            decoder,
+            index,
+            time_base,
+            converter: None,
+            rate,
+            next_sample: None,
+            eof: false,
+        })
+    }
+
+    fn seek(&mut self, time: f64) -> Result<()> {
+        self.input.seek((time - 0.10).max(0.0))?;
+        self.decoder.flush();
+        self.converter = None;
+        self.next_sample = None;
+        self.eof = false;
+        Ok(())
+    }
+
+    fn next(&mut self) -> Result<Option<(i64, Vec<[f32; 2]>)>> {
+        loop {
+            let mut raw = ff::frame::Audio::empty();
+            match self.decoder.receive_frame(&mut raw) {
+                Ok(()) => {
+                    let mut layout = raw.channel_layout();
+                    if layout.is_empty() {
+                        layout = ff::ChannelLayout::default(i32::from(raw.channels()));
+                    }
+                    let timestamp = raw.timestamp().map(|pts| {
+                        ((pts as f64 * self.time_base - self.input.origin) * f64::from(self.rate))
+                            .round() as i64
+                    });
+                    let reconfigure = self.converter.as_ref().is_none_or(|converter| {
+                        let input = converter.input();
+                        input.format != raw.format()
+                            || input.channel_layout != layout
+                            || input.rate != raw.rate()
+                    });
+                    if reconfigure {
+                        self.converter = Some(resampling::Context::get(
+                            raw.format(),
+                            layout,
+                            raw.rate(),
+                            Sample::F32(Type::Packed),
+                            ff::ChannelLayout::STEREO,
+                            self.rate,
+                        )?);
+                    }
+                    if raw.channel_layout().is_empty() {
+                        raw.set_channel_layout(layout);
+                    }
+                    let converter = self.converter.as_mut().unwrap();
+                    let expected = self.next_sample.unwrap_or_else(|| timestamp.unwrap_or(0));
+                    let anchor = timestamp
+                        .filter(|t| (t - expected).abs() > i64::from(self.rate) / 10)
+                        .unwrap_or(expected);
+                    let samples = (raw.samples() as u64 * u64::from(self.rate))
+                        .div_ceil(u64::from(raw.rate())) as usize
+                        + 256;
+                    let mut output = ff::frame::Audio::new(
+                        Sample::F32(Type::Packed),
+                        samples,
+                        ff::ChannelLayout::STEREO,
+                    );
+                    converter.run(&raw, &mut output)?;
+                    let samples: Vec<_> = output
+                        .plane::<(f32, f32)>(0)
+                        .iter()
+                        .map(|&(l, r)| [l, r])
+                        .collect();
+                    self.next_sample = Some(anchor + samples.len() as i64);
+                    if !samples.is_empty() {
+                        return Ok(Some((anchor, samples)));
+                    }
+                }
+                Err(ff::Error::Eof) => return Ok(None),
+                Err(ff::Error::Other { errno }) if errno == ff::error::EAGAIN => {
+                    if self.eof {
+                        return Ok(None);
+                    }
+                    if let Some((_, packet)) = self
+                        .input
+                        .container
+                        .packets()
+                        .find(|(stream, _)| stream.index() == self.index)
+                    {
+                        self.decoder.send_packet(&packet)?;
+                    } else {
+                        self.decoder.send_eof()?;
+                        self.eof = true;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct AudioBuffer {
+    epoch: u64,
+    cursor: i64,
+    playing: bool,
+    rate: u32,
+    queue: VecDeque<(i64, Vec<[f32; 2]>)>,
+}
+
+impl AudioBuffer {
+    fn reset(&mut self, epoch: u64, time: f64, playing: bool) {
+        self.epoch = epoch;
+        self.cursor = (time * f64::from(self.rate)).round() as i64;
+        self.playing = playing;
+        self.queue.clear();
+    }
+
+    fn render<T: cpal::Sample + cpal::FromSample<f32>>(
+        &mut self,
+        output: &mut [T],
+        channels: usize,
+    ) {
+        for frame in output.chunks_mut(channels) {
+            let mut sample = [0.0, 0.0];
+            if self.playing {
+                while self
+                    .queue
+                    .front()
+                    .is_some_and(|(at, chunk)| *at + chunk.len() as i64 <= self.cursor)
+                {
+                    self.queue.pop_front();
+                }
+                if let Some((at, chunk)) = self.queue.front()
+                    && let Ok(index) = usize::try_from(self.cursor - at)
+                {
+                    sample = chunk[index];
+                }
+                self.cursor += 1;
+            }
+            if channels == 1 {
+                frame[0] = T::from_sample((sample[0] + sample[1]) * 0.5);
+            } else {
+                for (index, value) in frame.iter_mut().enumerate() {
+                    *value = T::from_sample(sample.get(index).copied().unwrap_or(0.0));
+                }
+            }
+        }
+    }
+}
+
+fn output_audio(buffer: Arc<Mutex<AudioBuffer>>) -> Result<(cpal::Stream, u32)> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .context("No audio device")?;
+    let supported = device.default_output_config()?;
+    let config = supported.config();
+    let channels = usize::from(config.channels);
+    buffer.lock().unwrap().rate = config.sample_rate;
+    fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        channels: usize,
+        buffer: Arc<Mutex<AudioBuffer>>,
+    ) -> Result<cpal::Stream> {
+        Ok(device.build_output_stream(
+            config,
+            move |output: &mut [T], _| {
+                if let Ok(mut buffer) = buffer.try_lock() {
+                    buffer.render(output, channels);
+                } else {
+                    output.fill(T::EQUILIBRIUM);
+                }
+            },
+            |error| eprintln!("Audio output: {error}"),
+            None,
+        )?)
+    }
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => build::<f32>(&device, &config, channels, buffer)?,
+        cpal::SampleFormat::F64 => build::<f64>(&device, &config, channels, buffer)?,
+        cpal::SampleFormat::I16 => build::<i16>(&device, &config, channels, buffer)?,
+        cpal::SampleFormat::U16 => build::<u16>(&device, &config, channels, buffer)?,
+        cpal::SampleFormat::I32 => build::<i32>(&device, &config, channels, buffer)?,
+        cpal::SampleFormat::U32 => build::<u32>(&device, &config, channels, buffer)?,
+        _ => anyhow::bail!("Unsupported audio output sample format"),
+    };
+    stream.play()?;
+    Ok((stream, config.sample_rate))
+}
+
+fn audio_worker(
+    path: &Path,
+    rate: u32,
+    control: &Control,
+    shared: &Mutex<AudioBuffer>,
+) -> Result<()> {
+    let mut audio = AudioReader::open(path, rate)?;
+    let (mut epoch, mut eof) = (0, false);
+    while !control.stopped() {
+        let request = *control.request.lock().unwrap();
+        if request.epoch != epoch {
+            epoch = request.epoch;
+            eof = false;
+            if request.playing {
+                audio.seek(request.time)?;
+            }
+        }
+        let needs_audio = if request.playing && !eof {
+            let buffer = shared.lock().unwrap();
+            buffer.queue.back().is_none_or(|(at, samples)| {
+                at + (samples.len() as i64) < buffer.cursor + i64::from(rate) / 2
+            })
+        } else {
+            false
+        };
+        if needs_audio {
+            match audio.next()? {
+                Some((at, data)) => {
+                    let mut buffer = shared.lock().unwrap();
+                    if buffer.epoch == epoch && buffer.cursor < at + data.len() as i64 {
+                        buffer.queue.push_back((at, data));
+                    }
+                }
+                None => eof = true,
+            }
+        } else {
+            let guard = control.request.lock().unwrap();
+            drop(
+                control
+                    .wake
+                    .wait_timeout(guard, Duration::from_millis(16))
+                    .unwrap(),
+            );
+        }
+    }
+    Ok(())
+}
+
+const FFT_SIZE: usize = 256;
+
+fn spectrum(samples: &[f32; FFT_SIZE]) -> [u8; 32] {
+    let mut real = [0.0_f32; FFT_SIZE];
+    let mut imaginary = [0.0_f32; FFT_SIZE];
+    for (i, &sample) in samples.iter().enumerate() {
+        let position = i.reverse_bits() >> (usize::BITS - FFT_SIZE.ilog2());
+        let window = (1.0 - (i as f32 / (FFT_SIZE - 1) as f32 * std::f32::consts::TAU).cos()) * 0.5;
+        real[position] = sample * window;
+    }
+    let mut width = 2;
+    while width <= FFT_SIZE {
+        let half = width / 2;
+        for k in 0..half {
+            let (sin, cos) = (-std::f32::consts::TAU * k as f32 / width as f32).sin_cos();
+            for a in (k..FFT_SIZE).step_by(width) {
+                let b = a + half;
+                let r = real[b] * cos - imaginary[b] * sin;
+                let i = real[b] * sin + imaginary[b] * cos;
+                real[b] = real[a] - r;
+                imaginary[b] = imaginary[a] - i;
+                real[a] += r;
+                imaginary[a] += i;
+            }
+        }
+        width *= 2;
+    }
+    std::array::from_fn(|band| {
+        let low = (2.0_f32.powf(7.0 * band as f32 / 32.0).floor() as usize).max(1);
+        let high = (2.0_f32.powf(7.0 * (band + 1) as f32 / 32.0).ceil() as usize)
+            .max(low + 1)
+            .min(FFT_SIZE / 2);
+        let peak = (low..high)
+            .map(|bin| real[bin].hypot(imaginary[bin]))
+            .fold(0.0, f32::max);
+        let db = 20.0 * (peak / (FFT_SIZE as f32 * 0.25)).max(1e-8).log10();
+        ((db + 72.0) / 72.0 * 255.0).clamp(0.0, 255.0) as u8
+    })
+}
+
+fn waveform(
+    path: &Path,
+    duration: f64,
+    control: &Control,
+    events: &mpsc::Sender<Event>,
+) -> Result<()> {
+    let rate = 8_000;
+    let per_second = (400_000.0 / duration.max(1.0)).clamp(0.1, 100.0);
+    let mut audio = AudioReader::open(path, rate)?;
+    let mut peaks: Vec<f32> = Vec::new();
+    let spectrum_rate =
+        (160_000.0 / duration.max(1.0)).clamp(0.1, f64::from(rate) / FFT_SIZE as f64);
+    let mut spectrogram = Vec::<[u8; 32]>::new();
+    let mut block = [0.0; FFT_SIZE];
+    let mut fill = 0;
+    let mut published = Instant::now();
+    while !control.stopped() {
+        let Some((first, chunk)) = audio.next()? else {
+            break;
+        };
+        for (offset, sample) in chunk.into_iter().enumerate() {
+            let at = first + offset as i64;
+            if at < 0 {
+                continue;
+            }
+            let index = (at as f64 * per_second / f64::from(rate)) as usize;
+            if index >= 500_000 {
+                break;
+            }
+            if index >= peaks.len() {
+                peaks.resize(index + 1, 0.0);
+            }
+            peaks[index] = peaks[index].max(sample[0].abs().max(sample[1].abs()).min(1.0));
+            block[fill] = (sample[0] + sample[1]) * 0.5;
+            fill += 1;
+            if fill == FFT_SIZE {
+                let at = (at - FFT_SIZE as i64 / 2).max(0);
+                let bin = (at as f64 * spectrum_rate / f64::from(rate)).round() as usize;
+                if bin < 170_000 {
+                    if bin >= spectrogram.len() {
+                        spectrogram.resize(bin + 1, [0; 32]);
+                    }
+                    for (old, new) in spectrogram[bin].iter_mut().zip(spectrum(&block)) {
+                        *old = (*old).max(new);
+                    }
+                }
+                fill = 0;
+            }
+        }
+        if published.elapsed() >= Duration::from_millis(600) {
+            let _ = events.send(Event::Waveform(Waveform {
+                peaks: Arc::new(peaks.clone()),
+                bins_per_second: per_second,
+                spectrum: Arc::new(spectrogram.clone()),
+                spectrum_per_second: spectrum_rate,
+                complete: false,
+            }));
+            published = Instant::now();
+        }
+    }
+    if !control.stopped() {
+        let _ = events.send(Event::Waveform(Waveform {
+            peaks: Arc::new(peaks),
+            bins_per_second: per_second,
+            spectrum: Arc::new(spectrogram),
+            spectrum_per_second: spectrum_rate,
+            complete: true,
+        }));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spectrum_resolves_a_tone_in_its_frequency_band() {
+        let block = std::array::from_fn(|i| {
+            (std::f32::consts::TAU * 1_000.0 * i as f32 / 8_000.0).sin() * 0.8
+        });
+        let bins = spectrum(&block);
+        assert!(bins[22] > 225, "{bins:?}");
+        assert!(bins[3] < 25, "{bins:?}");
+    }
+
+    #[test]
+    fn audio_buffer_keeps_seek_generations_and_timestamps() {
+        let mut buffer = AudioBuffer {
+            rate: 4,
+            ..AudioBuffer::default()
+        };
+        buffer.reset(1, 1.0, true);
+        buffer.queue.push_back((5, vec![[0.5, -0.5], [0.25, 0.0]]));
+        let mut output = [0.0_f32; 8];
+        buffer.render(&mut output, 2);
+        assert_eq!(output, [0.0, 0.0, 0.5, -0.5, 0.25, 0.0, 0.0, 0.0]);
+        buffer.reset(2, 0.0, false);
+        buffer.render(&mut output, 2);
+        assert_eq!(output, [0.0; 8]);
+        assert_eq!(buffer.cursor, 0);
+    }
+}

@@ -1,0 +1,30 @@
+# Etherisub
+
+Etherisub is a native desktop editor for subtitle timing, styling, and animation. It uses Rust, GPUI, FFmpeg, and libass.
+
+## Run on Linux
+
+Launch [Etherisub](target/dist/Etherisub/Etherisub) from the portable build directory. Keep the launcher, executable, and lib directory together. The build includes its runtime, FFmpeg, and subtitle libraries. It uses the host desktop session, Vulkan driver, fonts, and audio output.
+
+Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config, and the Linux GPUI and ALSA development packages. Run cargo build for development. Run scripts/build-linux.sh on a build machine with a compiler, make, curl, readelf, and libass to produce the portable build. The script statically links FFmpeg and checks the result for shared FFmpeg dependencies. NASM enables extra x86 optimizations when available. Compatible Vulkan headers enable FFmpeg’s Vulkan hardware decode support in the build.
+
+## Edit a cue
+
+- Open media and subtitles from the toolbar, or add a cue at the playhead.
+- Use Text or press T, then click in the preview to place a subtitle. Double-click an existing subtitle to edit it in place. Escape cancels inline editing.
+- Drag a subtitle in the preview to reposition it. With Auto-key off, dragging keeps existing position keys and handles intact. Drag either side handle to change the text wrapping width.
+- Edit text and styling in Properties. Click a property name to show its curve and its diamond to add or remove a key at the playhead. Fill and stroke color each use one RGB track.
+- Select a key to show its Bézier handles. Drag a numeric key to change its time or value. Drag a color key horizontally and use the color picker to change its value. Alt-scroll zooms the curve vertically and Shift-scroll pans it.
+- Enable Auto-key to record edits at the playhead. With it off, editing between keys shifts the existing animation.
+- Drag a cue bar to move the cue and its keys. Drag an end of the bar to trim the cue.
+- Drag a range in the audio pane to set the selected cue’s interval or create an empty cue. Drag the blue handles to trim. Use the mode button to switch between waveform and spectrogram.
+- Switch to Cue list to see timings and frame numbers. Click a cue to seek to its start. Space plays or pauses. Left and Right step by a frame.
+
+## Convert subtitles
+
+Use the Export menu or the convert command.
+
+    ./Etherisub convert input.ass output.ether
+    ./Etherisub convert input.ether output.vtt
+
+The .ether project format keeps the editable tracks. The converter currently reads and writes ASS, WebVTT, and SubRip. ASS export samples animated properties at the project frame rate, subject to the format’s centisecond timing resolution. WebVTT and SubRip exports report unsupported styling or motion. Some ASS features, such as karaoke and vector clips, are carried as inline overrides. They have no dedicated timeline editing controls.

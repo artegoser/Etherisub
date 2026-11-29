@@ -1,0 +1,21 @@
+[package]
+name = "etherisub"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[features]
+static-ffmpeg = ["ffmpeg-next/static"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+cpal = "0.17"
+ffmpeg-next = { version = "9.1", default-features = false, features = ["format", "software-resampling", "software-scaling"] }
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+libloading = "0.8"
+image = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"

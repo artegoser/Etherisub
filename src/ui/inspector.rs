@@ -1,0 +1,732 @@
+use gpui::{prelude::*, *};
+use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_component::input::{Input, InputEvent, InputState};
+
+use super::{ACCENT, ACCENT_BG, Editor, FIELD, LINE, MONO, MUTED, PANEL, TEXT, button};
+use crate::model::{Cue, Property, Value, parse_time, timecode};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Text,
+    Start,
+    End,
+    Font,
+    Layer,
+    Actor,
+    Effect,
+    Value(Property),
+}
+
+pub struct Inspector {
+    inputs: Vec<(Field, Entity<InputState>)>,
+    colors: [Entity<ColorPickerState>; 4],
+    _subscriptions: Vec<Subscription>,
+    advanced: bool,
+}
+
+impl Inspector {
+    pub fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
+        let fields = [
+            Field::Text,
+            Field::Start,
+            Field::End,
+            Field::Font,
+            Field::Layer,
+            Field::Actor,
+            Field::Effect,
+        ]
+        .into_iter()
+        .chain(
+            Property::TRANSFORM
+                .iter()
+                .chain(Property::TYPE)
+                .chain(Property::EFFECTS)
+                .chain(Property::CLIP)
+                .copied()
+                .map(Field::Value),
+        );
+        let mut subscriptions = Vec::new();
+        let inputs = fields
+            .map(|field| {
+                let state = cx.new(|cx| {
+                    let state = InputState::new(window, cx);
+                    if field == Field::Text {
+                        state.multi_line(true).rows(3).placeholder("Subtitle text")
+                    } else if field == Field::Font {
+                        state.placeholder("System sans")
+                    } else {
+                        state
+                    }
+                });
+                subscriptions.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |editor, state, event, window, cx| match event {
+                        InputEvent::Change if field == Field::Text => {
+                            let value = state.read(cx).value();
+                            if let Some(cue) = editor.cue_mut()
+                                && cue.text != value.as_str()
+                            {
+                                cue.text = value.to_string();
+                                editor.note_change(cx);
+                            }
+                        }
+                        InputEvent::PressEnter { .. } | InputEvent::Blur
+                            if field != Field::Text =>
+                        {
+                            editor.commit_field(field, &state.read(cx).value(), window, cx);
+                        }
+                        _ => {}
+                    },
+                ));
+                (field, state)
+            })
+            .collect();
+        let colors = Property::COLORS.map(|property| {
+            let state = cx.new(|cx| ColorPickerState::new(window, cx));
+            subscriptions.push(cx.subscribe_in(
+                &state,
+                window,
+                move |editor, _, event, _window, cx| {
+                    if let ColorPickerEvent::Change(Some(color)) = event {
+                        let Rgba { r, g, b, .. } = Rgba::from(*color);
+                        let time = editor.time;
+                        let auto_key = editor.auto_key;
+                        if let Some(cue) = editor.cue_mut() {
+                            cue.set(
+                                property,
+                                time,
+                                Value::Rgb([r, g, b].map(|v| (f64::from(v) * 255.0).round())),
+                                auto_key,
+                            );
+                            editor.choose_property(property, cx);
+                            editor.note_change(cx);
+                        }
+                    }
+                },
+            ));
+            state
+        });
+        Self {
+            inputs,
+            colors,
+            _subscriptions: subscriptions,
+            advanced: false,
+        }
+    }
+
+    fn field(&self, field: Field) -> &Entity<InputState> {
+        &self
+            .inputs
+            .iter()
+            .find(|(key, _)| *key == field)
+            .expect("input field")
+            .1
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.inputs
+            .iter()
+            .any(|(_, state)| state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    pub fn focus_text(&self, window: &mut Window, cx: &mut App) {
+        self.field(Field::Text)
+            .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn sync(
+        &self,
+        cue: Option<&Cue>,
+        time: f64,
+        force: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(cue) = cue else { return };
+        for (field, input) in &self.inputs {
+            if !force
+                && (matches!(
+                    field,
+                    Field::Text | Field::Font | Field::Actor | Field::Effect
+                ) || input.read(cx).focus_handle(cx).is_focused(window))
+            {
+                continue;
+            }
+            let value = match *field {
+                Field::Text => cue.text.clone(),
+                Field::Start => timecode(cue.start, '.', 3),
+                Field::End => timecode(cue.end, '.', 3),
+                Field::Font => cue.font.clone(),
+                Field::Layer => cue.layer.to_string(),
+                Field::Actor => cue.layout.actor.clone(),
+                Field::Effect => cue.layout.effect.clone(),
+                Field::Value(property) => {
+                    let value = cue.sample(property, time);
+                    if property.is_percent() {
+                        format!("{:.2}", value * 100.0)
+                    } else {
+                        format!("{value:.2}")
+                    }
+                }
+            };
+            if input.read(cx).value().as_str() != value {
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
+            }
+        }
+        for (state, fields) in self.colors.iter().zip(Property::COLORS) {
+            let [r, g, b] = cue.color(fields, time);
+            let color = Hsla::from(rgb(u32::from_be_bytes([0, r, g, b])));
+            if state.read(cx).value() != Some(color) {
+                state.update(cx, |state, cx| state.set_value(color, window, cx));
+            }
+        }
+    }
+
+    fn input(&self, field: Field) -> Input {
+        Input::new(self.field(field)).tab_index(0)
+    }
+}
+
+impl Editor {
+    fn commit_field(
+        &mut self,
+        field: Field,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reject = match field {
+            Field::Start | Field::End => {
+                let time = parse_time(value);
+                if let Some(cue) = self.cue_mut() {
+                    let old = if field == Field::Start {
+                        cue.start
+                    } else {
+                        cue.end
+                    };
+                    // Displayed timecodes are rounded to milliseconds.
+                    let unchanged = time.is_some_and(|time| (time - old).abs() < 0.0005);
+                    if unchanged {
+                        false
+                    } else if let Some(time) = time.filter(|&time| {
+                        field == Field::Start && time < cue.end
+                            || field == Field::End && time > cue.start
+                    }) {
+                        if field == Field::Start {
+                            cue.start = time;
+                        } else {
+                            cue.end = time;
+                        }
+                        self.note_change(cx);
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                }
+            }
+            Field::Font | Field::Actor | Field::Effect => {
+                if let Some(cue) = self.cue_mut() {
+                    let text = match field {
+                        Field::Actor => &mut cue.layout.actor,
+                        Field::Effect => &mut cue.layout.effect,
+                        _ => &mut cue.font,
+                    };
+                    if *text != value.trim() {
+                        *text = value.trim().to_owned();
+                        self.note_change(cx);
+                    }
+                }
+                false
+            }
+            Field::Layer => {
+                if let Ok(layer) = value.trim().parse::<i32>() {
+                    if let Some(cue) = self.cue_mut()
+                        && cue.layer != layer
+                    {
+                        cue.layer = layer;
+                        self.note_change(cx);
+                    }
+                    false
+                } else {
+                    true
+                }
+            }
+            Field::Value(property) => {
+                let display = value.trim().trim_end_matches('%').replace(',', ".");
+                if let Ok(value) = display.parse::<f64>()
+                    && value.is_finite()
+                {
+                    let value = if property.is_percent() {
+                        value / 100.0
+                    } else {
+                        value
+                    };
+                    let value = property.clamp(value);
+                    let precision = if property.is_percent() {
+                        0.00005
+                    } else {
+                        0.005
+                    };
+                    if self.cue().is_some_and(|cue| {
+                        (cue.sample(property, self.time) - value).abs() >= precision
+                    }) {
+                        self.choose_property(property, cx);
+                        self.set_value(property, value, cx);
+                    }
+                    false
+                } else {
+                    true
+                }
+            }
+            Field::Text => false,
+        };
+        if reject {
+            self.report(
+                if matches!(field, Field::Start | Field::End) {
+                    "Enter a timecode with the end after the start"
+                } else {
+                    "Enter a numeric property value"
+                },
+                cx,
+            );
+        } else {
+            self.inspector
+                .sync(self.cue(), self.time, false, window, cx);
+        }
+    }
+
+    pub(super) fn inspector_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.cue();
+        let header = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .px(px(15.0))
+            .h(px(39.0))
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Properties")
+            .when_some(selected, |header, cue| {
+                header.child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .font_family(MONO)
+                        .text_size(px(11.0))
+                        .child(format!("Cue {}", cue.id)),
+                )
+            });
+        let content = if let Some(cue) = selected {
+            let style = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.inspector.input(Field::Font)),
+                )
+                .child(button(
+                    "bold",
+                    "Bold",
+                    cue.bold,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(cue) = this.cue_mut() {
+                            cue.bold = !cue.bold;
+                            this.note_change(cx);
+                        }
+                    }),
+                ))
+                .child(button(
+                    "italic",
+                    "Italic",
+                    cue.italic,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(cue) = this.cue_mut() {
+                            cue.italic = !cue.italic;
+                            this.note_change(cx);
+                        }
+                    }),
+                ));
+            div()
+                .id("properties")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(14.0))
+                .child(
+                    section("Subtitle")
+                        .child(self.inspector.input(Field::Text).h(px(72.0)))
+                        .child(style)
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.0))
+                                .child(button(
+                                    "underline",
+                                    "Underline",
+                                    cue.underline,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(cue) = this.cue_mut() {
+                                            cue.underline = !cue.underline;
+                                            this.note_change(cx);
+                                        }
+                                    }),
+                                ))
+                                .child(button(
+                                    "strike",
+                                    "Strike",
+                                    cue.strike,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(cue) = this.cue_mut() {
+                                            cue.strike = !cue.strike;
+                                            this.note_change(cx);
+                                        }
+                                    }),
+                                )),
+                        ),
+                )
+                .child(
+                    section("Timing").child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(time_field("Start", self.inspector.input(Field::Start)))
+                            .child(time_field("End", self.inspector.input(Field::End))),
+                    ),
+                )
+                .child(
+                    section("Transform").children(
+                        [Property::X, Property::Y, Property::Width]
+                            .map(|property| self.property_row(cue, property, cx)),
+                    ),
+                )
+                .child(
+                    section("Appearance")
+                        .children(
+                            [Property::Size, Property::Outline, Property::Opacity]
+                                .map(|property| self.property_row(cue, property, cx)),
+                        )
+                        .child(self.property_row(cue, Property::FillColor, cx))
+                        .child(self.property_row(cue, Property::StrokeColor, cx)),
+                )
+                .child(
+                    section("Advanced")
+                        .child(button(
+                            "advanced-properties",
+                            if self.inspector.advanced {
+                                "Hide advanced properties"
+                            } else {
+                                "Show advanced properties"
+                            },
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.inspector.advanced = !this.inspector.advanced;
+                                cx.notify();
+                            }),
+                        ))
+                        .when(self.inspector.advanced, |element| {
+                            element
+                                .child(
+                                    section("Layout")
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(5.0))
+                                                .child(button(
+                                                    "alignment",
+                                                    format!(
+                                                        "Anchor: {}",
+                                                        alignment_label(cue.layout.alignment)
+                                                    ),
+                                                    false,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        if let Some(cue) = this.cue_mut() {
+                                                            cue.layout.alignment =
+                                                                cue.layout.alignment % 9 + 1;
+                                                            this.note_change(cx);
+                                                        }
+                                                    }),
+                                                ))
+                                                .child(button(
+                                                    "wrap",
+                                                    format!(
+                                                        "Wrap: {}",
+                                                        [
+                                                            "Smart top",
+                                                            "Word",
+                                                            "Manual",
+                                                            "Smart bottom"
+                                                        ][usize::from(cue.layout.wrap.min(3))]
+                                                    ),
+                                                    false,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        if let Some(cue) = this.cue_mut() {
+                                                            cue.layout.wrap =
+                                                                (cue.layout.wrap + 1) % 4;
+                                                            this.note_change(cx);
+                                                        }
+                                                    }),
+                                                ))
+                                                .child(button(
+                                                    "border-style",
+                                                    if cue.layout.border_style == 3 {
+                                                        "Box"
+                                                    } else {
+                                                        "Outline"
+                                                    },
+                                                    false,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        if let Some(cue) = this.cue_mut() {
+                                                            cue.layout.border_style =
+                                                                if cue.layout.border_style == 3 {
+                                                                    1
+                                                                } else {
+                                                                    3
+                                                                };
+                                                            this.note_change(cx);
+                                                        }
+                                                    }),
+                                                )),
+                                        )
+                                        .child(time_field(
+                                            "Layer",
+                                            self.inspector.input(Field::Layer),
+                                        ))
+                                        .child(time_field(
+                                            "Actor",
+                                            self.inspector.input(Field::Actor),
+                                        ))
+                                        .child(time_field(
+                                            "ASS effect",
+                                            self.inspector.input(Field::Effect),
+                                        )),
+                                )
+                                .child(
+                                    section("Advanced transform").children(
+                                        Property::TRANSFORM[3..]
+                                            .iter()
+                                            .copied()
+                                            .map(|p| self.property_row(cue, p, cx)),
+                                    ),
+                                )
+                                .child(
+                                    section("Clipping")
+                                        .children(
+                                            Property::CLIP
+                                                .iter()
+                                                .copied()
+                                                .map(|p| self.property_row(cue, p, cx)),
+                                        )
+                                        .child(button(
+                                            "invert-clip",
+                                            "Invert clip",
+                                            cue.layout.inverse_clip,
+                                            cx.listener(|this, _, _, cx| {
+                                                if let Some(cue) = this.cue_mut() {
+                                                    cue.layout.inverse_clip =
+                                                        !cue.layout.inverse_clip;
+                                                    this.note_change(cx);
+                                                }
+                                            }),
+                                        ))
+                                        .child(button(
+                                            "clear-clip",
+                                            "Clear clip",
+                                            false,
+                                            cx.listener(|this, _, _, cx| {
+                                                if let Some(cue) = this.cue_mut() {
+                                                    cue.layout.inverse_clip = false;
+                                                    for property in Property::CLIP {
+                                                        cue.tracks.remove(property);
+                                                    }
+                                                    this.key = None;
+                                                    this.note_change(cx);
+                                                }
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    section("Advanced style")
+                                        .child(self.property_row(cue, Property::SecondaryColor, cx))
+                                        .child(self.property_row(cue, Property::ShadowColor, cx))
+                                        .child(self.property_row(cue, Property::Spacing, cx))
+                                        .children(
+                                            Property::EFFECTS[2..]
+                                                .iter()
+                                                .copied()
+                                                .map(|p| self.property_row(cue, p, cx)),
+                                        ),
+                                )
+                        }),
+                )
+                .child(div().flex().justify_end().pt(px(8.0)).child(button(
+                    "remove-cue",
+                    "Delete cue",
+                    false,
+                    cx.listener(|this, _, window, cx| this.delete_cue(window, cx)),
+                )))
+                .into_any_element()
+        } else {
+            div()
+                .p(px(16.0))
+                .text_color(rgb(MUTED))
+                .child("Select a subtitle to edit its properties.")
+                .into_any_element()
+        };
+        div()
+            .w(relative(1.0 / 3.0))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(header)
+            .child(content)
+    }
+
+    fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.property == property;
+        let keys = cue.tracks.get(&property);
+        let key_here = keys.is_some_and(|track| track.key_at(cue.local(self.time)).is_some());
+        let keyed = keys.is_some_and(|track| !track.keys.is_empty());
+        let unit = if property.is_percent() {
+            "%"
+        } else if matches!(property, Property::Size | Property::Outline) {
+            "px"
+        } else if matches!(
+            property,
+            Property::RotationX | Property::RotationY | Property::RotationZ
+        ) {
+            "°"
+        } else {
+            ""
+        };
+        let field = if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
+            ColorPicker::new(&self.inspector.colors[index])
+                .anchor(Corner::TopRight)
+                .into_any_element()
+        } else {
+            div()
+                .w(px(112.0))
+                .child(
+                    self.inspector
+                        .input(Field::Value(property))
+                        .suffix(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(unit)),
+                )
+                .into_any_element()
+        };
+        div()
+            .id(("property-row", property as usize))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(4.0))
+            .bg(rgb(if active { ACCENT_BG } else { PANEL }))
+            .child(
+                div()
+                    .id(("property-label", property as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(29.0))
+                    .flex()
+                    .items_center()
+                    .pl(px(7.0))
+                    .cursor_pointer()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(rgb(if active { ACCENT } else { TEXT }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window);
+                        this.choose_property(property, cx);
+                    }))
+                    .child(property.label()),
+            )
+            .child(field)
+            .child(
+                div()
+                    .id(("property-key", property as usize))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(31.0))
+                    .h(px(28.0))
+                    .flex_none()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(FIELD)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window);
+                        this.toggle_key(property, cx);
+                    }))
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds.center(),
+                            move |_, center, window, _| {
+                                let color = if key_here || keyed { ACCENT } else { MUTED };
+                                if key_here {
+                                    super::drawing::diamond(window, center, 5.0, color);
+                                } else {
+                                    let d = |x, y| center + point(px(x), px(y));
+                                    for (a, b) in [
+                                        (d(0.0, -5.0), d(5.0, 0.0)),
+                                        (d(5.0, 0.0), d(0.0, 5.0)),
+                                        (d(0.0, 5.0), d(-5.0, 0.0)),
+                                        (d(-5.0, 0.0), d(0.0, -5.0)),
+                                    ] {
+                                        super::drawing::line(window, a, b, color, 1.0);
+                                    }
+                                }
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+    }
+}
+
+fn section(title: &'static str) -> Div {
+    div().flex().flex_col().gap(px(7.0)).mb(px(15.0)).child(
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(12.0))
+            .text_color(rgb(TEXT))
+            .child(title),
+    )
+}
+
+fn time_field(title: &'static str, input: Input) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(title),
+        )
+        .child(input)
+}
+
+fn alignment_label(alignment: u8) -> &'static str {
+    [
+        "Bottom left",
+        "Bottom center",
+        "Bottom right",
+        "Middle left",
+        "Center",
+        "Middle right",
+        "Top left",
+        "Top center",
+        "Top right",
+    ][usize::from(alignment.clamp(1, 9) - 1)]
+}
