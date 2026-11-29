@@ -168,6 +168,8 @@ struct Editor {
     key: Option<usize>,
     auto_key: bool,
     tab: Tab,
+    cue_list_scroll: UniformListScrollHandle,
+    cue_list_revealed: Cell<Option<(u64, usize)>>,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -257,6 +259,8 @@ impl Editor {
             key: None,
             auto_key: false,
             tab: Tab::Timeline,
+            cue_list_scroll: UniformListScrollHandle::new(),
+            cue_list_revealed: Cell::default(),
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
@@ -1557,6 +1561,9 @@ impl Editor {
                 self.tab == Tab::Cues,
                 false,
                 cx.listener(|this, _, _, cx| {
+                    if this.tab != Tab::Cues {
+                        this.cue_list_revealed.set(None);
+                    }
                     this.tab = Tab::Cues;
                     cx.notify();
                 }),

@@ -1,5 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::menu::ContextMenuExt;
+use gpui_component::scroll::{Scrollbar, ScrollbarShow};
 
 use super::drawing::{contains, diamond, fill_rect, label, line, offset};
 use super::{
@@ -1522,6 +1523,18 @@ impl Editor {
 
     pub(super) fn cue_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cues = self.project.sorted();
+        let selected = self.selected;
+        let selected_row = selected.and_then(|id| {
+            cues.iter()
+                .position(|cue| cue.id == id)
+                .map(|index| (id, index))
+        });
+        if self.cue_list_revealed.replace(selected_row) != selected_row
+            && let Some((_, index)) = selected_row
+        {
+            self.cue_list_scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+        }
         let columns = |labels: [&str; 4]| {
             div()
                 .flex()
@@ -1540,7 +1553,6 @@ impl Editor {
                 .child(div().w(px(128.0)).child(labels[2].to_owned()))
                 .child(div().flex_1().child(labels[3].to_owned()))
         };
-        let selected = self.selected;
         let fps = self.project.fps;
         let rows: Vec<_> = cues
             .into_iter()
@@ -1570,90 +1582,101 @@ impl Editor {
             })
             .when(!rows.is_empty(), |element| {
                 let editor = cx.entity().downgrade();
+                let list = uniform_list("cues", rows.len(), move |range, _, _| {
+                    range
+                        .map(|i| {
+                            let (id, start, end, text) = &rows[i];
+                            let id = *id;
+                            let color = if Some(id) == selected {
+                                ACCENT_BG
+                            } else if i % 2 == 0 {
+                                BASE
+                            } else {
+                                PANEL
+                            };
+                            let label = |time: f64| {
+                                format!(
+                                    "{} / {}",
+                                    timecode(time, '.', 3),
+                                    (time * fps + 1e-7).floor() as u64
+                                )
+                            };
+                            let editor = editor.clone();
+                            let menu_editor = editor.clone();
+                            let row = div()
+                                .id(("cue", id))
+                                .w_full()
+                                .h(px(31.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .px(px(12.0))
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .bg(rgb(color))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(FIELD)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    let _ = editor.update(cx, |editor, cx| {
+                                        editor.focus.focus(window);
+                                        editor.select(id, true, window, cx);
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .w(px(42.0))
+                                        .font_family(MONO)
+                                        .text_color(rgb(MUTED))
+                                        .child(id.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(128.0))
+                                        .font_family(MONO)
+                                        .text_size(px(11.0))
+                                        .child(label(*start)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(128.0))
+                                        .font_family(MONO)
+                                        .text_size(px(11.0))
+                                        .child(label(*end)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(text.replace('\n', " ")),
+                                );
+                            div().id(("cue-item", id)).w_full().child(row.context_menu(
+                                move |menu, _, cx| {
+                                    Self::cue_menu(menu, menu_editor.clone(), id, cx)
+                                },
+                            ))
+                        })
+                        .collect()
+                })
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
+                .track_scroll(self.cue_list_scroll.clone())
+                .w_full()
+                .flex_1()
+                .min_h_0();
                 element.child(
-                    uniform_list("cues", rows.len(), move |range, _, _| {
-                        range
-                            .map(|i| {
-                                let (id, start, end, text) = &rows[i];
-                                let id = *id;
-                                let color = if Some(id) == selected {
-                                    ACCENT_BG
-                                } else if i % 2 == 0 {
-                                    BASE
-                                } else {
-                                    PANEL
-                                };
-                                let label = |time: f64| {
-                                    format!(
-                                        "{} / {}",
-                                        timecode(time, '.', 3),
-                                        (time * fps + 1e-7).floor() as u64
-                                    )
-                                };
-                                let editor = editor.clone();
-                                let menu_editor = editor.clone();
-                                let row = div()
-                                    .id(("cue", id))
-                                    .w_full()
-                                    .h(px(31.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .px(px(12.0))
-                                    .border_b_1()
-                                    .border_color(rgb(LINE))
-                                    .bg(rgb(color))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(FIELD)))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        let _ = editor.update(cx, |editor, cx| {
-                                            editor.focus.focus(window);
-                                            editor.select(id, true, window, cx);
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .w(px(42.0))
-                                            .font_family(MONO)
-                                            .text_color(rgb(MUTED))
-                                            .child(id.to_string()),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(128.0))
-                                            .font_family(MONO)
-                                            .text_size(px(11.0))
-                                            .child(label(*start)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(128.0))
-                                            .font_family(MONO)
-                                            .text_size(px(11.0))
-                                            .child(label(*end)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .child(text.replace('\n', " ")),
-                                    );
-                                div().id(("cue-item", id)).w_full().child(row.context_menu(
-                                    move |menu, _, cx| {
-                                        Self::cue_menu(menu, menu_editor.clone(), id, cx)
-                                    },
-                                ))
-                            })
-                            .collect()
-                    })
-                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
-                    .w_full()
-                    .flex_1()
-                    .min_h_0(),
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .pr(px(16.0))
+                        .child(list)
+                        .child(
+                            Scrollbar::vertical(&self.cue_list_scroll)
+                                .scrollbar_show(ScrollbarShow::Always),
+                        ),
                 )
             })
     }
