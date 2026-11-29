@@ -49,6 +49,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("player-track-next"),
     tabler!("player-track-prev"),
     tabler!("plus"),
+    tabler!("repeat"),
     tabler!("square"),
     tabler!("squares"),
     tabler!("timeline"),

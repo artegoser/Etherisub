@@ -155,6 +155,7 @@ struct Editor {
     unsaved_focus: FocusHandle,
     dirty: bool,
     selected: Option<u64>,
+    loop_cue: bool,
     property: Property,
     key: Option<usize>,
     auto_key: bool,
@@ -236,6 +237,7 @@ impl Editor {
             unsaved_focus: cx.focus_handle(),
             dirty: false,
             selected: None,
+            loop_cue: false,
             property: Property::X,
             key: None,
             auto_key: false,
@@ -349,7 +351,7 @@ impl Editor {
             }
         }
         if self.cue().is_none() {
-            self.selected = None;
+            self.deselect(cx);
         }
         self.key = None;
         self.graph_range = None;
@@ -359,6 +361,7 @@ impl Editor {
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.loop_cue = false;
         self.key = None;
         self.graph_range = None;
         cx.notify();
@@ -482,6 +485,8 @@ impl Editor {
                 .map(|cue| cue.id);
             if let Some(next) = next {
                 self.select(next, false, window, cx);
+            } else {
+                self.loop_cue = false;
             }
             self.note_change(cx);
         }
@@ -635,13 +640,59 @@ impl Editor {
             if end <= 0.0 {
                 return;
             }
-            if self.time >= end {
+            if let Some((start, finish)) = self.loop_bounds() {
+                if !(start..finish).contains(&self.time) {
+                    self.time = start;
+                }
+            } else if self.time >= end {
                 self.time = 0.0;
             }
             self.clock = Some((Instant::now(), self.time));
         }
         self.set_time(self.time, true, window, cx);
         self.ensure_task(window, cx);
+    }
+
+    fn loop_bounds(&self) -> Option<(f64, f64)> {
+        self.cue()
+            .filter(|cue| self.loop_cue && cue.start < cue.end)
+            .map(|cue| (cue.start, cue.end))
+    }
+
+    fn toggle_cue_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cue().is_none() {
+            return;
+        }
+        self.loop_cue = !self.loop_cue;
+        if let Some((start, end)) = self.loop_bounds()
+            && !(start..end).contains(&self.time)
+        {
+            self.seek(start, window, cx);
+            self.reveal_time();
+        }
+        cx.notify();
+    }
+
+    fn follow_playback_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspector.has_focus(window, cx)
+            || self.inline_edit.is_some()
+            || self.preview_drag.is_some()
+            || self.timeline_drag.is_some()
+            || self.audio_timeline.editing()
+            || self.cue().is_some_and(|cue| cue.contains(self.time))
+        {
+            return;
+        }
+        if let Some(id) = self
+            .project
+            .cues
+            .iter()
+            .filter(|cue| cue.contains(self.time))
+            .max_by_key(|cue| (cue.layer, cue.id))
+            .map(|cue| cue.id)
+        {
+            self.select(id, false, window, cx);
+        }
     }
 
     fn ensure_task(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -694,11 +745,24 @@ impl Editor {
         if !self.scrubbing()
             && let Some((start, from)) = self.clock
         {
-            let time = (from + start.elapsed().as_secs_f64()).min(self.duration());
-            if time >= self.duration() {
-                self.clock = None;
+            let time = from + start.elapsed().as_secs_f64();
+            if let Some((start, end)) = self.loop_bounds() {
+                if (start..end).contains(&time) {
+                    self.set_time(time, false, window, cx);
+                } else {
+                    let wrapped = start + (time - start).max(0.0) % (end - start);
+                    self.seek(wrapped, window, cx);
+                }
+            } else {
+                let end = self.duration();
+                if time >= end {
+                    self.clock = None;
+                }
+                self.set_time(time.min(end), false, window, cx);
+                if self.clock.is_some() {
+                    self.follow_playback_selection(window, cx);
+                }
             }
-            self.set_time(time, false, window, cx);
             self.reveal_time();
         }
         if self.scrubbing() {
@@ -809,6 +873,7 @@ impl Editor {
         self.project.media = Some(path.clone());
         self.status = None;
         self.clock = None;
+        self.loop_cue = false;
         self.info = None;
         self.waveform = Default::default();
         self.audio_timeline.reset(window);
@@ -848,6 +913,7 @@ impl Editor {
         self.embedded = None;
         self.dirty = importing;
         self.selected = None;
+        self.loop_cue = false;
         self.key = None;
         if !importing {
             self.clock = None;
@@ -1302,6 +1368,23 @@ impl Editor {
                 true,
                 cx.listener(|this, _, window, cx| this.adjacent_cue(true, window, cx)),
             ))
+            .child(
+                icon_button(
+                    "loop-cue",
+                    "repeat",
+                    if self.loop_cue {
+                        "Stop looping cue"
+                    } else {
+                        "Loop selected cue"
+                    },
+                    self.loop_cue,
+                    true,
+                    cx.listener(|this, _, window, cx| this.toggle_cue_loop(window, cx)),
+                )
+                .when(self.cue().is_none(), |button| {
+                    button.opacity(0.45).cursor_default()
+                }),
+            )
             .child(div().h(px(19.0)).w(px(1.0)).mx(px(3.0)).bg(rgb(LINE)))
             .child(
                 div()
