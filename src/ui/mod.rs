@@ -37,6 +37,7 @@ const BASE: u32 = 0x16191d;
 const PANEL: u32 = 0x1d2126;
 const FIELD: u32 = 0x262c33;
 const LINE: u32 = 0x343d46;
+const SCROLL_THUMB: u32 = 0x697887;
 const TEXT: u32 = 0xecf1f5;
 const MUTED: u32 = 0xa5b0bb;
 const ACCENT: u32 = 0x8cc9ff;
@@ -117,6 +118,9 @@ pub fn run(path: Option<PathBuf>) {
             theme.colors.title_bar = rgb(PANEL).into();
             theme.colors.title_bar_border = rgb(LINE).into();
             theme.colors.window_border = rgb(LINE).into();
+            theme.colors.scrollbar = transparent_black();
+            theme.colors.scrollbar_thumb = rgb(SCROLL_THUMB).into();
+            theme.colors.scrollbar_thumb_hover = rgb(0x94a5b5).into();
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -205,7 +209,6 @@ struct Editor {
     tab: Tab,
     cue_list_scroll: UniformListScrollHandle,
     cue_list_revealed: Cell<Option<(u64, usize)>>,
-    cue_list_motion: Cell<Option<timeline::CueListMotion>>,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -301,7 +304,6 @@ impl Editor {
             tab: Tab::Timeline,
             cue_list_scroll: UniformListScrollHandle::new(),
             cue_list_revealed: Cell::default(),
-            cue_list_motion: Cell::default(),
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
@@ -934,7 +936,6 @@ impl Editor {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.tick_cue_list_motion(cx);
         if let Some((started, from, to)) = self.view_transition {
             let fraction = (started.elapsed().as_secs_f64() / 0.14).min(1.0);
             let ease = 1.0 - (1.0 - fraction).powi(3);
@@ -1081,7 +1082,6 @@ impl Editor {
             || self.scrubbing()
             || self.media_job.is_some()
             || self.view_transition.is_some()
-            || self.cue_list_motion.get().is_some()
             || self.loading
             || self.waiting_picture
             || self
@@ -1953,40 +1953,14 @@ impl Render for Editor {
                                                         .child(self.time_ruler(cx))
                                                         .child(self.waveform_view(cx))
                                                         .child(self.workspace_tabs(cx))
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .flex_1()
-                                                                .min_h_0()
-                                                                .child(
-                                                                    if self.tab == Tab::Timeline {
-                                                                        self.timeline(cx)
-                                                                            .into_any_element()
-                                                                    } else {
-                                                                        self.cue_list(window, cx)
-                                                                            .into_any_element()
-                                                                    },
-                                                                )
-                                                                .with_animation(
-                                                                    if self.tab == Tab::Timeline {
-                                                                        "show-timeline"
-                                                                    } else {
-                                                                        "show-cue-list"
-                                                                    },
-                                                                    Animation::new(
-                                                                        Duration::from_millis(140),
-                                                                    )
-                                                                    .with_easing(|t| {
-                                                                        1.0 - (1.0 - t).powi(3)
-                                                                    }),
-                                                                    |element, progress| {
-                                                                        element.opacity(
-                                                                            0.65 + progress * 0.35,
-                                                                        )
-                                                                    },
-                                                                ),
-                                                        ),
+                                                        .child(match self.tab {
+                                                            Tab::Timeline => {
+                                                                self.timeline(cx).into_any_element()
+                                                            }
+                                                            Tab::Cues => {
+                                                                self.cue_list(cx).into_any_element()
+                                                            }
+                                                        }),
                                                 ),
                                         ),
                                 ),

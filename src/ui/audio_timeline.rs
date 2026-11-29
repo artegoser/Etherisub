@@ -505,19 +505,20 @@ impl Editor {
         }
     }
 
-    fn audio_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn audio_scroll(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let axis = self.audio_timeline.axis(self.view);
-        let delta = event.delta.pixel_delta(px(28.0));
-        let offset = f64::from(f32::from(if delta.x == px(0.0) {
-            delta.y
-        } else {
-            delta.x
-        }));
         if event.modifiers.shift && !event.modifiers.alt {
+            let delta = event.delta.pixel_delta(px(28.0));
+            let offset = if delta.x == px(0.0) { delta.y } else { delta.x };
             self.audio_timeline.gain_db =
-                (self.audio_timeline.gain_db + offset as f32 * 0.16).clamp(-12.0, 24.0);
+                (self.audio_timeline.gain_db + f32::from(offset) * 0.16).clamp(-12.0, 24.0);
         } else {
-            self.pan_zoom_timeline(axis, event);
+            self.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
         }
         cx.stop_propagation();
         cx.notify();
