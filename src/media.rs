@@ -606,6 +606,7 @@ impl AudioReader {
             let mut raw = ff::frame::Audio::empty();
             match self.decoder.receive_frame(&mut raw) {
                 Ok(()) => {
+                    let damaged = raw.has_decode_errors() || raw.is_corrupt();
                     let mut layout = raw.channel_layout();
                     if layout.is_empty() {
                         layout = ff::ChannelLayout::default(i32::from(raw.channels()));
@@ -636,7 +637,7 @@ impl AudioReader {
                     let converter = self.converter.as_mut().unwrap();
                     let expected = self.next_sample.unwrap_or_else(|| timestamp.unwrap_or(0));
                     let anchor = timestamp
-                        .filter(|t| (t - expected).abs() > i64::from(self.rate) / 10)
+                        .filter(|t| reconfigure || (t - expected).abs() > i64::from(self.rate) / 10)
                         .unwrap_or(expected);
                     let samples = (raw.samples() as u64 * u64::from(self.rate))
                         .div_ceil(u64::from(raw.rate())) as usize
@@ -647,11 +648,17 @@ impl AudioReader {
                         ff::ChannelLayout::STEREO,
                     );
                     converter.run(&raw, &mut output)?;
-                    let samples: Vec<_> = output
-                        .plane::<(f32, f32)>(0)
-                        .iter()
-                        .map(|&(l, r)| [l, r])
-                        .collect();
+                    // Some decoders repeat the previous block when concealing an error.
+                    // Keep the frame's duration but prevent the damaged audio from playing.
+                    let samples: Vec<_> = if damaged {
+                        vec![[0.0; 2]; output.samples()]
+                    } else {
+                        output
+                            .plane::<(f32, f32)>(0)
+                            .iter()
+                            .map(|&(l, r)| [l, r])
+                            .collect()
+                    };
                     self.next_sample = Some(anchor + samples.len() as i64);
                     if !samples.is_empty() {
                         return Ok(Some((anchor, samples)));
@@ -668,12 +675,17 @@ impl AudioReader {
                         .packets()
                         .find(|(stream, _)| stream.index() == self.index)
                     {
-                        self.decoder.send_packet(&packet)?;
+                        match self.decoder.send_packet(&packet) {
+                            Ok(()) => {}
+                            Err(ff::Error::InvalidData) => self.converter = None,
+                            Err(error) => return Err(error.into()),
+                        }
                     } else {
                         self.decoder.send_eof()?;
                         self.eof = true;
                     }
                 }
+                Err(ff::Error::InvalidData) => self.converter = None,
                 Err(error) => return Err(error.into()),
             }
         }
@@ -974,6 +986,34 @@ fn waveform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_eac3_frame_preserves_timing_and_playback_continues() -> Result<()> {
+        // Generated 440 Hz tone with one damaged E-AC-3 frame between clean frames.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/damaged-eac3.mka");
+        let mut reader = AudioReader::open(&path, 48_000)?;
+        let mut chunks = Vec::new();
+        while let Some(chunk) = reader.next()? {
+            chunks.push(chunk);
+        }
+        let audible = |samples: &[[f32; 2]]| samples.iter().any(|sample| sample[0].abs() > 0.01);
+        assert!(chunks.windows(3).any(|chunks| {
+            let [
+                (before_at, before),
+                (damaged_at, damaged),
+                (after_at, after),
+            ] = chunks
+            else {
+                return false;
+            };
+            audible(before)
+                && damaged.iter().all(|sample| *sample == [0.0, 0.0])
+                && audible(after)
+                && before_at + before.len() as i64 == *damaged_at
+                && damaged_at + damaged.len() as i64 == *after_at
+        }));
+        Ok(())
+    }
 
     #[test]
     fn spectrum_resolves_a_tone_in_its_frequency_band() {
