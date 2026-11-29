@@ -713,11 +713,12 @@ impl Editor {
         let active = self.property == property;
         let key_here = self.key_at_frame(property, self.time).is_some();
         let toggle_enabled = key_here || (cue.start..=cue.end).contains(&self.time);
-        let key_button = |action, glyph, label, color| {
+        let key_button = |action, glyph, label, enabled: bool| {
             Button::new((action, property as usize))
                 .small()
                 .ghost()
-                .icon(icon(glyph).text_color(rgb(color)))
+                .icon(icon(glyph).text_color(rgb(if enabled { MUTED } else { 0x59636e })))
+                .disabled(!enabled)
                 .tooltip(label)
         };
         let unit = if property.is_percent() {
@@ -784,9 +785,8 @@ impl Editor {
                             "previous-key",
                             "player-track-prev",
                             "Previous keyframe",
-                            MUTED,
+                            self.adjacent_key_target(property, false).is_some(),
                         )
-                        .disabled(self.adjacent_key_target(property, false).is_none())
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.focus.focus(window);
@@ -810,9 +810,8 @@ impl Editor {
                             } else {
                                 "Add keyframe at playhead"
                             },
-                            MUTED,
+                            toggle_enabled,
                         )
-                        .disabled(!toggle_enabled)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.focus.focus(window);
@@ -821,15 +820,21 @@ impl Editor {
                         )),
                     )
                     .child(
-                        key_button("next-key", "player-track-next", "Next keyframe", MUTED)
-                            .disabled(self.adjacent_key_target(property, true).is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        key_button(
+                            "next-key",
+                            "player-track-next",
+                            "Next keyframe",
+                            self.adjacent_key_target(property, true).is_some(),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.focus.focus(window);
                                 if this.property != property {
                                     this.choose_property(property, cx);
                                 }
                                 this.adjacent_key(true, window, cx);
-                            })),
+                            },
+                        )),
                     ),
             )
     }
