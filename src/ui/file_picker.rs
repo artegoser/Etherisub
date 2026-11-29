@@ -120,7 +120,7 @@ async fn portal_pick(
     let selected = if let Some(output) = &request.output {
         SaveFileRequest::default()
             .identifier(parent)
-            .modal(false)
+            .modal(true)
             .title(request.title)
             .current_folder(&request.directory)?
             .current_name(output.name.as_str())
@@ -129,7 +129,7 @@ async fn portal_pick(
     } else {
         let mut picker = OpenFileRequest::default()
             .identifier(parent)
-            .modal(false)
+            .modal(true)
             .title(request.title)
             .current_folder(&request.directory)?;
         if request.subtitles_only {
