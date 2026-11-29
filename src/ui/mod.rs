@@ -1,7 +1,10 @@
 mod ass_render;
 mod audio_timeline;
 mod drawing;
+mod history;
+mod inline_text;
 mod inspector;
+mod media_workflows;
 mod preview;
 mod timeline;
 mod window_chrome;
@@ -14,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use gpui::{prelude::*, *};
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{
     Root, Sizable, TITLE_BAR_HEIGHT, Theme, ThemeMode, TitleBar, window_paddings,
 };
+use window_chrome::icon;
 
 use crate::formats::{self, Format};
 use crate::media::{self, Media};
@@ -38,11 +42,26 @@ const WAVE: u32 = 0x91cbd8;
 const FONT: &str = "Inter";
 const MONO: &str = "monospace";
 
+actions!(etherisub, [Undo, Redo]);
+const KEY_CONTEXT: &str = "Etherisub";
+
 pub fn run(path: Option<PathBuf>) {
     Application::new()
-        .with_assets(window_chrome::WindowIcons)
+        .with_assets(window_chrome::Icons)
         .run(move |cx| {
             gpui_component::init(cx);
+            for context in [KEY_CONTEXT, "Input"] {
+                cx.bind_keys([
+                    KeyBinding::new("ctrl-z", Undo, Some(context)),
+                    KeyBinding::new("ctrl-shift-z", Redo, Some(context)),
+                    KeyBinding::new("ctrl-y", Redo, Some(context)),
+                    #[cfg(target_os = "macos")]
+                    KeyBinding::new("cmd-z", Undo, Some(context)),
+                    #[cfg(target_os = "macos")]
+                    KeyBinding::new("cmd-shift-z", Redo, Some(context)),
+                ]);
+            }
+
             Theme::change(ThemeMode::Dark, None, cx);
             let theme = Theme::global_mut(cx);
             theme.font_family = FONT.into();
@@ -110,10 +129,24 @@ enum Save {
     Export(Format),
 }
 
+#[derive(Clone, Copy)]
+enum CueAction {
+    Edit,
+    Duplicate,
+    Delete,
+}
+
 struct Editor {
     focus: FocusHandle,
     project: Project,
+    history: history::History,
+    typing_text: bool,
     path: Option<PathBuf>,
+    embedded: Option<media_workflows::Embedded>,
+    auto_open_track: bool,
+    media_job: Option<media_workflows::MediaJob>,
+    render_prefs: media_workflows::RenderPrefs,
+    render_settings_open: bool,
     dirty: bool,
     selected: Option<u64>,
     property: Property,
@@ -123,15 +156,18 @@ struct Editor {
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    ruler_bounds: Rc<Cell<Bounds<Pixels>>>,
     audio_timeline: audio_timeline::AudioTimeline,
     preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     preview_area: Rc<Cell<Bounds<Pixels>>>,
     inline_bounds: Rc<Cell<Bounds<Pixels>>>,
-    inline_input: Entity<InputState>,
+    inline_ink: Rc<RefCell<Option<preview::CaptionInk>>>,
+    inline_input: Entity<inline_text::InlineInput>,
     _inline_subscription: Subscription,
     inline_edit: Option<preview::InlineEdit>,
     text_tool: bool,
     timeline_drag: Option<TimelineDrag>,
+    context_cue: Option<u64>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
     ass_preview: Rc<RefCell<Option<ass_render::Renderer>>>,
@@ -154,22 +190,17 @@ impl Editor {
     fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
-        let inline_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .multi_line(true)
-                .rows(2)
-                .placeholder("Subtitle text")
-        });
+        let inline_input = cx.new(|cx| inline_text::InlineInput::new(window, cx));
         let inline_subscription = cx.subscribe_in(
             &inline_input,
             window,
             |editor, input, event, window, cx| match event {
-                InputEvent::Change => {
+                inline_text::Event::Changed => {
                     if let Some(edit) = &editor.inline_edit {
                         let id = edit.id;
                         let value = input.read(cx).value();
                         if let Some(cue) = editor.project.cues.iter_mut().find(|cue| cue.id == id)
-                            && cue.text.as_str() != value.as_str()
+                            && cue.text != value
                         {
                             cue.text = value.to_string();
                             editor.note_change(cx);
@@ -179,14 +210,20 @@ impl Editor {
                         }
                     }
                 }
-                InputEvent::Blur => editor.finish_inline(false, window, cx),
-                _ => {}
+                inline_text::Event::Blurred => editor.finish_inline(false, window, cx),
             },
         );
         let mut editor = Self {
             focus,
             project: Project::default(),
+            history: Default::default(),
+            typing_text: false,
             path: None,
+            embedded: None,
+            auto_open_track: false,
+            media_job: None,
+            render_prefs: Default::default(),
+            render_settings_open: false,
             dirty: false,
             selected: None,
             property: Property::X,
@@ -196,15 +233,18 @@ impl Editor {
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
+            ruler_bounds: Rc::default(),
             audio_timeline: Default::default(),
             preview_bounds: Rc::default(),
             preview_area: Rc::default(),
             inline_bounds: Rc::default(),
+            inline_ink: Rc::default(),
             inline_input,
             _inline_subscription: inline_subscription,
             inline_edit: None,
             text_tool: false,
             timeline_drag: None,
+            context_cue: None,
             graph_range: None,
             preview_drag: None,
             ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new().ok())),
@@ -252,6 +292,62 @@ impl Editor {
 
     fn note_change(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
+        if self.preview_drag.is_none()
+            && self.timeline_drag.is_none()
+            && !self.audio_timeline.editing()
+            && self.inline_edit.is_none()
+            && !self.typing_text
+        {
+            self.finish_history();
+        }
+        cx.notify();
+    }
+
+    fn finish_history(&mut self) {
+        self.history.record(&self.project);
+        self.dirty = self.history.dirty(&self.project);
+    }
+
+    fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_inline(false, window, cx);
+        self.typing_text = false;
+        window.focus(&self.focus);
+        self.preview_drag = None;
+        self.timeline_drag = None;
+        self.audio_timeline.cancel_drag();
+        let Some(previous) = self.history.restore(&self.project, forward) else {
+            return;
+        };
+        let media_changed = previous.media != self.project.media;
+        self.project = previous;
+        self.dirty = self.history.dirty(&self.project);
+        if media_changed {
+            if let Some(media) = self.project.media.clone() {
+                self.load_media(media, false, window, cx);
+            } else {
+                self.clock = None;
+                self.media = None;
+                self.info = None;
+                self.waveform = Default::default();
+                self.audio_timeline.reset(window);
+                self.clear_picture(window);
+                self.loading = false;
+                self.waiting_picture = false;
+            }
+        }
+        if self.cue().is_none() {
+            self.selected = None;
+        }
+        self.key = None;
+        self.graph_range = None;
+        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        cx.notify();
+    }
+
+    fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.key = None;
+        self.graph_range = None;
         cx.notify();
     }
 
@@ -286,7 +382,8 @@ impl Editor {
             self.clock = Some((Instant::now(), time));
         }
         if let Some(media) = &self.media {
-            let epoch = media.request(time, self.clock.is_some(), explicit);
+            let playing = self.clock.is_some() && !self.scrubbing();
+            let epoch = media.request(time, playing, explicit);
             if self.media_epoch != epoch && self.info.as_ref().is_none_or(|info| info.video) {
                 self.waiting_picture = true;
             }
@@ -300,6 +397,29 @@ impl Editor {
 
     fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.set_time(time, true, window, cx);
+    }
+
+    fn scrubbing(&self) -> bool {
+        matches!(self.timeline_drag, Some(TimelineDrag::Scrub(_)))
+    }
+
+    fn start_scrub(&mut self, at: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_inline(false, window, cx);
+        self.seek(at, window, cx);
+        self.ensure_task(window, cx);
+    }
+
+    fn scrub_to(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let time = time.clamp(0.0, self.range_end());
+        if time == self.time {
+            return;
+        }
+        self.time = time;
+        if let Some(media) = &self.media {
+            self.media_epoch = media.request(time, false, false);
+            self.ensure_task(window, cx);
+        }
+        cx.notify();
     }
 
     fn reveal_time(&mut self) {
@@ -319,7 +439,6 @@ impl Editor {
         if seek && let Some(time) = self.cue().map(|cue| cue.start) {
             self.seek(time, window, cx);
             self.reveal_time();
-            self.audio_timeline.reveal(time);
         }
         self.inspector.sync(self.cue(), self.time, true, window, cx);
         cx.notify();
@@ -352,6 +471,53 @@ impl Editor {
                 self.select(next, false, window, cx);
             }
             self.note_change(cx);
+        }
+    }
+
+    fn cue_menu(mut menu: PopupMenu, editor: WeakEntity<Self>, id: u64, cx: &App) -> PopupMenu {
+        if let Some(target) = editor.upgrade() {
+            menu = menu.action_context(target.read(cx).focus.clone());
+        }
+        for (name, glyph, action) in [
+            ("Edit properties", "adjustments", CueAction::Edit),
+            ("Duplicate cue", "copy", CueAction::Duplicate),
+            ("Delete cue", "trash", CueAction::Delete),
+        ] {
+            let editor = editor.clone();
+            menu = menu.item(PopupMenuItem::new(name).icon(icon(glyph)).on_click(
+                move |_, window, cx| {
+                    let _ = editor.update(cx, |editor, cx| {
+                        if !editor.project.cues.iter().any(|cue| cue.id == id) {
+                            return;
+                        }
+                        editor.select(id, matches!(action, CueAction::Edit), window, cx);
+                        match action {
+                            CueAction::Edit => {}
+                            CueAction::Delete => editor.delete_cue(window, cx),
+                            CueAction::Duplicate => {
+                                let mut cue = editor.cue().unwrap().clone();
+                                let id = editor.project.add(cue.start, cue.end, "");
+                                cue.id = id;
+                                *editor.project.cues.last_mut().unwrap() = cue;
+                                editor.select(id, false, window, cx);
+                                editor.note_change(cx);
+                            }
+                        }
+                    });
+                },
+            ));
+        }
+        menu
+    }
+
+    fn context_menu(menu: PopupMenu, target: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        if let Some(id) = target
+            .upgrade()
+            .and_then(|editor| editor.read(cx).context_cue)
+        {
+            Self::cue_menu(menu, target.clone(), id, cx)
+        } else {
+            menu
         }
     }
 
@@ -512,14 +678,19 @@ impl Editor {
             }
             cx.notify();
         }
-        if let Some((start, from)) = self.clock {
+        if !self.scrubbing()
+            && let Some((start, from)) = self.clock
+        {
             let time = (from + start.elapsed().as_secs_f64()).min(self.duration());
             if time >= self.duration() {
                 self.clock = None;
             }
             self.set_time(time, false, window, cx);
             self.reveal_time();
-            self.audio_timeline.reveal(time);
+        }
+        if self.scrubbing() {
+            self.inspector
+                .sync(self.cue(), self.time, false, window, cx);
         }
         let events: Vec<_> = self.media.iter().flat_map(Media::poll).collect();
         let mut frame = None;
@@ -532,8 +703,20 @@ impl Editor {
                         self.project.width = info.width;
                         self.project.height = info.height;
                         self.project.fps = info.fps;
+                        self.history.update_media_info(&self.project);
                     }
+                    if let Some(renderer) = self.ass_preview.borrow_mut().as_mut() {
+                        let _ = renderer.use_fonts(&info.fonts, window);
+                    }
+                    let preferred = if std::mem::take(&mut self.auto_open_track) {
+                        info.subtitles.first().cloned()
+                    } else {
+                        None
+                    };
                     self.info = Some(info);
+                    if let Some(track) = preferred {
+                        self.open_track(track, window, cx);
+                    }
                     if self.fit_on_open {
                         self.view.fit(self.duration());
                     }
@@ -568,7 +751,16 @@ impl Editor {
                 cx.notify();
             }
         }
+        if self
+            .media_job
+            .as_mut()
+            .is_some_and(media_workflows::MediaJob::changed)
+        {
+            cx.notify();
+        }
         self.clock.is_some()
+            || self.scrubbing()
+            || self.media_job.is_some()
             || self.view_transition.is_some()
             || self.loading
             || self.waiting_picture
@@ -593,6 +785,14 @@ impl Editor {
     ) {
         self.finish_inline(false, window, cx);
         let path = path.canonicalize().unwrap_or(path);
+        if self
+            .embedded
+            .as_ref()
+            .is_some_and(|track| track.path != path)
+        {
+            self.embedded = None;
+        }
+        self.auto_open_track = edited && self.project.cues.is_empty();
         self.project.media = Some(path.clone());
         self.status = None;
         self.clock = None;
@@ -632,6 +832,7 @@ impl Editor {
             project
         };
         self.path = (!importing).then_some(path);
+        self.embedded = None;
         self.dirty = importing;
         self.selected = None;
         self.key = None;
@@ -654,6 +855,7 @@ impl Editor {
         } else {
             self.seek(0.0, window, cx);
         }
+        self.history.reset(&self.project, !importing);
         self.status(warnings.join(" · "), cx);
         Ok(())
     }
@@ -717,6 +919,10 @@ impl Editor {
     }
 
     fn save(&mut self, kind: Save, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(kind, Save::Project) && self.embedded.is_some() {
+            self.save_track(None, window, cx);
+            return;
+        }
         if matches!(kind, Save::Project)
             && let Some(path) = self.path.clone()
         {
@@ -777,6 +983,7 @@ impl Editor {
             Ok(warnings) => {
                 if matches!(kind, Save::Project) {
                     self.path = Some(path.clone());
+                    self.history.saved(&self.project);
                     self.dirty = false;
                 }
                 let file = path
@@ -802,6 +1009,13 @@ impl Editor {
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.render_settings_open {
+            if key.key == "escape" {
+                self.render_settings_open = false;
+                cx.notify();
+            }
+            return;
+        }
         if key.key == "escape" && (self.inline_edit.is_some() || self.text_tool) {
             self.finish_inline(true, window, cx);
             self.text_tool = false;
@@ -877,14 +1091,18 @@ impl Editor {
         use gpui_component::button::Button;
         use gpui_component::button::ButtonVariants;
         use gpui_component::menu::DropdownMenu;
-        use gpui_component::menu::PopupMenuItem;
+        let embedded = self.embedded.is_some();
+        let can_render =
+            self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
         let target = cx.entity().downgrade();
         let export = Button::new("export")
             .label("Export")
+            .icon(icon("download"))
             .small()
             .ghost()
             .dropdown_menu(move |mut menu, _, _| {
                 for (label, format) in [
+                    ("Project (.ether)", Format::Project),
                     ("SubRip (.srt)", Format::Srt),
                     ("WebVTT (.vtt)", Format::Vtt),
                     ("Advanced SubStation Alpha (.ass)", Format::Ass),
@@ -896,6 +1114,39 @@ impl Editor {
                         });
                     }));
                 }
+                if embedded {
+                    use crate::matroska::SubtitleFormat;
+                    menu = menu.separator();
+                    for format in [
+                        SubtitleFormat::Ass,
+                        SubtitleFormat::Srt,
+                        SubtitleFormat::Vtt,
+                    ] {
+                        let target = target.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("Save in MKV as {}", format.label()))
+                                .icon(icon("device-floppy"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = target.update(cx, |editor, cx| {
+                                        editor.save_track(Some(format), window, cx)
+                                    });
+                                }),
+                        );
+                    }
+                }
+                if can_render {
+                    let target = target.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("Render video…")
+                            .icon(icon("video"))
+                            .on_click(move |_, _, cx| {
+                                let _ = target.update(cx, |editor, cx| {
+                                    editor.render_settings_open = true;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
                 menu
             });
         let name = self
@@ -904,7 +1155,20 @@ impl Editor {
             .and_then(Path::file_stem)
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled");
-        let mut title = name.to_owned();
+        let mut title = self.embedded.as_ref().map_or_else(
+            || name.to_owned(),
+            |track| {
+                format!(
+                    "{} · Track {}",
+                    track
+                        .path
+                        .file_name()
+                        .unwrap_or(track.path.as_os_str())
+                        .to_string_lossy(),
+                    track.index
+                )
+            },
+        );
         if self.dirty {
             title.push_str(" •");
         }
@@ -937,24 +1201,35 @@ impl Editor {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
-            .child(button(
+            .child(icon_button(
                 "media",
+                "folder-open",
                 "Open media",
+                false,
                 false,
                 cx.listener(|this, _, window, cx| this.open_dialog(Open::Media, window, cx)),
             ))
-            .child(button(
+            .child(icon_button(
                 "open",
+                "file-text",
                 "Open subtitles",
+                false,
                 false,
                 cx.listener(|this, _, window, cx| this.open_dialog(Open::Project, window, cx)),
             ))
-            .child(button(
+            .child(icon_button(
                 "save",
-                "Save project",
+                "device-floppy",
+                if embedded {
+                    "Save track"
+                } else {
+                    "Save project"
+                },
+                false,
                 false,
                 cx.listener(|this, _, window, cx| this.save(Save::Project, window, cx)),
             ))
+            .children(self.tracks_menu(cx))
             .child(export)
     }
 
@@ -975,22 +1250,32 @@ impl Editor {
             .bg(rgb(PANEL))
             .border_y_1()
             .border_color(rgb(LINE))
-            .child(button(
+            .child(icon_button(
                 "previous",
+                "player-track-prev",
                 "Prev cue",
                 false,
+                true,
                 cx.listener(|this, _, window, cx| this.adjacent_cue(false, window, cx)),
             ))
-            .child(button(
+            .child(icon_button(
                 "play",
+                if playing {
+                    "player-pause"
+                } else {
+                    "player-play"
+                },
                 if playing { "Pause" } else { "Play" },
+                true,
                 true,
                 cx.listener(|this, _, window, cx| this.toggle_play(window, cx)),
             ))
-            .child(button(
+            .child(icon_button(
                 "next",
+                "player-track-next",
                 "Next cue",
                 false,
+                true,
                 cx.listener(|this, _, window, cx| this.adjacent_cue(true, window, cx)),
             ))
             .child(div().h(px(19.0)).w(px(1.0)).mx(px(3.0)).bg(rgb(LINE)))
@@ -1017,10 +1302,12 @@ impl Editor {
                         .child(label),
                 )
             })
-            .child(button(
+            .child(icon_button(
                 "text-tool",
+                "typography",
                 "Text",
                 self.text_tool,
+                false,
                 cx.listener(|this, _, window, cx| {
                     this.finish_inline(false, window, cx);
                     this.focus.focus(window);
@@ -1028,16 +1315,20 @@ impl Editor {
                     cx.notify();
                 }),
             ))
-            .child(button(
+            .child(icon_button(
                 "transport-key",
+                "keyframe",
                 "Key",
                 false,
+                compact,
                 cx.listener(|this, _, _, cx| this.toggle_key(this.property, cx)),
             ))
-            .child(button(
+            .child(icon_button(
                 "record",
+                "circle-dot",
                 "Auto-key",
                 self.auto_key,
+                compact,
                 cx.listener(|this, _, _, cx| {
                     this.auto_key = !this.auto_key;
                     cx.notify();
@@ -1056,54 +1347,35 @@ impl Editor {
             .bg(rgb(PANEL))
             .border_y_1()
             .border_color(rgb(LINE))
-            .child(button(
+            .child(icon_button(
                 "tab-timeline",
+                "timeline",
                 "Timeline",
                 self.tab == Tab::Timeline,
+                false,
                 cx.listener(|this, _, _, cx| {
                     this.tab = Tab::Timeline;
                     cx.notify();
                 }),
             ))
-            .child(button(
+            .child(icon_button(
                 "tab-cues",
+                "list-details",
                 "Cue list",
                 self.tab == Tab::Cues,
+                false,
                 cx.listener(|this, _, _, cx| {
                     this.tab = Tab::Cues;
                     cx.notify();
                 }),
             ))
             .child(div().flex_1())
-            .when(self.tab == Tab::Timeline, |element| {
-                element
-                    .child(button(
-                        "zoom-out",
-                        "Zoom out",
-                        false,
-                        cx.listener(|this, _, window, cx| this.zoom_view(1.5, window, cx)),
-                    ))
-                    .child(button(
-                        "zoom-in",
-                        "Zoom in",
-                        false,
-                        cx.listener(|this, _, window, cx| this.zoom_view(1.0 / 1.5, window, cx)),
-                    ))
-                    .child(button(
-                        "fit",
-                        "Fit",
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            let mut view = View::default();
-                            view.fit(this.duration());
-                            this.animate_view(view, window, cx);
-                        }),
-                    ))
-            })
-            .child(button(
+            .child(icon_button(
                 "add",
+                "plus",
                 "Add cue",
                 true,
+                false,
                 cx.listener(|this, _, window, cx| this.add_cue(window, cx)),
             ))
     }
@@ -1128,6 +1400,10 @@ impl Render for Editor {
             .status
             .as_ref()
             .filter(|(message, _)| !message.is_empty());
+        let job_caption = self
+            .media_job
+            .as_ref()
+            .map(media_workflows::MediaJob::caption);
         let media = self
             .project
             .media
@@ -1136,20 +1412,38 @@ impl Render for Editor {
             .map(|name| name.to_string_lossy().into_owned());
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_size(px(13.0))
             .font_family(FONT)
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &Undo, window, cx| this.restore_history(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Redo, window, cx| this.restore_history(true, window, cx)),
+            )
             .on_key_down(cx.listener(Self::shortcuts))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if this.inline_edit.is_some() && !this.inline_bounds.get().contains(&event.position)
+                {
+                    this.finish_inline(false, window, cx);
+                    this.focus.focus(window);
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.preview_drag = None;
-                    this.timeline_drag = None;
+                    this.finish_timeline_drag(MouseButton::Left, window, cx);
                     this.finish_audio_drag(window, cx);
+                    if !this.typing_text && this.inline_edit.is_none() {
+                        this.finish_history();
+                    }
                     cx.notify();
                 }),
             )
@@ -1157,12 +1451,31 @@ impl Render for Editor {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.preview_drag = None;
-                    this.timeline_drag = None;
+                    this.finish_timeline_drag(MouseButton::Left, window, cx);
                     this.finish_audio_drag(window, cx);
+                    if !this.typing_text && this.inline_edit.is_none() {
+                        this.finish_history();
+                    }
                     cx.notify();
                 }),
             )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_timeline_drag(MouseButton::Middle, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_timeline_drag(MouseButton::Middle, window, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.inline_edit.is_some() {
+                    this.inline_input
+                        .update(cx, |input, cx| input.drag_to(event.position, cx));
+                }
                 this.move_preview(event.position, window, cx);
                 this.move_timeline(event.position, window, cx);
                 this.move_audio_drag(event.position, window, cx);
@@ -1196,6 +1509,7 @@ impl Render for Editor {
                                     .child(self.preview(window, cx)),
                             )
                             .child(self.transport(compact, cx))
+                            .child(self.time_ruler(cx))
                             .child(self.waveform_view(cx))
                             .child(self.workspace_tabs(cx))
                             .child(
@@ -1246,20 +1560,50 @@ impl Render for Editor {
                                 MUTED
                             }))
                             .child(
-                                status
-                                    .map(|(message, _)| message.clone())
-                                    .or(media)
+                                job_caption
+                                    .or_else(|| {
+                                        status.map(|(message, _)| message.clone()).or(media)
+                                    })
                                     .unwrap_or_else(|| "No media loaded".into()),
                             ),
                     )
                     .child(format!("{} cues", self.project.cues.len())),
             )
+            .when(self.render_settings_open, |editor| {
+                editor.child(self.render_options(cx))
+            })
     }
+}
+
+fn icon_button(
+    id: &'static str,
+    glyph: &str,
+    label: &'static str,
+    active: bool,
+    icon_only: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, active, click)
+        .gap(px(5.0))
+        .child(icon(glyph).small())
+        .when(!icon_only, |button| button.child(label))
+        .tooltip(move |_, cx| {
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(label))
+                .into()
+        })
 }
 
 fn button(
     id: &'static str,
     label: impl Into<SharedString>,
+    active: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    button_base(id, active, click).child(label.into())
+}
+
+fn button_base(
+    id: &'static str,
     active: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -1279,5 +1623,4 @@ fn button(
         .hover(move |style| style.bg(rgb(if active { 0x30506c } else { FIELD })))
         .active(|style| style.bg(rgb(0x35536d)))
         .on_click(click)
-        .child(label.into())
 }

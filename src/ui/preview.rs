@@ -1,17 +1,23 @@
 use gpui::{prelude::*, *};
-use gpui_component::input::Input;
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
+use super::inline_text::TextLayout;
 use super::{ACCENT, Editor, MUTED, Open, PANEL, Property, button, rgb};
 use crate::model::Cue;
 
 const BLACK: u32 = 0x090a0d;
 
+#[derive(PartialEq)]
+pub(super) struct CaptionInk {
+    id: u64,
+    text: SharedString,
+    bounds: Bounds<Pixels>,
+}
+
 pub(super) struct InlineEdit {
     pub id: u64,
     initial: String,
     created: bool,
-    previously_dirty: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -184,7 +190,7 @@ impl Shaped {
         paint_lines(&self.fill, point(px(0.0), px(0.0)), window, cx);
     }
 
-    fn controls(&self, window: &mut Window) {
+    fn controls(&self, editing: bool, window: &mut Window) {
         let bounds = self.bounds;
         let x: f32 = bounds.origin.x.into();
         let y: f32 = bounds.origin.y.into();
@@ -197,6 +203,9 @@ impl Shaped {
             rect(x + w, y, 1.0, h),
         ] {
             fill_rect(window, bounds, rgb(ACCENT));
+        }
+        if editing {
+            return;
         }
         for x in [x, x + w] {
             fill_rect(
@@ -255,14 +264,14 @@ impl Editor {
             .map(|cue| Caption::new(cue, self.time))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
-        let mut snapshot = super::ass_render::snapshot(&self.project, self.time);
-        snapshot.cues.retain(|cue| Some(cue.id) != edit_id);
+        let snapshot = super::ass_render::snapshot(&self.project, self.time);
         let area = self.preview_area.clone();
         let inline = self.inline_edit.as_ref().and_then(|edit| {
             let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
             Some(self.inline_editor(cue, window, cx))
         });
         let renderer = self.ass_preview.clone();
+        let ink = self.inline_ink.clone();
         let time = self.time;
         let height = self.project.height;
         let ratio = self
@@ -293,7 +302,7 @@ impl Editor {
                     move |bounds, window, _| {
                         let frame = fit(bounds, ratio);
                         area.set(bounds);
-                        frame_bounds.set(frame);
+                        let frame_changed = frame_bounds.replace(frame) != frame;
                         let text: Vec<_> = captions
                             .into_iter()
                             .map(|caption| shape(caption, frame, height, window))
@@ -302,6 +311,25 @@ impl Editor {
                         let overlay = renderer.as_mut().and_then(|renderer| {
                             renderer.render(&snapshot, time, frame, window).ok()
                         });
+                        let measurement =
+                            renderer
+                                .as_ref()
+                                .and_then(|renderer| match snapshot.cues.as_slice() {
+                                    [cue] => renderer.ink_bounds(frame, window.scale_factor()).map(
+                                        |bounds| CaptionInk {
+                                            id: cue.id,
+                                            text: cue.text.clone().into(),
+                                            bounds,
+                                        },
+                                    ),
+                                    _ => None,
+                                });
+                        let mut ink = ink.borrow_mut();
+                        let ink_changed = *ink != measurement;
+                        *ink = measurement;
+                        if edit_id.is_some() && (ink_changed || frame_changed) {
+                            window.request_animation_frame();
+                        }
                         (frame, text, overlay)
                     },
                     move |_, (frame, text, overlay), window, cx| {
@@ -327,17 +355,14 @@ impl Editor {
                                     );
                                 }
                             } else {
-                                for caption in
-                                    text.iter().filter(|caption| Some(caption.id) != edit_id)
-                                {
+                                for caption in &text {
                                     caption.paint(window, cx);
                                 }
                             }
-                            if let Some(caption) = text
-                                .iter()
-                                .find(|caption| Some(caption.id) == selected && selected != edit_id)
+                            if let Some(caption) =
+                                text.iter().find(|caption| Some(caption.id) == selected)
                             {
-                                caption.controls(window);
+                                caption.controls(selected == edit_id, window);
                             }
                         });
                     },
@@ -414,71 +439,47 @@ impl Editor {
             )
     }
 
-    fn inline_editor(&self, cue: &Cue, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn inline_layout(&self, cue: &Cue, window: &Window) -> (TextLayout, Bounds<Pixels>) {
         let frame = self.preview_bounds.get();
-        let area = self.preview_area.get();
-        let caption = Caption::new(cue, self.time);
-        let fg = caption.fill;
-        let font_family = caption.font.family.clone();
-        let font_style = caption.font.style;
-        let weight = caption.font.weight;
-        let size_in_preview = (caption.size as f32 * f32::from(frame.size.height)
-            / self.project.height as f32)
-            .clamp(15.0, 42.0);
-        let shaped = shape(caption, frame, self.project.height, window);
-        let text_width = shaped.fill.first().map_or(px(0.0), |line| line.width());
-        let from = match shaped.align {
-            TextAlign::Center => shaped.bounds.center().x - text_width / 2.0,
-            TextAlign::Right => shaped.bounds.right() - text_width,
-            TextAlign::Left => shaped.bounds.left(),
-        };
-        let x =
-            (from - px(11.0)).clamp(frame.left(), (frame.right() - px(165.0)).max(frame.left()));
-        let width = shaped
-            .bounds
-            .size
-            .width
-            .max(px(165.0))
-            .min(frame.right() - x);
-        let height = (shaped.bounds.size.height + px(16.0))
-            .max(px(39.0))
-            .min((frame.size.height - px(8.0)).max(px(39.0)));
+        let shaped = shape(
+            Caption::new(cue, self.time),
+            frame,
+            self.project.height,
+            window,
+        );
+        let ink = self.inline_ink.borrow();
+        let ink = ink
+            .as_ref()
+            .filter(|ink| ink.id == cue.id && ink.text.as_ref() == cue.text)
+            .map(|ink| ink.bounds);
+        let layout = TextLayout::new(
+            &shaped.fill,
+            shaped.bounds,
+            shaped.height,
+            shaped.align,
+            ink,
+        );
+        let bounds = ink
+            .map_or(shaped.bounds, |ink| shaped.bounds.union(&ink))
+            .dilate(px(5.0))
+            .intersect(&frame);
+        (layout, bounds)
+    }
 
-        let y = (shaped.bounds.center().y - height / 2.0)
-            .max(frame.top())
-            .min(frame.bottom() - height);
-        let bounds = Bounds::new(point(x, y), size(width, height));
+    fn inline_editor(&self, cue: &Cue, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (layout, bounds) = self.inline_layout(cue, window);
+        let area = self.preview_area.get();
         self.inline_bounds.set(bounds);
+        self.inline_input.update(cx, |input, _| {
+            input.place(layout, self.preview_bounds.get())
+        });
         div()
             .absolute()
-            .left(x - area.left())
-            .top(y - area.top())
-            .w(width)
-            .h(height)
-            .bg(rgba(0x141a22ee))
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(rgb(ACCENT))
-            .child(
-                Input::new(&self.inline_input)
-                    .appearance(false)
-                    .h(height)
-                    .text_size(px(size_in_preview))
-                    .line_height(px(size_in_preview * 1.22))
-                    .text_color(Hsla { a: 1.0, ..fg })
-                    .font_family(font_family)
-                    .when(font_style == FontStyle::Italic, |input| input.italic())
-                    .font_weight(weight),
-            )
-            .child(div().absolute().top(px(-28.0)).right_0().child(button(
-                "inline-done",
-                "Done",
-                true,
-                cx.listener(|this, _, window, cx| {
-                    this.finish_inline(false, window, cx);
-                    this.focus.focus(window);
-                }),
-            )))
+            .left(bounds.left() - area.left())
+            .top(bounds.top() - area.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .child(self.inline_input.clone())
             .into_any_element()
     }
 
@@ -486,6 +487,7 @@ impl Editor {
         &mut self,
         id: u64,
         created: bool,
+        position: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -493,15 +495,14 @@ impl Editor {
             return;
         };
         let initial = cue.text.clone();
+        let (layout, _) = self.inline_layout(cue, window);
         self.inline_edit = Some(InlineEdit {
             id,
             initial: initial.clone(),
             created,
-            previously_dirty: self.dirty,
         });
         self.inline_input.update(cx, |input, cx| {
-            input.set_value(initial, window, cx);
-            input.focus(window, cx);
+            input.focus_text(initial, position, layout, window, cx);
         });
         cx.notify();
     }
@@ -528,13 +529,12 @@ impl Editor {
             if self.selected == Some(edit.id) {
                 self.selected = None;
             }
-            self.dirty = edit.previously_dirty;
         } else if cancel
             && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == edit.id)
         {
             cue.text = edit.initial;
-            self.dirty = edit.previously_dirty;
         }
+        self.finish_history();
         self.inspector.sync(self.cue(), self.time, true, window, cx);
         cx.notify();
     }
@@ -561,7 +561,7 @@ impl Editor {
         cue.set_value(Property::Y, start, y, false);
         cue.set_value(Property::Width, start, 0.55, false);
         self.select(id, true, window, cx);
-        self.begin_inline(id, true, window, cx);
+        self.begin_inline(id, true, None, window, cx);
         self.note_change(cx);
     }
 
@@ -573,13 +573,15 @@ impl Editor {
     ) {
         let frame = self.preview_bounds.get();
         if !contains(frame, event.position) {
+            if !self.text_tool {
+                self.finish_inline(false, window, cx);
+                self.focus.focus(window);
+                self.deselect(cx);
+            }
             return;
         }
         if self.inline_edit.is_some() {
-            let mut bounds = self.inline_bounds.get();
-            bounds.origin.y -= px(28.0);
-            bounds.size.height += px(28.0);
-            if bounds.contains(&event.position) {
+            if self.inline_bounds.get().contains(&event.position) {
                 return;
             }
             self.finish_inline(false, window, cx);
@@ -622,7 +624,7 @@ impl Editor {
             }
             self.select(caption.id, false, window, cx);
             if event.click_count > 1 && edge == 0 {
-                self.begin_inline(caption.id, false, window, cx);
+                self.begin_inline(caption.id, false, Some(event.position), window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -637,6 +639,9 @@ impl Editor {
                 anchor_x: horizontal_anchor(caption.alignment),
             });
             cx.stop_propagation();
+        } else {
+            self.focus.focus(window);
+            self.deselect(cx);
         }
     }
 

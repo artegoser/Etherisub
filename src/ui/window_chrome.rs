@@ -1,29 +1,71 @@
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
+use gpui_component::Icon;
 
-pub(super) struct WindowIcons;
+pub(super) struct Icons;
 
-const ICONS: [(&str, &[u8]); 4] = [
-    (
-        "icons/window-minimize.svg",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 8h10" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>"#,
-    ),
-    (
-        "icons/window-maximize.svg",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx=".6" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>"#,
-    ),
-    (
-        "icons/window-restore.svg",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6 3.5h6.5v6.5M3.5 6h6.5v6.5H3.5z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>"#,
-    ),
-    (
-        "icons/window-close.svg",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>"#,
-    ),
+macro_rules! tabler {
+    ($name:literal) => {
+        (
+            concat!("tabler/", $name, ".svg"),
+            include_bytes!(concat!("../../assets/tabler/", $name, ".svg")),
+        )
+    };
+    ($path:literal, $name:literal) => {
+        (
+            $path,
+            include_bytes!(concat!("../../assets/tabler/", $name, ".svg")),
+        )
+    };
+}
+
+const ICONS: &[(&str, &[u8])] = &[
+    tabler!("icons/window-minimize.svg", "minus"),
+    tabler!("icons/window-maximize.svg", "square"),
+    tabler!("icons/window-restore.svg", "squares"),
+    tabler!("icons/window-close.svg", "x"),
+    tabler!("icons/close.svg", "x"),
+    tabler!("icons/chevron-down.svg", "chevron-down"),
+    tabler!("icons/chevron-right.svg", "chevron-right"),
+    tabler!("icons/check.svg", "check"),
+    tabler!("adjustments"),
+    tabler!("arrows-maximize"),
+    tabler!("chart-bar"),
+    tabler!("check"),
+    tabler!("chevron-down"),
+    tabler!("chevron-right"),
+    tabler!("circle-dot"),
+    tabler!("copy"),
+    tabler!("device-floppy"),
+    tabler!("download"),
+    tabler!("file-text"),
+    tabler!("folder-open"),
+    tabler!("keyframe"),
+    tabler!("list-details"),
+    tabler!("minus"),
+    tabler!("player-pause"),
+    tabler!("player-play"),
+    tabler!("player-track-next"),
+    tabler!("player-track-prev"),
+    tabler!("plus"),
+    tabler!("square"),
+    tabler!("squares"),
+    tabler!("timeline"),
+    tabler!("trash"),
+    tabler!("typography"),
+    tabler!("video"),
+    tabler!("wave-sine"),
+    tabler!("x"),
+    tabler!("zoom-in"),
+    tabler!("zoom-out"),
 ];
 
-impl AssetSource for WindowIcons {
+pub(super) fn icon(name: &str) -> Icon {
+    Icon::empty().path(format!("tabler/{name}.svg"))
+}
+
+impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS
             .iter()

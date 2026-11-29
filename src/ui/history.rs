@@ -1,0 +1,104 @@
+use std::collections::VecDeque;
+
+use crate::model::Project;
+
+const LIMIT: usize = 100;
+
+pub struct History {
+    present: Project,
+    saved: Option<Project>,
+    undo: VecDeque<Project>,
+    redo: Vec<Project>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        let present = Project::default();
+        Self {
+            saved: Some(present.clone()),
+            present,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        }
+    }
+}
+
+impl History {
+    pub fn reset(&mut self, project: &Project, saved: bool) {
+        self.present = project.clone();
+        self.saved = saved.then(|| project.clone());
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    pub fn record(&mut self, project: &Project) {
+        if self.present == *project {
+            return;
+        }
+        if self.undo.len() == LIMIT {
+            self.undo.pop_front();
+        }
+        self.undo
+            .push_back(std::mem::replace(&mut self.present, project.clone()));
+        self.redo.clear();
+    }
+
+    pub fn update_media_info(&mut self, project: &Project) {
+        // Media discovery completes after the edit that selected the media.
+        self.present = project.clone();
+    }
+
+    pub fn saved(&mut self, project: &Project) {
+        self.saved = Some(project.clone());
+    }
+
+    pub fn dirty(&self, project: &Project) -> bool {
+        self.saved.as_ref() != Some(project)
+    }
+
+    pub fn restore(&mut self, current: &Project, forward: bool) -> Option<Project> {
+        self.record(current);
+        if forward {
+            let next = self.redo.pop()?;
+            self.undo
+                .push_back(std::mem::replace(&mut self.present, next));
+        } else {
+            let previous = self.undo.pop_back()?;
+            self.redo
+                .push(std::mem::replace(&mut self.present, previous));
+        }
+        Some(self.present.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo_restore_a_whole_edit_and_saved_state() {
+        let mut history = History::default();
+        let mut project = Project::default();
+        project.add(0.0, 2.0, "Hello");
+        history.record(&project);
+        history.saved(&project);
+        project.cues[0].start = 0.2;
+        project.cues[0].end = 4.0;
+        let edited = project.clone();
+        let restored = history.restore(&project, false).unwrap();
+        assert_eq!((restored.cues[0].start, restored.cues[0].end), (0.0, 2.0));
+        assert!(!history.dirty(&restored));
+        assert_eq!(history.restore(&restored, true), Some(edited));
+    }
+
+    #[test]
+    fn new_edit_discards_redo() {
+        let mut history = History::default();
+        let mut project = Project::default();
+        project.add(1.0, 3.0, "A");
+        history.record(&project);
+        let mut restored = history.restore(&project, false).unwrap();
+        restored.add(2.0, 5.0, "B");
+        assert!(history.restore(&restored, true).is_none());
+    }
+}

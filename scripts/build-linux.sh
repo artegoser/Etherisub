@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 version=9.1
 checksum=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 vendor="$PWD/target/vendor"
-prefix="$vendor/ffmpeg-$version-desktop"
+prefix="$vendor/ffmpeg-$version-render"
 archive="$vendor/ffmpeg-$version.tar.xz"
 source="$vendor/ffmpeg-$version"
 jobs="$(getconf _NPROCESSORS_ONLN)"
@@ -32,9 +32,10 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" ]]; then
         ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic \
             --disable-programs --disable-doc --disable-autodetect --disable-network \
             --disable-avdevice --disable-avfilter \
-            --disable-encoders --disable-muxers --disable-bsfs --disable-protocols \
+            --disable-encoders --enable-encoder=mpeg4 --disable-muxers --enable-muxer=matroska,mp4,ass,srt,webvtt \
+            --disable-bsfs --enable-bsf=aac_adtstoasc --disable-protocols \
             --enable-protocol=file --disable-demuxers \
-            --enable-demuxer=mov,matroska,avi,mpegts,mpegps,mpegvideo,mp3,wav,flac,ogg,aac,ac3,aiff,asf,flv,ivf,ape,rawvideo \
+            --enable-demuxer=mov,matroska,avi,mpegts,mpegps,mpegvideo,mp3,wav,flac,ogg,aac,ac3,aiff,asf,flv,ivf,ape,rawvideo,ass,srt,webvtt \
             --disable-decoders \
             --enable-decoder=h264,hevc,av1,vp8,vp9,mpeg1video,mpeg2video,mpeg4,h263,prores,dnxhd,mjpeg,rawvideo,ffv1,theora,wmv1,wmv2,wmv3,vc1,flv,aac,aac_latm,mp3,mp2,opus,vorbis,flac,alac,ac3,eac3,dca,ape,wavpack,wmalossless,wmapro,wmav1,wmav2,pcm_* \
             "${options[@]}"
@@ -71,5 +72,6 @@ loader="$(readelf -l "$dist/etherisub" | sed -n 's/.*Requesting program interpre
 install -m 755 "$loader" "$dist/lib/loader"
 install -m 755 scripts/etherisub-launcher "$dist/Etherisub"
 install -m 644 LICENSE "$dist/LICENSE"
+install -m 644 assets/tabler/LICENSE "$dist/LICENSE-Tabler"
 printf 'Portable desktop application at %s\n' "$dist/Etherisub"
 tar -C "$PWD/target/dist" -czf "$PWD/target/dist/Etherisub-linux-$(uname -m).tar.gz" Etherisub

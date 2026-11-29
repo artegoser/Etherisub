@@ -62,6 +62,11 @@ impl Inspector {
                     &state,
                     window,
                     move |editor, state, event, window, cx| match event {
+                        InputEvent::Focus if field == Field::Text => editor.typing_text = true,
+                        InputEvent::Blur if field == Field::Text => {
+                            editor.typing_text = false;
+                            editor.finish_history();
+                        }
                         InputEvent::Change if field == Field::Text => {
                             let value = state.read(cx).value();
                             if let Some(cue) = editor.cue_mut()

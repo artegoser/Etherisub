@@ -20,6 +20,8 @@ pub struct Info {
     pub duration: f64,
     pub video: bool,
     pub audio: bool,
+    pub subtitles: Vec<crate::matroska::Track>,
+    pub fonts: Vec<crate::matroska::Font>,
 }
 
 #[derive(Debug)]
@@ -92,7 +94,11 @@ impl Media {
         thread::spawn(move || {
             let result = (|| -> Result<()> {
                 let mut reader = Input::open(&path)?;
-                let info = reader.info.clone();
+                let mut info = reader.info.clone();
+                if crate::matroska::is_mkv(&path) {
+                    info.subtitles = crate::matroska::inspect(&reader.container);
+                    info.fonts = crate::matroska::fonts(&reader.container);
+                }
                 if info.audio {
                     let wave_path = path.clone();
                     let wave_control = Arc::clone(&worker_control);
@@ -227,6 +233,8 @@ impl Input {
             duration,
             video: video.is_some(),
             audio,
+            subtitles: Vec::new(),
+            fonts: Vec::new(),
         };
         Ok(Self {
             container,

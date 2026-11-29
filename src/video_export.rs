@@ -1,0 +1,331 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use ff::format::Pixel;
+use ff::software::scaling;
+use ff::{Rational, Rescale, codec, decoder, encoder, format, frame};
+use ffmpeg_next as ff;
+
+use crate::libass;
+use crate::matroska::{copy_metadata, copy_stream, origin, read_packet, write_packet};
+use crate::model::Project;
+
+const TIME_BASE: Rational = Rational(1, 1000);
+const MICROSECONDS: Rational = Rational(1, 1_000_000);
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub height: Option<u32>,
+    pub quality: u8,
+    pub audio: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            height: None,
+            quality: 4,
+            audio: true,
+        }
+    }
+}
+
+pub fn render(
+    project: &Project,
+    source: &Path,
+    destination: &Path,
+    settings: Settings,
+    mut progress: impl FnMut(f64),
+) -> Result<()> {
+    ff::init()?;
+    project.validate()?;
+    ensure!(
+        (1..=20).contains(&settings.quality),
+        "Quality must be between 1 and 20"
+    );
+    ensure!(!project.cues.is_empty(), "Add subtitles before rendering");
+    let source = source.canonicalize()?;
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let filename = destination
+        .file_name()
+        .context("Choose a video output file")?;
+    let destination = parent.canonicalize()?.join(filename);
+    ensure!(
+        destination
+            .canonicalize()
+            .unwrap_or_else(|_| destination.clone())
+            != source,
+        "Choose a different file for the rendered video"
+    );
+    let muxer = match destination
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("mkv") => "matroska",
+        Some("mp4") => "mp4",
+        _ => bail!("Use .mkv or .mp4 for video export"),
+    };
+    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut input = format::input(&source)?;
+    let mut output = format::output_as(temp.path(), muxer)?;
+    let source_video = input
+        .streams()
+        .best(ff::media::Type::Video)
+        .context("The source has no video")?;
+    let video_id = source_video.index();
+    let input_origin = origin(&input);
+    let duration = input.duration().max(0) as f64 / 1_000_000.0;
+    let fonts = crate::matroska::fonts(&input);
+    let mut pipeline = Pipeline::new(&source_video, &mut output, input_origin, settings, &fonts)?;
+    let mut copied = vec![None; input.nb_streams() as usize];
+    if settings.audio {
+        for stream in input
+            .streams()
+            .filter(|stream| stream.parameters().medium() == ff::media::Type::Audio)
+        {
+            let index = copy_stream(&mut output, &stream, stream.parameters())?;
+            copied[stream.index()] = Some((index, stream.time_base()));
+        }
+    }
+    copy_metadata(&input, &mut output)?;
+    output
+        .write_header()
+        .context("The selected container could not store the source streams")?;
+    let bases: Vec<_> = output.streams().map(|stream| stream.time_base()).collect();
+    pipeline.output_base = bases[0];
+    let mut last_progress = Instant::now();
+    while let Some(mut packet) = read_packet(&mut input)? {
+        let stream = packet.stream();
+        if stream == video_id {
+            pipeline
+                .decoder
+                .send_packet(&packet)
+                .context("Decode source video")?;
+            let time = pipeline.drain(project, &mut output)?;
+            if duration > 0.0 && last_progress.elapsed() >= Duration::from_millis(180) {
+                progress((time / duration).clamp(0.0, 0.99));
+                last_progress = Instant::now();
+            }
+        } else if let Some((index, from)) = copied[stream] {
+            let to = bases[index];
+            write_packet(
+                &mut output,
+                &mut packet,
+                index,
+                from,
+                to,
+                -input_origin.rescale(MICROSECONDS, to),
+            )?;
+        }
+    }
+    pipeline.decoder.send_eof()?;
+    pipeline.drain(project, &mut output)?;
+    ensure!(
+        pipeline.last_pts.is_some(),
+        "The source video had no decodable frames"
+    );
+    pipeline.encoder.send_eof()?;
+    pipeline.write_encoded(&mut output)?;
+    output.write_trailer()?;
+    drop(output);
+    temp.as_file().sync_all()?;
+    temp.persist(&destination)
+        .with_context(|| format!("Save {}", destination.display()))?;
+    progress(1.0);
+    Ok(())
+}
+
+struct Pipeline {
+    decoder: decoder::Video,
+    encoder: encoder::video::Encoder,
+    renderer: libass::Renderer,
+    input_base: Rational,
+    output_base: Rational,
+    origin: i64,
+    width: u32,
+    height: u32,
+    quality: usize,
+    step: i64,
+    last_pts: Option<i64>,
+    rgb_scale: Option<scaling::Context>,
+    yuv_scale: scaling::Context,
+    rgb: frame::Video,
+    yuv: frame::Video,
+}
+
+impl Pipeline {
+    fn new(
+        source: &format::stream::Stream<'_>,
+        output: &mut format::context::Output,
+        origin: i64,
+        settings: Settings,
+        fonts: &[crate::matroska::Font],
+    ) -> Result<Self> {
+        let decoder = codec::context::Context::from_parameters(source.parameters())?
+            .decoder()
+            .video()?;
+        let input_height = decoder.height().max(1);
+        let height = settings.height.unwrap_or(input_height).clamp(2, 4320) & !1;
+        let width = ((f64::from(decoder.width()) * f64::from(height) / f64::from(input_height))
+            .round() as u32)
+            .clamp(2, 7680)
+            & !1;
+        let codec = encoder::find(codec::Id::MPEG4).context("MPEG-4 encoder unavailable")?;
+        let mut encoder = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()?;
+        encoder.set_width(width);
+        encoder.set_height(height);
+        encoder.set_format(Pixel::YUV420P);
+        encoder.set_aspect_ratio(decoder.aspect_ratio());
+        encoder.set_time_base(TIME_BASE);
+        let rate = source.avg_frame_rate();
+        let fps = f64::from(rate);
+        let valid_fps = (0.1..=480.0).contains(&fps);
+        encoder.set_frame_rate(valid_fps.then_some(rate));
+        encoder.set_gop((if valid_fps { fps } else { 24.0 } * 2.0).round() as u32);
+        let global = output
+            .format()
+            .flags()
+            .contains(format::Flags::GLOBAL_HEADER);
+        let flags = codec::Flags::QSCALE
+            | if global {
+                codec::Flags::GLOBAL_HEADER
+            } else {
+                codec::Flags::empty()
+            };
+        let quality = usize::from(settings.quality) * ff::ffi::FF_QP2LAMBDA as usize;
+        encoder.set_flags(flags);
+        encoder.set_quality(quality);
+        let encoder = encoder
+            .open_as(codec)
+            .context("Open MPEG-4 video encoder")?;
+        let mut stream = output.add_stream(codec)?;
+        stream.set_parameters(&encoder);
+        stream.set_time_base(TIME_BASE);
+        stream.set_metadata(source.metadata().to_owned());
+        if valid_fps {
+            stream.set_avg_frame_rate(rate);
+        }
+
+        let yuv_scale = scaling::Context::get(
+            Pixel::BGRA,
+            width,
+            height,
+            Pixel::YUV420P,
+            width,
+            height,
+            scaling::Flags::BILINEAR,
+        )?;
+        Ok(Self {
+            decoder,
+            encoder,
+            renderer: libass::Renderer::new(fonts)?,
+            input_base: source.time_base(),
+            output_base: TIME_BASE,
+            origin,
+            width,
+            height,
+            quality,
+            step: if valid_fps {
+                (1_000.0 / fps).round() as i64
+            } else {
+                42
+            },
+            last_pts: None,
+            rgb_scale: None,
+            yuv_scale,
+            rgb: frame::Video::empty(),
+            yuv: frame::Video::empty(),
+        })
+    }
+
+    fn drain(&mut self, project: &Project, output: &mut format::context::Output) -> Result<f64> {
+        let mut decoded = frame::Video::empty();
+        loop {
+            match self.decoder.receive_frame(&mut decoded) {
+                Ok(()) => self.frame(&decoded, project, output)?,
+                Err(ff::Error::Eof) => break,
+                Err(ff::Error::Other { errno }) if errno == ff::error::EAGAIN => break,
+                Err(error) => return Err(error).context("Read decoded frame"),
+            }
+        }
+        Ok(self.last_pts.unwrap_or(0) as f64 / 1_000.0)
+    }
+
+    fn frame(
+        &mut self,
+        source: &frame::Video,
+        project: &Project,
+        output: &mut format::context::Output,
+    ) -> Result<()> {
+        let timestamp = source.timestamp().map_or_else(
+            || self.last_pts.map_or(0, |pts| pts + self.step),
+            |ts| {
+                (ts.rescale(self.input_base, MICROSECONDS) - self.origin)
+                    .rescale(MICROSECONDS, TIME_BASE)
+            },
+        );
+        let pts = self
+            .last_pts
+            .map_or(timestamp.max(0), |last| timestamp.max(last + 1));
+        let time = pts as f64 / 1_000.0;
+        let source_changed = self.rgb_scale.as_ref().is_none_or(|scaler| {
+            let input = scaler.input();
+            input.width != source.width()
+                || input.height != source.height()
+                || input.format != source.format()
+        });
+        if source_changed {
+            self.rgb_scale = Some(scaling::Context::get(
+                source.format(),
+                source.width(),
+                source.height(),
+                Pixel::BGRA,
+                self.width,
+                self.height,
+                scaling::Flags::BICUBIC,
+            )?);
+        }
+        self.rgb_scale
+            .as_mut()
+            .unwrap()
+            .run(source, &mut self.rgb)?;
+        self.renderer.render(
+            &libass::snapshot(project, time),
+            time,
+            (self.width, self.height),
+        )?;
+        if let Some(overlay) = self.renderer.overlay() {
+            let stride = self.rgb.stride(0);
+            overlay.blend_onto(self.rgb.data_mut(0), stride);
+        }
+        self.yuv_scale.run(&self.rgb, &mut self.yuv)?;
+        self.yuv.set_pts(Some(pts));
+        self.yuv.set_kind(ff::picture::Type::None);
+        self.yuv.set_quality(self.quality);
+        self.encoder
+            .send_frame(&self.yuv)
+            .context("Encode video frame")?;
+        self.last_pts = Some(pts);
+        self.write_encoded(output)
+    }
+
+    fn write_encoded(&mut self, output: &mut format::context::Output) -> Result<()> {
+        let mut packet = ff::Packet::empty();
+        loop {
+            match self.encoder.receive_packet(&mut packet) {
+                Ok(()) => write_packet(output, &mut packet, 0, TIME_BASE, self.output_base, 0)?,
+                Err(ff::Error::Eof) => return Ok(()),
+                Err(ff::Error::Other { errno }) if errno == ff::error::EAGAIN => return Ok(()),
+                Err(error) => return Err(error).context("Read encoded video packet"),
+            }
+        }
+    }
+}

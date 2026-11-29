@@ -6,18 +6,20 @@ Etherisub is a native desktop editor for subtitle timing, styling, and animation
 
 Launch [Etherisub](target/dist/Etherisub/Etherisub) from the portable build directory. Keep the launcher, executable, and lib directory together. The build includes its runtime, FFmpeg, and subtitle libraries. It uses the host desktop session, Vulkan driver, fonts, and audio output.
 
-Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config, and the Linux GPUI and ALSA development packages. Run cargo build for development. Run scripts/build-linux.sh on a build machine with a compiler, make, curl, readelf, and libass to produce the portable build. The script statically links FFmpeg and checks the result for shared FFmpeg dependencies. NASM enables extra x86 optimizations when available. Compatible Vulkan headers enable FFmpeg’s Vulkan hardware decode support in the build.
+Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config, and the Linux GPUI and ALSA development packages. Run the development build with `cargo run --locked`. Run scripts/build-linux.sh on a build machine with a compiler, make, curl, readelf, and libass to produce the portable build. The script statically links FFmpeg and checks the result for shared FFmpeg dependencies. NASM enables extra x86 optimizations when available. Compatible Vulkan headers enable FFmpeg’s Vulkan hardware decode support in the build.
 
 ## Edit a cue
 
 - Open media and subtitles from the toolbar, or add a cue at the playhead.
-- Use Text or press T, then click in the preview to place a subtitle. Double-click an existing subtitle to edit it in place. Escape cancels inline editing.
+- Use Text or press T, then click in the preview to place a subtitle. Double-click an existing subtitle to edit it in place. Click outside or press Ctrl+Enter to finish. Escape cancels the edit.
 - Drag a subtitle in the preview to reposition it. With Auto-key off, dragging keeps existing position keys and handles intact. Drag either side handle to change the text wrapping width.
 - Edit text and styling in Properties. Click a property name to show its curve and its diamond to add or remove a key at the playhead. Fill and stroke color each use one RGB track.
 - Select a key to show its Bézier handles. Drag a numeric key to change its time or value. Drag a color key horizontally and use the color picker to change its value. Alt-scroll zooms the curve vertically and Shift-scroll pans it.
 - Enable Auto-key to record edits at the playhead. With it off, editing between keys shifts the existing animation.
 - Drag a cue bar to move the cue and its keys. Drag an end of the bar to trim the cue.
-- Drag a range in the audio pane to set the selected cue’s interval or create an empty cue. Drag the blue handles to trim. Use the mode button to switch between waveform and spectrogram.
+- Drag the ruler above the waveform to scrub. The ruler’s zoom and Fit controls apply to both panels. Playback resumes from the new position if it was already playing.
+- Drag across the waveform to create a cue. Drag a selected cue’s blue handles to trim it. Click empty space to clear the selection. The audio mode button switches between waveform and spectrogram.
+- Right-click a cue for Properties, Duplicate, and Delete. Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y redoes it.
 - Switch to Cue list to see timings and frame numbers. Click a cue to seek to its start. Space plays or pauses. Left and Right step by a frame.
 
 ## Convert subtitles
@@ -28,3 +30,16 @@ Use the Export menu or the convert command.
     ./Etherisub convert input.ether output.vtt
 
 The .ether project format keeps the editable tracks. The converter currently reads and writes ASS, WebVTT, and SubRip. ASS export samples animated properties at the project frame rate, subject to the format’s centisecond timing resolution. WebVTT and SubRip exports report unsupported styling or motion. Some ASS features, such as karaoke and vector clips, are carried as inline overrides. They have no dedicated timeline editing controls.
+
+## Matroska and video export
+
+Opening an MKV in an empty project loads its first editable text track. Use Tracks to switch tracks. Save Track replaces that stream in the same MKV. Export lets you choose ASS, SubRip, or WebVTT for the replacement. The remux copies the other streams and writes the new file before replacing the original.
+
+Choose Render video in Export to set MP4 or MKV, output height, quality, and whether to retain the audio tracks. This produces a separate MPEG-4 video with the subtitles rendered into the picture.
+
+    ./Etherisub tracks source.mkv
+    ./Etherisub extract-track source.mkv 2 track.ether
+    ./Etherisub replace-track source.mkv 2 track.ether --format ass
+    ./Etherisub render track.ether subtitled.mp4 --height 720 --quality 4
+
+Toolbar icons use the [Tabler collection on Iconify](https://icon-sets.iconify.design/tabler/).

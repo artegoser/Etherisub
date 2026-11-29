@@ -3,15 +3,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{prelude::*, *};
+use gpui_component::menu::ContextMenuExt;
 
 use crate::media::Waveform;
 
 use super::drawing::{fill_rect, label, line, offset};
 use super::timeline::{Axis, GUTTER, View};
-use super::{ACCENT, ACCENT_BG, BASE, Editor, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WAVE, button};
+use super::{ACCENT, ACCENT_BG, Editor, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WAVE, button};
 
-const HEIGHT: f32 = 112.0;
-const RULER: f32 = 22.0;
+const HEIGHT: f32 = 90.0;
 const BOTTOM: f32 = 19.0;
 
 #[derive(Clone, Copy)]
@@ -22,7 +22,6 @@ enum Drag {
 
 #[derive(Default)]
 pub(super) struct AudioTimeline {
-    pub view: View,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     cache: Rc<RefCell<Option<SpectrumTexture>>>,
     drag: Option<Drag>,
@@ -31,23 +30,24 @@ pub(super) struct AudioTimeline {
 }
 
 impl AudioTimeline {
-    pub fn reveal(&mut self, time: f64) {
-        if self.drag.is_none() && (time < self.view.start || time >= self.view.end()) {
-            self.view.start = (time - self.view.span * 0.22).max(0.0);
-        }
-    }
-
     pub fn reset(&mut self, window: &mut Window) {
-        self.view = View::default();
         self.drag = None;
         if let Some(texture) = self.cache.borrow_mut().take() {
             let _ = window.drop_image(texture.image);
         }
     }
 
-    fn axis(&self) -> Axis {
+    pub fn editing(&self) -> bool {
+        matches!(self.drag, Some(Drag::Boundary { .. }))
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
+    fn axis(&self, view: View) -> Axis {
         Axis {
-            view: self.view,
+            view,
             bounds: self.bounds.get(),
         }
     }
@@ -64,8 +64,8 @@ struct SpectrumTexture {
 
 fn signal_bounds(axis: Axis) -> Bounds<Pixels> {
     Bounds::new(
-        point(axis.start_x(), axis.y(RULER)),
-        size(px(axis.width() as f32), px(HEIGHT - RULER - BOTTOM)),
+        point(axis.start_x(), axis.y(0.0)),
+        size(px(axis.width() as f32), px(HEIGHT - BOTTOM)),
     )
 }
 
@@ -232,56 +232,12 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, draft: bool, windo
     }
 }
 
-fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
-    let approx = axis.view.span * 82.0 / axis.width();
-    let power = 10.0_f64.powf(approx.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|n| n * power)
-        .find(|n| *n >= approx)
-        .unwrap_or(power);
-    let minor = step / 5.0;
-    let first = (axis.view.start / minor).ceil() as i64;
-    let last = (axis.view.end() / minor).floor() as i64;
-    for index in first..=last {
-        let time = index as f64 * minor;
-        let x = axis.x(time);
-        let major = index % 5 == 0;
-        line(
-            window,
-            point(x, axis.y(if major { 12.0 } else { 17.0 })),
-            point(x, axis.y(RULER)),
-            if major { MUTED } else { LINE },
-            1.0,
-        );
-        if major {
-            let text = if time >= 60.0 {
-                let minutes = time as u64 / 60;
-                format!("{minutes:02}:{:02}", time as u64 % 60)
-            } else if step < 1.0 {
-                format!("{time:.2}")
-            } else {
-                format!("{time:.0}s")
-            };
-            label(
-                window,
-                cx,
-                point(x + px(4.0), axis.y(1.0)),
-                text,
-                10.0,
-                MUTED,
-                true,
-            );
-        }
-    }
-}
-
 impl Editor {
     pub(super) fn waveform_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let audio = &self.audio_timeline;
         let bounds_cell = audio.bounds.clone();
         let cache = audio.cache.clone();
-        let view = audio.view;
+        let view = self.view;
         let draft = audio.drag;
         let show_spectrum = audio.show_spectrum;
         let gain = audio.gain_db;
@@ -303,17 +259,14 @@ impl Editor {
                 )
             })
             .collect();
-        let media_status = if self.info.as_ref().is_none_or(|info| !info.audio) {
+        let heading = if self.info.as_ref().is_none_or(|info| !info.audio) {
             "No audio"
         } else if !data.complete {
-            "Analyzing…"
+            "Analyzing audio…"
         } else {
-            "Drag to set timing"
+            "Audio"
         };
-        let zoom = |factor, editor: &mut Self, cx: &mut Context<Self>| {
-            editor.audio_timeline.view.zoom(factor, editor.time);
-            cx.notify();
-        };
+        let target = cx.entity().downgrade();
         div()
             .h(px(HEIGHT))
             .flex_none()
@@ -348,7 +301,7 @@ impl Editor {
                             window,
                             cx,
                             offset(axis.bounds.origin, 12.0, 5.0),
-                            "Audio",
+                            heading,
                             12.0,
                             TEXT,
                             false,
@@ -360,29 +313,11 @@ impl Editor {
                             LINE,
                             1.0,
                         );
-                        label(
-                            window,
-                            cx,
-                            offset(axis.bounds.origin, 12.0, 91.0),
-                            media_status,
-                            10.0,
-                            MUTED,
-                            false,
-                        );
                         window.with_content_mask(
                             Some(ContentMask {
                                 bounds: axis.audio_rect(),
                             }),
                             |window| {
-                                fill_rect(
-                                    window,
-                                    Bounds::new(
-                                        point(axis.start_x(), axis.bounds.top()),
-                                        size(px(axis.width() as f32), px(RULER)),
-                                    ),
-                                    rgb(BASE),
-                                );
-                                ruler(axis, window, cx);
                                 if let Some(texture) = texture {
                                     let _ = window.paint_image(
                                         signal_bounds(axis),
@@ -491,55 +426,44 @@ impl Editor {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(button(
+                    .child(super::icon_button(
                         "audio-mode",
+                        if show_spectrum {
+                            "chart-bar"
+                        } else {
+                            "wave-sine"
+                        },
                         if show_spectrum {
                             "Spectrogram"
                         } else {
                             "Waveform"
                         },
                         show_spectrum,
+                        false,
                         cx.listener(|this, _, _, cx| {
                             this.audio_timeline.show_spectrum = !this.audio_timeline.show_spectrum;
                             cx.notify();
                         }),
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.0))
-                            .child(button(
-                                "audio-minus",
-                                "−",
-                                false,
-                                cx.listener(move |this, _, _, cx| zoom(1.35, this, cx)),
-                            ))
-                            .child(button(
-                                "audio-plus",
-                                "+",
-                                false,
-                                cx.listener(move |this, _, _, cx| zoom(1.0 / 1.35, this, cx)),
-                            ))
-                            .child(button(
-                                "audio-gain",
-                                format!("{gain:+.0} dB"),
-                                gain != 0.0,
-                                cx.listener(|this, _, _, cx| {
-                                    this.audio_timeline.gain_db =
-                                        if this.audio_timeline.gain_db >= 24.0 {
-                                            0.0
-                                        } else {
-                                            (this.audio_timeline.gain_db + 6.0).min(24.0)
-                                        };
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
+                    .child(div().flex().gap(px(4.0)).child(button(
+                        "audio-gain",
+                        format!("{gain:+.0} dB"),
+                        gain != 0.0,
+                        cx.listener(|this, _, _, cx| {
+                            this.audio_timeline.gain_db = if this.audio_timeline.gain_db >= 24.0 {
+                                0.0
+                            } else {
+                                (this.audio_timeline.gain_db + 6.0).min(24.0)
+                            };
+                            cx.notify();
+                        }),
+                    ))),
             )
+            .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
     }
 
     fn audio_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let axis = self.audio_timeline.axis();
+        let axis = self.audio_timeline.axis(self.view);
         if event.position.x < axis.start_x() {
             return;
         }
@@ -597,11 +521,26 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let axis = self.audio_timeline.axis();
-        if !signal_bounds(axis).contains(&event.position) {
+        let axis = self.audio_timeline.axis(self.view);
+        self.context_cue = None;
+        if event.position.x < axis.start_x() {
             return;
         }
-        let time = self.project.snap(axis.time(event.position.x));
+        let at = axis.time(event.position.x);
+        if !event.modifiers.shift {
+            self.context_cue = self
+                .project
+                .sorted()
+                .into_iter()
+                .rev()
+                .filter(|cue| cue.contains(at))
+                .max_by_key(|cue| Some(cue.id) == self.selected)
+                .map(|cue| cue.id);
+            if self.context_cue.is_some() {
+                return;
+            }
+        }
+        let time = self.project.snap(at);
         let frame = 1.0 / self.project.fps;
         if let Some(cue) = self.cue_mut() {
             cue.end = time.max(cue.start + frame);
@@ -611,7 +550,7 @@ impl Editor {
     }
 
     fn audio_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let axis = self.audio_timeline.axis();
+        let axis = self.audio_timeline.axis(self.view);
         let delta = event.delta.pixel_delta(px(28.0));
         let offset = f64::from(f32::from(if delta.x == px(0.0) {
             delta.y
@@ -621,14 +560,8 @@ impl Editor {
         if event.modifiers.alt {
             self.audio_timeline.gain_db =
                 (self.audio_timeline.gain_db + offset as f32 * 0.16).clamp(-12.0, 24.0);
-        } else if event.modifiers.control || event.modifiers.platform {
-            self.audio_timeline
-                .view
-                .zoom((-offset * 0.007).exp(), axis.time(event.position.x));
         } else {
-            self.audio_timeline.view.start = (axis.view.start
-                - offset / axis.width() * axis.view.span)
-                .clamp(0.0, self.duration().max(10.0));
+            self.pan_zoom_timeline(axis, event);
         }
         cx.stop_propagation();
         cx.notify();
@@ -643,7 +576,7 @@ impl Editor {
         let Some(drag) = self.audio_timeline.drag else {
             return;
         };
-        let axis = self.audio_timeline.axis();
+        let axis = self.audio_timeline.axis(self.view);
         let at = self
             .project
             .snap(axis.time(point.x.clamp(axis.start_x(), axis.bounds.right())));
@@ -668,21 +601,27 @@ impl Editor {
     }
 
     pub(super) fn finish_audio_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Drag::Mark { start, end }) = self.audio_timeline.drag.take() else {
-            return;
-        };
-        let (start, end) = (start.min(end), start.max(end));
-        if (end - start) * self.project.fps < 0.99 {
-            return;
+        match self.audio_timeline.drag.take() {
+            Some(Drag::Mark { start, end }) if (end - start).abs() * self.project.fps >= 0.99 => {
+                let id = self.project.add(start.min(end), start.max(end), "");
+                self.select(id, true, window, cx);
+                self.note_change(cx);
+            }
+            Some(Drag::Mark { start, .. }) => {
+                if let Some(id) = self
+                    .project
+                    .sorted()
+                    .into_iter()
+                    .rev()
+                    .find(|cue| cue.contains(start))
+                    .map(|cue| cue.id)
+                {
+                    self.select(id, false, window, cx);
+                } else {
+                    self.deselect(cx);
+                }
+            }
+            _ => {}
         }
-        if let Some(cue) = self.cue_mut() {
-            cue.start = start;
-            cue.end = end;
-            self.seek(start, window, cx);
-        } else {
-            let id = self.project.add(start, end, "");
-            self.select(id, true, window, cx);
-        }
-        self.note_change(cx);
     }
 }

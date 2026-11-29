@@ -1,16 +1,18 @@
 use gpui::{prelude::*, *};
+use gpui_component::menu::ContextMenuExt;
 
 use super::drawing::{contains, diamond, fill_rect, label, line, offset};
 use super::{
     ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, button,
+    icon_button,
 };
 use crate::model::{Cue, Keyframe, Property, Value, timecode};
 
 pub(super) const GUTTER: f32 = 126.0;
-const RULER: f32 = 27.0;
+const RULER_HEIGHT: f32 = 30.0;
 const LANE: f32 = 21.0;
 const CUE_LANES: usize = 3;
-const GRAPH_TOP: f32 = RULER + LANE * CUE_LANES as f32 + 7.0;
+const GRAPH_TOP: f32 = LANE * CUE_LANES as f32 + 7.0;
 
 #[derive(Clone, Copy)]
 pub struct View {
@@ -72,6 +74,16 @@ impl Axis {
         self.bounds.origin.y + px(y)
     }
 
+    pub(super) fn tick_step(self) -> f64 {
+        let approximate = self.view.span * 93.0 / self.width();
+        let power = 10.0_f64.powf(approximate.log10().floor());
+        [1.0, 2.0, 5.0, 10.0]
+            .into_iter()
+            .map(|n| n * power)
+            .find(|step| *step >= approximate)
+            .unwrap_or(power)
+    }
+
     pub(super) fn audio_rect(self) -> Bounds<Pixels> {
         Bounds::new(
             point(self.start_x(), self.bounds.top()),
@@ -113,7 +125,7 @@ fn clips(mut cues: Vec<&Cue>, view: View) -> Vec<Clip> {
 fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
     let x = axis.x(clip.start).max(axis.start_x());
     let end = axis.x(clip.end).min(axis.bounds.right());
-    let y = axis.y(RULER + 3.0 + clip.lane as f32 * LANE);
+    let y = axis.y(3.0 + clip.lane as f32 * LANE);
     Bounds::new(point(x, y), size((end - x).max(px(2.0)), px(LANE - 3.0)))
 }
 
@@ -182,7 +194,7 @@ impl Range {
 
 #[derive(Clone, Copy)]
 pub(super) enum TimelineDrag {
-    Seek,
+    Scrub(MouseButton),
     Clip {
         id: u64,
         start: f64,
@@ -427,13 +439,7 @@ fn cue_rect(
 }
 
 fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
-    let approx = axis.view.span * 93.0 / axis.width();
-    let power = 10.0_f64.powf(approx.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|m| power * m)
-        .find(|step| *step >= approx)
-        .unwrap_or(power);
+    let step = axis.tick_step();
     let small = step / 5.0;
     let start = (axis.view.start / small).ceil() as i64;
     let end = (axis.view.end() / small).floor() as i64;
@@ -441,11 +447,15 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
         let time = i as f64 * small;
         let x = axis.x(time);
         let major = i % 5 == 0;
-        let y = axis.y(if major { RULER - 9.0 } else { RULER - 5.0 });
+        let y = axis.y(if major {
+            RULER_HEIGHT - 9.0
+        } else {
+            RULER_HEIGHT - 5.0
+        });
         line(
             window,
             point(x, y),
-            point(x, axis.y(RULER)),
+            point(x, axis.y(RULER_HEIGHT)),
             MUTED,
             if major { 0.9 } else { 0.5 },
         );
@@ -458,14 +468,21 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
                 format!("{time:.0}s")
             };
             label_at(window, cx, point(x + px(5.0), axis.y(2.0)), label);
-            line(
-                window,
-                point(x, axis.y(RULER)),
-                point(x, axis.bounds.bottom()),
-                LINE,
-                0.7,
-            );
         }
+    }
+}
+
+fn grid(axis: Axis, window: &mut Window) {
+    let step = axis.tick_step();
+    for tick in (axis.view.start / step).ceil() as i64..=(axis.view.end() / step).floor() as i64 {
+        let x = axis.x(tick as f64 * step);
+        line(
+            window,
+            point(x, axis.bounds.top()),
+            point(x, axis.bounds.bottom()),
+            LINE,
+            0.7,
+        );
     }
 }
 
@@ -501,6 +518,108 @@ fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
 }
 
 impl Editor {
+    pub(super) fn time_ruler(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds = self.ruler_bounds.clone();
+        let view = self.view;
+        let time = self.time;
+        div()
+            .relative()
+            .h(px(RULER_HEIGHT))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::ruler_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::ruler_down))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                let axis = Axis {
+                    view: this.view,
+                    bounds: this.ruler_bounds.get(),
+                };
+                this.pan_zoom_timeline(axis, event);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                canvas(
+                    move |area, _, _| {
+                        bounds.set(area);
+                        Axis { view, bounds: area }
+                    },
+                    move |_, axis, window, cx| {
+                        window.with_content_mask(
+                            Some(ContentMask {
+                                bounds: axis.audio_rect(),
+                            }),
+                            |window| {
+                                ruler(axis, window, cx);
+                                playhead(axis, time, 0.0, window);
+                            },
+                        );
+                        line(
+                            window,
+                            point(axis.start_x(), axis.bounds.top()),
+                            point(axis.start_x(), axis.bounds.bottom()),
+                            LINE,
+                            1.0,
+                        );
+                    },
+                )
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.0))
+                    .top(px(1.0))
+                    .flex()
+                    .gap(px(3.0))
+                    .child(icon_button(
+                        "ruler-zoom-out",
+                        "zoom-out",
+                        "Zoom out",
+                        false,
+                        true,
+                        cx.listener(|this, _, window, cx| this.zoom_view(1.5, window, cx)),
+                    ))
+                    .child(icon_button(
+                        "ruler-zoom-in",
+                        "zoom-in",
+                        "Zoom in",
+                        false,
+                        true,
+                        cx.listener(|this, _, window, cx| this.zoom_view(1.0 / 1.5, window, cx)),
+                    ))
+                    .child(icon_button(
+                        "ruler-fit",
+                        "arrows-maximize",
+                        "Fit timeline",
+                        false,
+                        true,
+                        cx.listener(|this, _, window, cx| {
+                            let mut view = View::default();
+                            view.fit(this.duration());
+                            this.animate_view(view, window, cx);
+                        }),
+                    )),
+            )
+    }
+
+    fn ruler_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let axis = Axis {
+            view: self.view,
+            bounds: self.ruler_bounds.get(),
+        };
+        if event.position.x < axis.start_x() {
+            return;
+        }
+        self.focus.focus(window);
+        self.view_transition = None;
+        self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
+        self.start_scrub(self.project.snap(axis.time(event.position.x)), window, cx);
+        cx.stop_propagation();
+    }
+
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = clips(self.project.sorted(), self.view);
         let state = self.timeline_bounds.clone();
@@ -511,6 +630,7 @@ impl Editor {
         let key = self.key;
         let drag = self.timeline_drag;
         let graph_range = self.graph_range;
+        let target = cx.entity().downgrade();
         div()
             .flex_1()
             .min_h_0()
@@ -518,6 +638,17 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(BASE))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::timeline_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::timeline_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    let axis = Axis {
+                        view: this.view,
+                        bounds: this.timeline_bounds.get(),
+                    };
+                    this.context_cue = this.cue_at(axis, event.position).map(|clip| clip.id);
+                }),
+            )
             .on_scroll_wheel(cx.listener(Self::scroll_timeline))
             .child(
                 canvas(
@@ -531,27 +662,10 @@ impl Editor {
                             size(px(GUTTER), axis.bounds.size.height),
                         );
                         fill_rect(window, left, rgb(PANEL));
-                        fill_rect(
-                            window,
-                            Bounds::new(
-                                point(axis.start_x(), axis.y(0.0)),
-                                size(px(axis.width() as f32), px(RULER)),
-                            ),
-                            rgb(PANEL),
-                        );
                         label(
                             window,
                             cx,
-                            offset(axis.bounds.origin, 13.0, 5.0),
-                            "Time",
-                            11.0,
-                            MUTED,
-                            false,
-                        );
-                        label(
-                            window,
-                            cx,
-                            offset(axis.bounds.origin, 13.0, RULER + 8.0),
+                            offset(axis.bounds.origin, 13.0, 8.0),
                             "Subtitles",
                             12.0,
                             TEXT,
@@ -577,7 +691,7 @@ impl Editor {
                                 false,
                             );
                         }
-                        for y in [RULER, GRAPH_TOP] {
+                        for y in [0.0, GRAPH_TOP] {
                             line(
                                 window,
                                 point(axis.bounds.left(), axis.y(y)),
@@ -598,7 +712,7 @@ impl Editor {
                                 bounds: axis.audio_rect(),
                             }),
                             |window| {
-                                ruler(axis, window, cx);
+                                grid(axis, window);
                                 let selected_id = selected.as_ref().map(|cue| cue.id);
                                 for clip in visible
                                     .iter()
@@ -631,18 +745,8 @@ impl Editor {
                                                 .paint(axis, time, window, cx);
                                         },
                                     );
-                                } else {
-                                    label(
-                                        window,
-                                        cx,
-                                        point(axis.start_x() + px(12.0), axis.y(GRAPH_TOP + 5.0)),
-                                        "Select a cue to edit its animation",
-                                        11.0,
-                                        MUTED,
-                                        false,
-                                    );
                                 }
-                                playhead(axis, time, 0.0, window);
+                                playhead(axis, time, 2.0, window);
                             },
                         );
                     },
@@ -693,6 +797,7 @@ impl Editor {
                             ))
                     }),
             )
+            .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
     }
 
     fn scroll_timeline(
@@ -729,17 +834,50 @@ impl Editor {
                     max: range.max + shift,
                 }
             });
-        } else if event.modifiers.control || event.modifiers.platform {
+        } else {
+            self.pan_zoom_timeline(axis, event);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn pan_zoom_timeline(&mut self, axis: Axis, event: &ScrollWheelEvent) {
+        self.view_transition = None;
+        let delta = event.delta.pixel_delta(px(26.0));
+        if event.modifiers.control || event.modifiers.platform {
             let factor = (-f64::from(f32::from(delta.y)) * 0.007).exp();
             self.view.zoom(factor, axis.time(event.position.x));
         } else {
             let offset = if delta.x != px(0.0) { delta.x } else { delta.y };
             self.view.start = (self.view.start
                 - f64::from(f32::from(offset)) / axis.width() * self.view.span)
-                .clamp(0.0, self.range_end());
+                .clamp(0.0, self.duration().max(10.0));
         }
-        cx.stop_propagation();
-        cx.notify();
+    }
+
+    fn cue_at(&self, axis: Axis, at: Point<Pixels>) -> Option<Clip> {
+        clips(self.project.sorted(), axis.view)
+            .into_iter()
+            .rev()
+            .filter(|clip| contains(clip_bounds(axis, clip), at))
+            .max_by_key(|clip| Some(clip.id) == self.selected)
+    }
+
+    pub(super) fn finish_timeline_drag(
+        &mut self,
+        button: MouseButton,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.timeline_drag {
+            Some(TimelineDrag::Scrub(active)) if active == button => {
+                self.timeline_drag = None;
+                self.seek(self.time, window, cx);
+            }
+            Some(TimelineDrag::Scrub(_)) => {}
+            _ if button == MouseButton::Left => self.timeline_drag = None,
+            _ => {}
+        }
     }
 
     fn timeline_down(
@@ -760,6 +898,12 @@ impl Editor {
         self.view_transition = None;
         let unsnapped = axis.time(at.x);
         let time = self.project.snap(unsnapped);
+        if event.button == MouseButton::Middle {
+            self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
+            self.start_scrub(time, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if at.y >= axis.y(GRAPH_TOP) {
             if let Some(cue) = self.cue() {
                 let graph = Graph::new(
@@ -804,38 +948,34 @@ impl Editor {
                 self.toggle_key(self.property, cx);
                 return;
             }
-        } else if at.y >= axis.y(RULER) {
-            let visible = clips(self.project.sorted(), self.view);
-            let hit = visible
-                .iter()
-                .rev()
-                .filter(|clip| contains(clip_bounds(axis, clip), at))
-                .max_by_key(|clip| Some(clip.id) == self.selected);
-            if let Some(clip) = hit {
-                let from = axis.x(clip.start);
-                let to = axis.x(clip.end);
-                let edge = if (at.x - from).abs() < px(6.0) {
-                    -1
-                } else if (at.x - to).abs() < px(6.0) {
-                    1
-                } else {
-                    0
-                };
-                self.select(clip.id, false, window, cx);
-                self.seek(time.clamp(clip.start, clip.end), window, cx);
-                self.timeline_drag = Some(TimelineDrag::Clip {
-                    id: clip.id,
-                    start: clip.start,
-                    end: clip.end,
-                    mouse_at: unsnapped,
-                    edge,
-                });
-                return;
-            }
+        } else if let Some(clip) = self.cue_at(axis, at) {
+            let from = axis.x(clip.start);
+            let to = axis.x(clip.end);
+            let edge = if (at.x - from).abs() < px(6.0) {
+                -1
+            } else if (at.x - to).abs() < px(6.0) {
+                1
+            } else {
+                0
+            };
+            self.select(clip.id, false, window, cx);
+            self.seek(time.clamp(clip.start, clip.end), window, cx);
+            self.timeline_drag = Some(TimelineDrag::Clip {
+                id: clip.id,
+                start: clip.start,
+                end: clip.end,
+                mouse_at: unsnapped,
+                edge,
+            });
+            return;
         }
-        self.key = None;
-        self.timeline_drag = Some(TimelineDrag::Seek);
-        self.seek(time, window, cx);
+        if at.y < axis.y(GRAPH_TOP) {
+            self.deselect(cx);
+        } else {
+            self.key = None;
+        }
+        self.timeline_drag = Some(TimelineDrag::Scrub(MouseButton::Left));
+        self.start_scrub(time, window, cx);
     }
 
     pub(super) fn move_timeline(
@@ -847,7 +987,11 @@ impl Editor {
         let Some(drag) = self.timeline_drag else {
             return;
         };
-        let bounds = self.timeline_bounds.get();
+        let bounds = if matches!(drag, TimelineDrag::Scrub(_)) {
+            self.ruler_bounds.get()
+        } else {
+            self.timeline_bounds.get()
+        };
         let axis = Axis {
             view: self.view,
             bounds,
@@ -857,7 +1001,7 @@ impl Editor {
         let property = self.property;
         let interval = 1.0 / self.project.fps;
         match drag {
-            TimelineDrag::Seek => self.seek(time, window, cx),
+            TimelineDrag::Scrub(_) => self.scrub_to(time, window, cx),
             TimelineDrag::Clip {
                 id,
                 start,
@@ -979,6 +1123,13 @@ impl Editor {
             .flex()
             .flex_col()
             .bg(rgb(BASE))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window);
+                    this.deselect(cx);
+                }),
+            )
             .child(columns(["Cue", "Start / frame", "End / frame", "Subtitle"]))
             .when(rows.is_empty(), |element| {
                 element.child(
@@ -1011,7 +1162,8 @@ impl Editor {
                                     )
                                 };
                                 let editor = editor.clone();
-                                div()
+                                let menu_editor = editor.clone();
+                                let row = div()
                                     .id(("cue", id))
                                     .w_full()
                                     .h(px(31.0))
@@ -1024,6 +1176,9 @@ impl Editor {
                                     .bg(rgb(color))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(FIELD)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .on_click(move |_, window, cx| {
                                         let _ = editor.update(cx, |editor, cx| {
                                             editor.focus.focus(window);
@@ -1057,7 +1212,12 @@ impl Editor {
                                             .min_w_0()
                                             .truncate()
                                             .child(text.replace('\n', " ")),
-                                    )
+                                    );
+                                div().id(("cue-item", id)).w_full().child(row.context_menu(
+                                    move |menu, _, cx| {
+                                        Self::cue_menu(menu, menu_editor.clone(), id, cx)
+                                    },
+                                ))
                             })
                             .collect()
                     })
