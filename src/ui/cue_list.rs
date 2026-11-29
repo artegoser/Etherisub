@@ -1,0 +1,376 @@
+use std::time::Instant;
+
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Sizable,
+    input::{Enter, Escape, Input, InputEvent, InputState},
+};
+
+use super::scrolling::THUMB_TARGET;
+use super::{ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL};
+use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
+
+const CUE_ROW_HEIGHT: f32 = 31.0;
+pub(super) const KEY_CONTEXT: &str = "CueRowEditor";
+
+pub(super) struct CueRow {
+    id: u64,
+    duration: f64,
+    speaker: SharedString,
+    text: SharedString,
+}
+
+#[derive(Default)]
+pub(super) struct CueFollow {
+    detached: bool,
+    revealed: Option<(u64, usize)>,
+    animation: Option<(Instant, Pixels, Pixels)>,
+}
+
+impl CueFollow {
+    pub fn pause(&mut self) {
+        self.detached = true;
+        self.animation = None;
+    }
+}
+
+pub(super) struct CueListEdit {
+    id: u64,
+    input: Entity<InputState>,
+    _blur: Subscription,
+}
+
+impl Editor {
+    pub(super) fn resume_cue_follow(&mut self) {
+        self.cue_list_follow = CueFollow::default();
+    }
+
+    fn follow_cue_in_list(&mut self, selected: Option<(u64, usize)>, window: &Window) {
+        let follow = &mut self.cue_list_follow;
+        if selected.is_none() {
+            follow.revealed = None;
+            follow.animation = None;
+        }
+        if follow.detached {
+            return;
+        }
+        let handle = self.cue_list_scroll.0.borrow().base_handle.clone();
+        let now = Instant::now();
+        let height = handle.bounds().size.height;
+        if selected != follow.revealed
+            && let Some((_, index)) = selected
+        {
+            if height <= px(0.0) {
+                window.request_animation_frame();
+                return;
+            }
+            follow.revealed = selected;
+            let start = -handle.offset().y;
+            let top = px(CUE_ROW_HEIGHT) * index;
+            let bottom = top + px(CUE_ROW_HEIGHT);
+            let target = if top < start {
+                top
+            } else if bottom > start + height {
+                bottom - height
+            } else {
+                start
+            }
+            .clamp(px(0.0), handle.max_offset().height);
+            follow.animation = (target != start).then_some((now, start, target));
+        }
+        if let Some((started, from, target)) = follow.animation {
+            let progress = ((now - started).as_secs_f32() / 0.22).clamp(0.0, 1.0);
+            let offset = target + (from - target) * (1.0 - progress).powi(3);
+            handle.set_offset(point(handle.offset().x, -offset));
+            if progress >= 1.0 {
+                follow.animation = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    fn edit_cue_in_list(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_cue_list_edit(false, window, cx);
+        if self.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
+        self.select(id, true, window, cx);
+        let Some(cue) = self.cue() else {
+            return;
+        };
+        let text = cue.text.clone();
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).multi_line(true).rows(1);
+            input.set_value(text, window, cx);
+            input
+        });
+        let blur = cx.subscribe_in(&input, window, |editor, _, event, window, cx| {
+            if matches!(event, InputEvent::Blur) {
+                editor.finish_cue_list_edit(false, window, cx);
+            }
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.cue_list_edit = Some(CueListEdit {
+            id,
+            input,
+            _blur: blur,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn finish_cue_list_edit(
+        &mut self,
+        cancel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = self.cue_list_edit.take() {
+            if !cancel && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == edit.id)
+            {
+                let value = edit.input.read(cx).value();
+                if cue.text != value.as_ref() {
+                    cue.text = value.to_string();
+                    self.note_change(cx);
+                    self.inspector.sync(self.cue(), self.time, true, window, cx);
+                }
+            }
+            if edit.input.read(cx).focus_handle(cx).is_focused(window) {
+                self.focus.focus(window);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn cue_list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self
+            .cue_list_rows
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                self.project
+                    .sorted()
+                    .into_iter()
+                    .map(|cue| CueRow {
+                        id: cue.id,
+                        duration: cue.end - cue.start,
+                        speaker: cue.layout.actor.clone().into(),
+                        text: cue.text.replace('\n', " ").into(),
+                    })
+                    .collect()
+            })
+            .clone();
+        let selected = self.selected;
+        let selected_row = selected.and_then(|id| {
+            rows.iter()
+                .position(|cue| cue.id == id)
+                .map(|index| (id, index))
+        });
+        self.follow_cue_in_list(selected_row, window);
+        let editing = self
+            .cue_list_edit
+            .as_ref()
+            .map(|edit| (edit.id, edit.input.clone()));
+        let compact = self.preview_area.get().size.width < px(680.0);
+        let cue_width = px(if compact { 32.0 } else { 42.0 });
+        let speaker_width = px(if compact { 62.0 } else { 96.0 });
+        let columns = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(28.0))
+            .pl(px(12.0))
+            .pr(px(THUMB_TARGET + 4.0))
+            .gap(px(8.0))
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .text_color(rgb(MUTED))
+            .text_size(px(11.0))
+            .child(div().w(cue_width).flex_none().child("Cue"))
+            .child(div().w(speaker_width).flex_none().child("Speaker"))
+            .child(div().w(px(47.0)).flex_none().text_center().child("CPS"))
+            .child(div().flex_1().child("Subtitle"));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(BASE))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window);
+                    this.clear_cue_selection(cx);
+                }),
+            )
+            .child(columns)
+            .when(rows.is_empty(), |element| {
+                element.child(
+                    div()
+                        .p(px(13.0))
+                        .text_color(rgb(MUTED))
+                        .child("No subtitle cues"),
+                )
+            })
+            .when(!rows.is_empty(), |element| {
+                let editor = cx.entity().downgrade();
+                let scrolling = editor.clone();
+                let manual_scroll = move |cx: &mut App| {
+                    let _ = scrolling.update(cx, |editor, _| editor.cue_list_follow.pause());
+                };
+                let list = uniform_list("cues", rows.len(), move |range, _, _| {
+                    range
+                        .map(|i| {
+                            let CueRow {
+                                id,
+                                duration,
+                                speaker,
+                                text,
+                            } = &rows[i];
+                            let id = *id;
+                            let selected = Some(id) == selected;
+                            let edit = editing.as_ref().filter(|(active, _)| *active == id);
+                            let color = if selected {
+                                ACCENT_BG
+                            } else if i % 2 == 0 {
+                                BASE
+                            } else {
+                                PANEL
+                            };
+                            let editor = editor.clone();
+                            let menu_editor = editor.clone();
+                            let text_editor = editor.clone();
+                            div()
+                                .id(("cue", id))
+                                .w_full()
+                                .h(px(CUE_ROW_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .pl(px(12.0))
+                                .pr(px(THUMB_TARGET + 4.0))
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .bg(rgb(color))
+                                .when(edit.is_none(), |row| row.cursor_pointer())
+                                .hover(move |s| s.bg(rgb(if selected { 0x304c63 } else { FIELD })))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                    let _ = menu_editor.update(cx, |editor, cx| {
+                                        editor.open_cue_menu(id, event.position, window, cx);
+                                    });
+                                })
+                                .when(edit.is_none(), |row| {
+                                    row.on_click(move |event, window, cx| {
+                                        let _ = editor.update(cx, |editor, cx| {
+                                            if event.click_count() > 1 {
+                                                editor.edit_cue_in_list(id, window, cx);
+                                            } else {
+                                                editor.focus.focus(window);
+                                                editor.select(id, true, window, cx);
+                                            }
+                                        });
+                                    })
+                                })
+                                .child(
+                                    div()
+                                        .w(cue_width)
+                                        .flex_none()
+                                        .font_family(MONO)
+                                        .text_color(rgb(MUTED))
+                                        .child(id.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(speaker_width)
+                                        .flex_none()
+                                        .truncate()
+                                        .text_color(rgb(MUTED))
+                                        .child(speaker.clone()),
+                                )
+                                .child(reading_speed_cell(id, text, *duration))
+                                .child(div().flex_1().min_w_0().when_else(
+                                    edit.is_some(),
+                                    |cell| {
+                                        let commit = text_editor.clone();
+                                        let cancel = text_editor.clone();
+                                        cell.key_context(KEY_CONTEXT)
+                                            .capture_action(move |_: &Enter, window, cx| {
+                                                if !window.modifiers().shift {
+                                                    let _ = commit.update(cx, |editor, cx| {
+                                                        editor
+                                                            .finish_cue_list_edit(false, window, cx)
+                                                    });
+                                                    cx.stop_propagation();
+                                                }
+                                            })
+                                            .capture_action(move |_: &Escape, window, cx| {
+                                                let _ = cancel.update(cx, |editor, cx| {
+                                                    editor.finish_cue_list_edit(true, window, cx)
+                                                });
+                                                cx.stop_propagation();
+                                            })
+                                            .child(
+                                                Input::new(&edit.unwrap().1)
+                                                    .small()
+                                                    .h(px(25.0))
+                                                    .w_full(),
+                                            )
+                                    },
+                                    |cell| cell.truncate().child(text.clone()),
+                                ))
+                        })
+                        .collect()
+                })
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
+                .track_scroll(self.cue_list_scroll.clone())
+                .w_full()
+                .flex_1()
+                .min_h_0();
+                element.child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.wheel_scroll.scrollable(
+                            self.cue_list_scroll.0.borrow().base_handle.clone(),
+                            cx.entity_id(),
+                            manual_scroll.clone(),
+                        ))
+                        .child(list)
+                        .child(self.cue_list_thumb.vertical(
+                            self.cue_list_scroll.0.borrow().base_handle.clone(),
+                            cx.entity_id(),
+                            manual_scroll,
+                        )),
+                )
+            })
+    }
+}
+
+fn reading_speed_cell(id: u64, text: &str, duration: f64) -> Stateful<Div> {
+    let count = character_count(text);
+    let cps = count as f64 / duration;
+    let (foreground, background) = if cps > READING_LIMIT {
+        (0xffb2b6, 0x4a252d)
+    } else if cps > READING_TARGET {
+        (0xffd48b, 0x453623)
+    } else {
+        (MUTED, 0)
+    };
+    div().id(("reading-speed", id))
+        .w(px(47.0)).flex_none().text_center()
+        .font_family(MONO).text_size(px(11.0)).text_color(rgb(foreground))
+        .when(background != 0, |cell| cell.bg(rgb(background)).rounded(px(4.0)))
+        .child(if count == 0 { "—".into() } else { format!("{cps:.1}") })
+        .tooltip(move |_, cx| {
+            let timing = count as f64 / READING_TARGET;
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(if cps > READING_TARGET {
+                format!("{count} characters in {duration:.2}s. Allow {timing:.2}s at {READING_TARGET:.0} CPS, or shorten the text.")
+            } else {
+                format!("{count} characters in {duration:.2}s. Reading speed excludes whitespace.")
+            })).into()
+        })
+}

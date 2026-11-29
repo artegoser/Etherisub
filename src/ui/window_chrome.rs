@@ -284,11 +284,11 @@ impl Editor {
                         },
                     ))
                     .child(menu_trigger("main-view", "View", move |menu, _, _| {
-                        menu.item(menu_item(&editor, "Timeline", |this, _, cx| {
-                            this.show_tab(Tab::Timeline, cx)
+                        menu.item(menu_item(&editor, "Timeline", |this, window, cx| {
+                            this.show_tab(Tab::Timeline, window, cx)
                         }))
-                        .item(menu_item(&editor, "Cue list", |this, _, cx| {
-                            this.show_tab(Tab::Cues, cx)
+                        .item(menu_item(&editor, "Cue list", |this, window, cx| {
+                            this.show_tab(Tab::Cues, window, cx)
                         }))
                         .separator()
                         .item(menu_item(

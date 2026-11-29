@@ -1,5 +1,6 @@
 mod ass_render;
 mod audio_timeline;
+mod cue_list;
 mod drawing;
 mod file_picker;
 mod history;
@@ -94,6 +95,11 @@ pub fn run(path: Option<PathBuf>) {
                 KeyBinding::new("ctrl-shift-home", SelectToStart, Some("Input")),
                 KeyBinding::new("ctrl-shift-end", SelectToEnd, Some("Input")),
             ]);
+            cx.bind_keys([KeyBinding::new(
+                "shift-enter",
+                gpui_component::input::Enter { secondary: false },
+                Some(cue_list::KEY_CONTEXT),
+            )]);
             for context in [KEY_CONTEXT, "Input"] {
                 cx.bind_keys([
                     KeyBinding::new("ctrl-z", Undo, Some(context)),
@@ -217,8 +223,9 @@ struct Editor {
     wheel_scroll: scrolling::WheelScroll,
     cue_list_scroll: UniformListScrollHandle,
     cue_list_thumb: scrolling::ScrollThumb,
-    cue_list_rows: RefCell<Option<Rc<[timeline::CueRow]>>>,
-    cue_list_revealed: Cell<Option<(u64, usize)>>,
+    cue_list_rows: RefCell<Option<Rc<[cue_list::CueRow]>>>,
+    cue_list_follow: cue_list::CueFollow,
+    cue_list_edit: Option<cue_list::CueListEdit>,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -319,7 +326,8 @@ impl Editor {
             cue_list_scroll: UniformListScrollHandle::new(),
             cue_list_thumb: Default::default(),
             cue_list_rows: RefCell::default(),
-            cue_list_revealed: Cell::default(),
+            cue_list_follow: Default::default(),
+            cue_list_edit: None,
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
@@ -446,6 +454,7 @@ impl Editor {
             return;
         }
         self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
         self.finish_property_scrub(window, cx);
         self.typing_text = false;
         window.focus(&self.focus);
@@ -594,6 +603,7 @@ impl Editor {
             self.graph_range = None;
         }
         if seek && let Some(time) = self.cue().map(|cue| cue.start) {
+            self.resume_cue_follow();
             self.seek(time, window, cx);
             self.reveal_time();
         }
@@ -901,6 +911,7 @@ impl Editor {
             } else if self.time >= end {
                 self.time = 0.0;
             }
+            self.resume_cue_follow();
             self.clock = Some((Instant::now(), self.time));
         }
         self.set_time(self.time, true, window, cx);
@@ -938,6 +949,7 @@ impl Editor {
 
     fn follow_playback_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inspector.has_focus(window, cx)
+            || self.cue_list_edit.is_some()
             || self.inline_edit.is_some()
             || self.preview_drag.is_some()
             || self.timeline_drag.is_some()
@@ -1306,6 +1318,7 @@ impl Editor {
             ),
         );
         self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
         self.choose_open_path(kind, window, cx);
     }
 
@@ -1370,6 +1383,7 @@ impl Editor {
     }
 
     fn save(&mut self, kind: Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_cue_list_edit(false, window, cx);
         if matches!(kind, Save::Project) && self.embedded.is_some() {
             self.save_track(None, window, cx);
             return;
@@ -1486,6 +1500,15 @@ impl Editor {
             }
             return;
         }
+        if self.cue_list_edit.is_some()
+            && (key.key == "escape"
+                || (key.key == "enter" && (key.modifiers.control || key.modifiers.platform)))
+        {
+            self.finish_cue_list_edit(key.key == "escape", window, cx);
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if key.key == "escape" && (self.inline_edit.is_some() || self.text_tool) {
             self.finish_inline(true, window, cx);
             self.text_tool = false;
@@ -1527,7 +1550,10 @@ impl Editor {
                 _ => return,
             }
         } else {
-            if self.inline_edit.is_some() || self.inspector.has_focus(window, cx) {
+            if self.inline_edit.is_some()
+                || self.cue_list_edit.is_some()
+                || self.inspector.has_focus(window, cx)
+            {
                 return;
             }
             match key.key.as_str() {
@@ -1706,9 +1732,10 @@ impl Editor {
             ))
     }
 
-    fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab != tab {
-            self.cue_list_revealed.set(None);
+            self.finish_cue_list_edit(false, window, cx);
+            self.resume_cue_follow();
             self.tab = tab;
             cx.notify();
         }
@@ -1731,8 +1758,8 @@ impl Editor {
                 "Timeline",
                 self.tab == Tab::Timeline,
                 false,
-                cx.listener(|this, _, _, cx| {
-                    this.show_tab(Tab::Timeline, cx);
+                cx.listener(|this, _, window, cx| {
+                    this.show_tab(Tab::Timeline, window, cx);
                 }),
             ))
             .child(icon_button(
@@ -1741,8 +1768,8 @@ impl Editor {
                 "Cue list",
                 self.tab == Tab::Cues,
                 false,
-                cx.listener(|this, _, _, cx| {
-                    this.show_tab(Tab::Cues, cx);
+                cx.listener(|this, _, window, cx| {
+                    this.show_tab(Tab::Cues, window, cx);
                 }),
             ))
             .child(div().flex_1())
@@ -1781,7 +1808,7 @@ impl Render for Editor {
         );
         let status = self
             .status
-            .as_ref()
+            .clone()
             .filter(|(message, _)| !message.is_empty());
         let job_caption = self
             .media_job
@@ -1891,9 +1918,9 @@ impl Render for Editor {
                                                             Tab::Timeline => {
                                                                 self.timeline(cx).into_any_element()
                                                             }
-                                                            Tab::Cues => {
-                                                                self.cue_list(cx).into_any_element()
-                                                            }
+                                                            Tab::Cues => self
+                                                                .cue_list(window, cx)
+                                                                .into_any_element(),
                                                         })
                                                         .child(self.workspace_tabs(cx)),
                                                 ),
@@ -1925,7 +1952,7 @@ impl Render for Editor {
                         div()
                             .flex_1()
                             .truncate()
-                            .text_color(rgb(if status.is_some_and(|(_, error)| *error) {
+                            .text_color(rgb(if status.as_ref().is_some_and(|(_, error)| *error) {
                                 0xffadad
                             } else {
                                 MUTED
@@ -1933,9 +1960,7 @@ impl Render for Editor {
                             .child(
                                 chooser_caption
                                     .or(job_caption)
-                                    .or_else(|| {
-                                        status.map(|(message, _)| message.clone()).or(media)
-                                    })
+                                    .or_else(|| status.map(|(message, _)| message).or(media))
                                     .unwrap_or_else(|| "No media loaded".into()),
                             ),
                     )

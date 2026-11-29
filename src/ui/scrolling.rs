@@ -3,9 +3,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Axis, Bounds, DispatchPhase, EntityId, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollHandle,
-    ScrollWheelEvent, Styled, Window, canvas, fill, point, px, rgb, size,
+    App, AvailableSpace, Axis, Bounds, CursorStyle, DispatchPhase, EntityId, HitboxBehavior,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled,
+    Window, canvas, div, point, px, rgb, size,
 };
 
 use super::{ACCENT, Editor, SCROLL_THUMB};
@@ -25,7 +26,12 @@ impl ScrollThumb {
         self.0.set(None);
     }
 
-    pub fn vertical(&self, handle: ScrollHandle, view: EntityId) -> impl IntoElement {
+    pub fn vertical(
+        &self,
+        handle: ScrollHandle,
+        view: EntityId,
+        on_drag: impl Fn(&mut App) + Clone + 'static,
+    ) -> impl IntoElement {
         let scroll = handle.clone();
         self.overlay(
             Axis::Vertical,
@@ -38,7 +44,10 @@ impl ScrollThumb {
                     -f64::from(f32::from(handle.offset().y)),
                 )
             },
-            move |offset, _, _| scroll.set_offset(point(scroll.offset().x, px(-(offset as f32)))),
+            move |offset, _, cx| {
+                on_drag(cx);
+                scroll.set_offset(point(scroll.offset().x, px(-(offset as f32))));
+            },
         )
         .top_0()
         .bottom_0()
@@ -55,12 +64,13 @@ impl ScrollThumb {
         set_offset: impl Fn(f64, &mut Window, &mut App) + Clone + 'static,
     ) -> impl IntoElement + Styled {
         let grip = self.0.clone();
+        let style = grip.clone();
         let coordinate = move |point: Point<Pixels>| match axis {
             Axis::Horizontal => point.x,
             Axis::Vertical => point.y,
         };
         canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let (visible, extent, offset) = range(bounds);
                 let start = coordinate(bounds.origin);
                 let height = coordinate(bounds.bottom_right()) - start;
@@ -76,12 +86,6 @@ impl ScrollThumb {
                 }
                 let top = start + travel * (offset / limit).clamp(0.0, 1.0) as f32;
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
-                Some((hitbox, start, limit, length, travel, top))
-            },
-            move |bounds, geometry, window, _| {
-                let Some((hitbox, start, limit, length, travel, top)) = geometry else {
-                    return;
-                };
                 let inset = px((THUMB_TARGET - THUMB_WIDTH) / 2.0);
                 let thumb = match axis {
                     Axis::Horizontal => Bounds::new(
@@ -93,12 +97,37 @@ impl ScrollThumb {
                         size(px(THUMB_WIDTH), length),
                     ),
                 };
-                let color = if grip.get().is_some() {
-                    ACCENT
-                } else {
-                    SCROLL_THUMB
+                let dragging = style.get().is_some();
+                let mut element = div()
+                    .id(("scroll-thumb", Rc::as_ptr(&style) as usize))
+                    .w(thumb.size.width)
+                    .h(thumb.size.height)
+                    .rounded(px(THUMB_WIDTH / 2.0))
+                    .bg(rgb(if dragging { ACCENT } else { SCROLL_THUMB }))
+                    .cursor(if dragging {
+                        CursorStyle::ClosedHand
+                    } else {
+                        CursorStyle::OpenHand
+                    })
+                    .hover(move |style| style.bg(rgb(if dragging { ACCENT } else { 0xa8bfd0 })))
+                    .on_hover(move |_, window, cx| {
+                        cx.notify(view);
+                        window.refresh();
+                    })
+                    .into_any_element();
+                element.prepaint_as_root(
+                    thumb.origin,
+                    thumb.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                Some((hitbox, start, limit, length, travel, top, element))
+            },
+            move |_, geometry, window, cx| {
+                let Some((hitbox, start, limit, length, travel, top, mut thumb)) = geometry else {
+                    return;
                 };
-                window.paint_quad(fill(thumb, rgb(color)).corner_radii(px(THUMB_WIDTH / 2.0)));
+                thumb.paint(window, cx);
                 let set_position =
                     move |position: Pixels, grab: Pixels, window: &mut Window, cx: &mut App| {
                         let proportion = ((position - start - grab) / travel).clamp(0.0, 1.0);
@@ -200,7 +229,12 @@ impl Motion {
 }
 
 impl WheelScroll {
-    pub fn scrollable(&self, handle: ScrollHandle, view: EntityId) -> impl IntoElement {
+    pub fn scrollable(
+        &self,
+        handle: ScrollHandle,
+        view: EntityId,
+        on_scroll: impl Fn(&mut App) + 'static,
+    ) -> impl IntoElement {
         let wheel = self.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -214,6 +248,9 @@ impl WheelScroll {
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                         return;
+                    }
+                    if handle.max_offset().height > px(0.0) {
+                        on_scroll(cx);
                     }
                     if event.delta.precise() {
                         wheel.cancel();

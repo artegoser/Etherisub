@@ -749,7 +749,7 @@ impl Editor {
                                                     self.inspector.input(Field::Layer),
                                                 ))
                                                 .child(time_field(
-                                                    "Actor",
+                                                    "Speaker",
                                                     self.inspector.input(Field::Actor),
                                                 ))
                                                 .child(time_field(
@@ -859,18 +859,19 @@ impl Editor {
                     .flex_1()
                     .min_h_0()
                     .when(selected.is_some(), |panel| {
-                        panel.child(
-                            self.wheel_scroll
-                                .scrollable(self.inspector.scroll.clone(), cx.entity_id()),
-                        )
+                        panel.child(self.wheel_scroll.scrollable(
+                            self.inspector.scroll.clone(),
+                            cx.entity_id(),
+                            |_| {},
+                        ))
                     })
                     .child(content)
                     .when(selected.is_some(), |panel| {
-                        panel.child(
-                            self.inspector
-                                .thumb
-                                .vertical(self.inspector.scroll.clone(), cx.entity_id()),
-                        )
+                        panel.child(self.inspector.thumb.vertical(
+                            self.inspector.scroll.clone(),
+                            cx.entity_id(),
+                            |_| {},
+                        ))
                     }),
             )
     }
