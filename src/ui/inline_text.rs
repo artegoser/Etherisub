@@ -4,13 +4,14 @@ use gpui::{prelude::*, *};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::ACCENT;
-use super::drawing::line;
+use super::drawing::{fill_rect, line};
 
 #[derive(Clone)]
 struct Row {
     origin: Point<Pixels>,
     width: Pixels,
     stops: Vec<(usize, Pixels)>,
+    hard_break: bool,
 }
 
 #[derive(Clone, Default)]
@@ -29,7 +30,7 @@ impl TextLayout {
     ) -> Self {
         let mut rows = Vec::new();
         let mut offset = 0;
-        for line in lines {
+        for (logical, line) in lines.iter().enumerate() {
             let mut breaks = vec![(0, px(0.0))];
             for boundary in line.wrap_boundaries() {
                 let glyph = &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
@@ -65,6 +66,7 @@ impl TextLayout {
                     ),
                     width,
                     stops,
+                    hard_break: *end == line.len() && logical + 1 < lines.len(),
                 });
             }
             offset += line.len() + 1;
@@ -74,6 +76,7 @@ impl TextLayout {
                 origin: point(aligned_x(bounds, align, px(0.0)), bounds.top()),
                 width: px(0.0),
                 stops: vec![(0, px(0.0))],
+                hard_break: false,
             });
         }
         if let Some(ink) = ink {
@@ -95,23 +98,30 @@ impl TextLayout {
         Self { rows, line_height }
     }
 
-    fn row_at(&self, byte: usize) -> Option<usize> {
-        self.rows.iter().rposition(|row| row.stops[0].0 <= byte)
+    fn row_at(&self, byte: usize, preferred: Option<usize>) -> Option<usize> {
+        preferred
+            .filter(|&index| {
+                self.rows.get(index).is_some_and(|row| {
+                    (row.stops[0].0..=row.stops.last().unwrap().0).contains(&byte)
+                })
+            })
+            .or_else(|| self.rows.iter().rposition(|row| row.stops[0].0 <= byte))
     }
 
-    fn position(&self, byte: usize) -> Option<Point<Pixels>> {
-        let row = &self.rows[self.row_at(byte)?];
+    fn position(&self, byte: usize, preferred: Option<usize>) -> Option<Point<Pixels>> {
+        let row = &self.rows[self.row_at(byte, preferred)?];
         let (_, x) = row.stops.iter().rev().find(|(at, _)| byte >= *at)?;
         Some(row.origin + point(*x, px(0.0)))
     }
 
-    pub fn hit(&self, position: Point<Pixels>) -> usize {
+    pub fn hit(&self, position: Point<Pixels>) -> (usize, usize) {
         let Some(first) = self.rows.first() else {
-            return 0;
+            return (0, 0);
         };
         let index =
             ((position.y - first.origin.y) / self.line_height.max(px(1.0))).floor() as usize;
-        self.closest(index.min(self.rows.len() - 1), position.x)
+        let row = index.min(self.rows.len() - 1);
+        (self.closest(row, position.x), row)
     }
 
     fn closest(&self, row: usize, x: Pixels) -> usize {
@@ -122,29 +132,30 @@ impl TextLayout {
             .map_or(0, |(byte, _)| *byte)
     }
 
-    fn visual_move(&self, at: usize, key: &str) -> usize {
-        let Some(index) = self.row_at(at) else {
-            return at;
+    fn visual_move(
+        &self,
+        at: usize,
+        preferred: Option<usize>,
+        column: Option<Pixels>,
+        key: &str,
+    ) -> (usize, Option<usize>) {
+        let Some(index) = self.row_at(at, preferred) else {
+            return (at, None);
         };
         let row = &self.rows[index];
         match key {
-            "home" => row.stops[0].0,
-            "end" => row.stops.last().unwrap().0,
+            "home" => (row.stops[0].0, Some(index)),
+            "end" => (row.stops.last().unwrap().0, Some(index)),
             "up" | "down" => {
                 let target = if key == "up" {
                     index.saturating_sub(1)
                 } else {
                     (index + 1).min(self.rows.len() - 1)
                 };
-                if target == index {
-                    return at;
-                }
-                self.closest(
-                    target,
-                    self.position(at).map_or(row.origin.x, |point| point.x),
-                )
+                let x = column.unwrap_or(row.origin.x);
+                (self.closest(target, x), Some(target))
             }
-            _ => at,
+            _ => (at, preferred),
         }
     }
 
@@ -156,7 +167,8 @@ impl TextLayout {
                 let last = row.stops.last()?.0;
                 let start = selected.start.max(first);
                 let end = selected.end.min(last);
-                if start >= end {
+                let newline = row.hard_break && selected.start <= last && selected.end > last;
+                if start >= end && !newline {
                     return None;
                 }
                 let lookup = |at| {
@@ -167,7 +179,7 @@ impl TextLayout {
                         .map_or(px(0.0), |(_, x)| *x)
                 };
                 let left = lookup(start);
-                let right = lookup(end);
+                let right = lookup(end) + if newline { px(5.0) } else { px(0.0) };
                 Some(Bounds::new(
                     row.origin + point(left.min(right), px(0.0)),
                     size((right - left).abs().max(px(2.0)), self.line_height),
@@ -195,6 +207,8 @@ pub(super) struct InlineInput {
     text: String,
     head: usize,
     anchor: usize,
+    caret_row: Option<usize>,
+    desired_x: Option<Pixels>,
     marked: Option<Range<usize>>,
     layout: TextLayout,
     bounds: Bounds<Pixels>,
@@ -213,6 +227,8 @@ impl InlineInput {
             text: String::new(),
             head: 0,
             anchor: 0,
+            caret_row: None,
+            desired_x: None,
             marked: None,
             layout: TextLayout::default(),
             bounds: Bounds::default(),
@@ -233,11 +249,14 @@ impl InlineInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let start = text.floor_char_boundary(at.map_or(text.len(), |point| layout.hit(point)));
+        let hit = at.map(|point| layout.hit(point));
+        let start = text.floor_char_boundary(hit.map_or(text.len(), |(byte, _)| byte));
         self.text = text;
         self.layout = layout;
         self.head = start;
         self.anchor = start;
+        self.caret_row = hit.map(|(_, row)| row);
+        self.desired_x = None;
         self.marked = None;
         self.dragging = false;
         self.focus.focus(window);
@@ -249,9 +268,20 @@ impl InlineInput {
         self.bounds = bounds;
     }
 
-    pub fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn split_index(&self) -> usize {
+        self.selected().start
+    }
+
+    fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            self.dragging = false;
+        }
         if self.dragging {
-            self.set_head(self.layout.hit(at), true, cx);
+            let (at, row) = self.layout.hit(event.position);
+            if self.head != at || self.caret_row != Some(row) {
+                self.set_head(at, true, cx);
+                self.caret_row = Some(row);
+            }
         }
     }
 
@@ -261,6 +291,8 @@ impl InlineInput {
 
     fn set_head(&mut self, at: usize, extend: bool, cx: &mut Context<Self>) {
         self.head = self.text.floor_char_boundary(at);
+        self.caret_row = None;
+        self.desired_x = None;
         if !extend {
             self.anchor = self.head;
         }
@@ -283,7 +315,12 @@ impl InlineInput {
     }
 
     fn change(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
         self.text.replace_range(range.clone(), text);
+        self.caret_row = None;
+        self.desired_x = None;
         self.head = range.start + text.len();
         self.anchor = self.head;
         self.marked = None;
@@ -295,7 +332,22 @@ impl InlineInput {
         let key = &event.keystroke;
         let selected = self.selected();
         let extend = key.modifiers.shift;
-        if key.modifiers.control || key.modifiers.platform {
+        let command = key.modifiers.control || key.modifiers.platform;
+        let word = key.modifiers.control || (cfg!(target_os = "macos") && key.modifiers.alt);
+        if word && matches!(key.key.as_str(), "left" | "right" | "backspace" | "delete") {
+            let forward = matches!(key.key.as_str(), "right" | "delete");
+            let boundary = self.word_boundary(forward);
+            if matches!(key.key.as_str(), "left" | "right") {
+                self.set_head(boundary, extend, cx);
+            } else {
+                let range = if selected.is_empty() {
+                    self.head.min(boundary)..self.head.max(boundary)
+                } else {
+                    selected
+                };
+                self.change(range, "", cx);
+            }
+        } else if command {
             match key.key.as_str() {
                 "a" => {
                     self.anchor = 0;
@@ -320,11 +372,15 @@ impl InlineInput {
                         );
                     }
                 }
-                "left" | "right" => {
-                    let direction = key.key == "right";
-                    let at = self.word_boundary(direction);
-                    self.set_head(at, extend, cx);
-                }
+                "home" | "end" => self.set_head(
+                    if key.key == "home" {
+                        0
+                    } else {
+                        self.text.len()
+                    },
+                    extend,
+                    cx,
+                ),
                 _ => return,
             }
         } else {
@@ -348,7 +404,18 @@ impl InlineInput {
                     cx,
                 ),
                 "home" | "end" | "up" | "down" => {
-                    self.set_head(self.layout.visual_move(self.head, &key.key), extend, cx)
+                    let vertical = matches!(key.key.as_str(), "up" | "down");
+                    let column = self.desired_x.or_else(|| {
+                        self.layout
+                            .position(self.head, self.caret_row)
+                            .map(|point| point.x)
+                    });
+                    let (at, row) =
+                        self.layout
+                            .visual_move(self.head, self.caret_row, column, &key.key);
+                    self.set_head(at, extend, cx);
+                    self.caret_row = row;
+                    self.desired_x = if vertical { column } else { None };
                 }
                 "backspace" => self.change(
                     if selected.is_empty() {
@@ -394,10 +461,16 @@ impl InlineInput {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
         self.dragging = true;
-        let clicked = self
-            .text
-            .floor_char_boundary(self.layout.hit(event.position));
-        if event.click_count > 1
+        let (byte, row) = self.layout.hit(event.position);
+        let clicked = self.text.floor_char_boundary(byte);
+        if event.click_count >= 3 {
+            let start = self.text[..clicked].rfind('\n').map_or(0, |at| at + 1);
+            let end = self.text[clicked..]
+                .find('\n')
+                .map_or(self.text.len(), |at| clicked + at);
+            self.anchor = start;
+            self.set_head(end, true, cx);
+        } else if event.click_count == 2
             && let Some((start, word)) = self
                 .text
                 .unicode_word_indices()
@@ -407,7 +480,9 @@ impl InlineInput {
             self.set_head(start + word.len(), true, cx);
         } else {
             self.set_head(clicked, event.modifiers.shift, cx);
+            self.caret_row = Some(row);
         }
+        window.prevent_default();
         cx.stop_propagation();
     }
 
@@ -508,8 +583,8 @@ impl EntityInputHandler for InlineInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.utf16_to_bytes(range);
-        let start = self.layout.position(range.start)?;
-        let end = self.layout.position(range.end)?;
+        let start = self.layout.position(range.start, self.caret_row)?;
+        let end = self.layout.position(range.end, self.caret_row)?;
         Some(Bounds::new(
             start,
             size(
@@ -526,7 +601,7 @@ impl EntityInputHandler for InlineInput {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         Some(
-            self.text[..self.text.floor_char_boundary(self.layout.hit(point))]
+            self.text[..self.text.floor_char_boundary(self.layout.hit(point).0)]
                 .encode_utf16()
                 .count(),
         )
@@ -537,7 +612,13 @@ impl Render for InlineInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = self.focus.clone();
         let input = cx.entity();
-        let caret = self.layout.position(self.head);
+        let drag_input = input.clone();
+        let release_input = input.clone();
+        let caret = self
+            .selected()
+            .is_empty()
+            .then(|| self.layout.position(self.head, self.caret_row))
+            .flatten();
         let height = self.layout.line_height;
         let selected = self.layout.selection(self.selected());
         let marked = self
@@ -554,33 +635,29 @@ impl Render for InlineInput {
             .occlude()
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = false),
-            )
             .child(
                 canvas(
                     |bounds, _, _| bounds,
                     move |_, bounds, window, cx| {
                         window.handle_input(&handle, ElementInputHandler::new(bounds, input), cx);
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                drag_input.update(cx, |input, cx| input.drag_to(event, cx));
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && event.button == MouseButton::Left
+                            {
+                                release_input.update(cx, |input, _| input.dragging = false);
+                            }
+                        });
                         window.with_content_mask(
                             Some(ContentMask {
                                 bounds: paint_bounds,
                             }),
                             |window| {
                                 for rect in selected {
-                                    window.paint_quad(quad(
-                                        rect,
-                                        px(1.0),
-                                        rgba(0x226bc4a8),
-                                        px(1.0),
-                                        rgb(0x82b9ff),
-                                        BorderStyle::Solid,
-                                    ));
+                                    fill_rect(window, rect, rgba(0x2877c970));
                                 }
                                 for rect in marked {
                                     line(

@@ -7,6 +7,7 @@ use super::{
     ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, button,
     icon_button,
 };
+use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 use crate::model::{Cue, Keyframe, Property, Value, timecode};
 
 pub(super) const GUTTER: f32 = 126.0;
@@ -999,7 +1000,7 @@ impl Editor {
         let selected = self.cue().cloned();
         let has_cue = selected.is_some();
         let property = self.property;
-        let key = self.key;
+        let key = self.graph_key();
         let drag = self.timeline_drag;
         let graph_range = self.graph_range;
         let target = cx.entity().downgrade();
@@ -1186,50 +1187,6 @@ impl Editor {
                         )),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(5.0))
-                    .left(px(9.0))
-                    .flex()
-                    .gap(px(3.0))
-                    .when(selected_for_buttons(self), |element| {
-                        element
-                            .child(icon_button(
-                                "prev-key",
-                                "player-track-prev",
-                                "Previous keyframe (Alt+Left)",
-                                false,
-                                true,
-                                cx.listener(|this, _, window, cx| {
-                                    this.adjacent_key(false, window, cx)
-                                }),
-                            ))
-                            .child(icon_button(
-                                "next-key",
-                                "player-track-next",
-                                "Next keyframe (Alt+Right)",
-                                false,
-                                true,
-                                cx.listener(|this, _, window, cx| {
-                                    this.adjacent_key(true, window, cx)
-                                }),
-                            ))
-                            .child(
-                                icon_button(
-                                    "delete-key",
-                                    "trash",
-                                    "Delete selected keyframe",
-                                    false,
-                                    true,
-                                    cx.listener(|this, _, _, cx| this.remove_selected_key(cx)),
-                                )
-                                .when(self.key.is_none(), |button| {
-                                    button.opacity(0.45).cursor_default()
-                                }),
-                            )
-                    }),
-            )
             .child(self.track_scrollbar(ScrollDirection::Time, cx))
             .child(self.track_scrollbar(ScrollDirection::Tracks, cx))
             .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
@@ -1354,7 +1311,7 @@ impl Editor {
                 let graph = Graph::new(
                     cue,
                     self.property,
-                    self.key,
+                    self.graph_key(),
                     self.timeline_drag,
                     self.graph_range,
                 );
@@ -1586,7 +1543,7 @@ impl Editor {
             self.cue_list_scroll
                 .scroll_to_item(index, ScrollStrategy::Center);
         }
-        let columns = |labels: [&str; 4]| {
+        let columns = |labels: [&str; 5]| {
             div()
                 .flex()
                 .flex_none()
@@ -1602,7 +1559,8 @@ impl Editor {
                 .child(div().w(px(42.0)).child(labels[0].to_owned()))
                 .child(div().w(px(128.0)).child(labels[1].to_owned()))
                 .child(div().w(px(128.0)).child(labels[2].to_owned()))
-                .child(div().flex_1().child(labels[3].to_owned()))
+                .child(div().w(px(47.0)).text_center().child(labels[3].to_owned()))
+                .child(div().flex_1().child(labels[4].to_owned()))
         };
         let fps = self.project.fps;
         let rows: Vec<_> = cues
@@ -1622,7 +1580,13 @@ impl Editor {
                     this.clear_cue_selection(cx);
                 }),
             )
-            .child(columns(["Cue", "Start / frame", "End / frame", "Subtitle"]))
+            .child(columns([
+                "Cue",
+                "Start / frame",
+                "End / frame",
+                "CPS",
+                "Subtitle",
+            ]))
             .when(rows.is_empty(), |element| {
                 element.child(
                     div()
@@ -1695,6 +1659,7 @@ impl Editor {
                                         .text_size(px(11.0))
                                         .child(label(*end)),
                                 )
+                                .child(reading_speed_cell(id, text, end - start))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1733,11 +1698,29 @@ impl Editor {
     }
 }
 
-fn selected_for_buttons(editor: &Editor) -> bool {
-    editor
-        .cue()
-        .and_then(|cue| cue.tracks.get(&editor.property))
-        .is_some_and(|track| !track.keys.is_empty())
+fn reading_speed_cell(id: u64, text: &str, duration: f64) -> Stateful<Div> {
+    let count = character_count(text);
+    let cps = count as f64 / duration;
+    let (foreground, background) = if cps > READING_LIMIT {
+        (0xffb2b6, 0x4a252d)
+    } else if cps > READING_TARGET {
+        (0xffd48b, 0x453623)
+    } else {
+        (MUTED, 0)
+    };
+    div().id(("reading-speed", id))
+        .w(px(47.0)).flex_none().text_center()
+        .font_family(MONO).text_size(px(11.0)).text_color(rgb(foreground))
+        .when(background != 0, |cell| cell.bg(rgb(background)).rounded(px(4.0)))
+        .child(if count == 0 { "—".into() } else { format!("{cps:.1}") })
+        .tooltip(move |_, cx| {
+            let timing = count as f64 / READING_TARGET;
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(if cps > READING_TARGET {
+                format!("{count} characters in {duration:.2}s. Allow {timing:.2}s at {READING_TARGET:.0} CPS, or shorten the text.")
+            } else {
+                format!("{count} characters in {duration:.2}s. Reading speed excludes whitespace.")
+            })).into()
+        })
 }
 
 #[cfg(test)]

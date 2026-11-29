@@ -62,6 +62,13 @@ pub fn run(path: Option<PathBuf>) {
         .with_assets(window_chrome::Icons)
         .run(move |cx| {
             gpui_component::init(cx);
+            use gpui_component::input::{MoveToEnd, MoveToStart, SelectToEnd, SelectToStart};
+            cx.bind_keys([
+                KeyBinding::new("ctrl-home", MoveToStart, Some("Input")),
+                KeyBinding::new("ctrl-end", MoveToEnd, Some("Input")),
+                KeyBinding::new("ctrl-shift-home", SelectToStart, Some("Input")),
+                KeyBinding::new("ctrl-shift-end", SelectToEnd, Some("Input")),
+            ]);
             for context in [KEY_CONTEXT, "Input"] {
                 cx.bind_keys([
                     KeyBinding::new("ctrl-z", Undo, Some(context)),
@@ -144,6 +151,7 @@ enum Save {
 #[derive(Clone, Copy)]
 enum CueAction {
     Edit,
+    AutoSplit,
     Duplicate,
     Delete,
 }
@@ -492,6 +500,16 @@ impl Editor {
         if self.selected != Some(id) {
             self.finish_inline(false, window, cx);
             self.selected = Some(id);
+            if let Some(cue) = self.cue()
+                && cue
+                    .tracks
+                    .get(&self.property)
+                    .is_none_or(|track| track.keys.is_empty())
+                && let Some((&property, _)) =
+                    cue.tracks.iter().find(|(_, track)| !track.keys.is_empty())
+            {
+                self.property = property;
+            }
             self.key = None;
             self.graph_range = None;
         }
@@ -541,6 +559,7 @@ impl Editor {
         }
         for (name, glyph, action) in [
             ("Edit properties", "adjustments", CueAction::Edit),
+            ("Auto split", "timeline", CueAction::AutoSplit),
             ("Duplicate cue", "copy", CueAction::Duplicate),
             ("Delete cue", "trash", CueAction::Delete),
         ] {
@@ -554,6 +573,7 @@ impl Editor {
                         editor.select(id, matches!(action, CueAction::Edit), window, cx);
                         match action {
                             CueAction::Edit => {}
+                            CueAction::AutoSplit => editor.split_cue(id, None, window, cx),
                             CueAction::Delete => editor.delete_cue(window, cx),
                             CueAction::Duplicate => {
                                 let mut cue = editor.cue().unwrap().clone();
@@ -569,6 +589,23 @@ impl Editor {
             ));
         }
         menu
+    }
+
+    fn split_cue(
+        &mut self,
+        id: u64,
+        caret: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_inline(false, window, cx);
+        match self.project.split_cue(id, caret) {
+            Ok(new_id) => {
+                self.select(new_id, true, window, cx);
+                self.note_change(cx);
+            }
+            Err(error) => self.report(error, cx),
+        }
     }
 
     fn context_menu(menu: PopupMenu, target: &WeakEntity<Self>, cx: &App) -> PopupMenu {
@@ -632,6 +669,7 @@ impl Editor {
     }
 
     fn toggle_key_at(&mut self, property: Property, time: f64, cx: &mut Context<Self>) {
+        let existing = self.key_at_frame(property, time);
         if let Some(cue) = self.cue_mut() {
             let local = cue.local(time);
             let value = if property.is_color() {
@@ -640,7 +678,7 @@ impl Editor {
                 Value::Scalar(cue.sample(property, time))
             };
             let track = cue.track_mut(property);
-            self.key = if let Some(index) = track.key_at(local) {
+            self.key = if let Some(index) = existing.or_else(|| track.key_at(local)) {
                 track.remove_key(index);
                 None
             } else {
@@ -654,11 +692,39 @@ impl Editor {
         }
     }
 
-    fn adjacent_key(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.cue().and_then(|cue| {
+    fn key_at_frame(&self, property: Property, time: f64) -> Option<usize> {
+        let cue = self.cue()?;
+        let frame = self.project.frame(time);
+        let keys = &cue.tracks.get(&property)?.keys;
+        keys.iter()
+            .enumerate()
+            .filter(|(_, key)| {
+                key.at <= cue.end - cue.start && self.project.frame(cue.start + key.at) == frame
+            })
+            .min_by(|(_, a), (_, b)| {
+                (cue.start + a.at - time)
+                    .abs()
+                    .total_cmp(&(cue.start + b.at - time).abs())
+            })
+            .map(|(index, _)| index)
+    }
+
+    fn graph_key(&self) -> Option<usize> {
+        if matches!(
+            self.timeline_drag,
+            Some(TimelineDrag::Key { .. } | TimelineDrag::Handle { .. })
+        ) {
+            self.key
+        } else {
+            self.key_at_frame(self.property, self.time).or(self.key)
+        }
+    }
+
+    fn adjacent_key_target(&self, forward: bool) -> Option<(usize, f64)> {
+        self.cue().and_then(|cue| {
             let track = cue.tracks.get(&self.property)?;
             let anchor = self
-                .key
+                .graph_key()
                 .and_then(|index| track.keys.get(index))
                 .map_or(self.time, |key| cue.start + key.at);
             let mut keys = track
@@ -672,8 +738,11 @@ impl Editor {
             } else {
                 keys.rfind(|(_, time)| *time < anchor - 0.00001)
             }
-        });
-        if let Some((index, time)) = next {
+        })
+    }
+
+    fn adjacent_key(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((index, time)) = self.adjacent_key_target(forward) {
             self.key = Some(index);
             self.seek(time, window, cx);
             self.reveal_time();
@@ -682,9 +751,10 @@ impl Editor {
     }
 
     fn remove_selected_key(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.key.take() else {
+        let Some(index) = self.graph_key() else {
             return;
         };
+        self.key = None;
         if matches!(
             self.timeline_drag,
             Some(TimelineDrag::Key { .. } | TimelineDrag::Handle { .. })
@@ -1228,7 +1298,13 @@ impl Editor {
             && key.key == "enter"
             && (key.modifiers.control || key.modifiers.platform)
         {
-            self.finish_inline(false, window, cx);
+            if key.modifiers.shift {
+                let id = self.inline_edit.as_ref().unwrap().id;
+                let caret = self.inline_input.read(cx).split_index();
+                self.split_cue(id, Some(caret), window, cx);
+            } else {
+                self.finish_inline(false, window, cx);
+            }
             self.focus.focus(window);
             cx.stop_propagation();
             return;
@@ -1285,7 +1361,9 @@ impl Editor {
                 ),
                 "up" => self.adjacent_cue(false, window, cx),
                 "down" => self.adjacent_cue(true, window, cx),
-                "delete" | "backspace" if self.key.is_some() => self.remove_selected_key(cx),
+                "delete" | "backspace" if self.graph_key().is_some() => {
+                    self.remove_selected_key(cx)
+                }
                 "delete" => self.delete_cue(window, cx),
                 _ => return,
             }
@@ -1599,7 +1677,36 @@ impl Editor {
                     cx.notify();
                 }),
             ))
-            .child(div().flex_1())
+            .child(
+                div()
+                    .id("animated-properties")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .flex()
+                    .gap(px(4.0))
+                    .children(
+                        self.cue()
+                            .filter(|_| self.tab == Tab::Timeline)
+                            .into_iter()
+                            .flat_map(|cue| cue.tracks.iter())
+                            .filter(|(_, track)| !track.keys.is_empty())
+                            .map(|(&property, _)| {
+                                button(
+                                    property.label(),
+                                    property.label(),
+                                    self.property == property,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.choose_property(property, cx)
+                                    }),
+                                )
+                                .flex_none()
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                            }),
+                    ),
+            )
             .child(icon_button(
                 "add",
                 "plus",
@@ -1689,10 +1796,6 @@ impl Render for Editor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_pointer))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release_pointer))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if this.inline_edit.is_some() {
-                    this.inline_input
-                        .update(cx, |input, cx| input.drag_to(event.position, cx));
-                }
                 this.move_preview(event.position, window, cx);
                 this.move_timeline(event, window, cx);
                 this.move_audio_drag(event, window, cx);

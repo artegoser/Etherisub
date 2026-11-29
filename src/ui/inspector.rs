@@ -1,10 +1,14 @@
 use gpui::{prelude::*, *};
 use gpui_component::IndexPath;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
+use gpui_component::{Disableable, Sizable};
 
-use super::{ACCENT, ACCENT_BG, Editor, FIELD, LINE, MONO, MUTED, PANEL, TEXT, button};
+use super::{
+    ACCENT, ACCENT_BG, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, button, icon,
+};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -475,6 +479,8 @@ impl Editor {
                             .child(time_field("End", self.inspector.input(Field::End))),
                     ),
                 )
+                .child(self.alignment_controls(cue, cx))
+                .child(self.keyframe_controls(cx))
                 .child(
                     section("Transform").children(
                         [Property::X, Property::Y, Property::Width]
@@ -514,21 +520,6 @@ impl Editor {
                                                 .flex()
                                                 .flex_wrap()
                                                 .gap(px(5.0))
-                                                .child(button(
-                                                    "alignment",
-                                                    format!(
-                                                        "Anchor: {}",
-                                                        alignment_label(cue.layout.alignment)
-                                                    ),
-                                                    false,
-                                                    cx.listener(|this, _, _, cx| {
-                                                        if let Some(cue) = this.cue_mut() {
-                                                            cue.layout.alignment =
-                                                                cue.layout.alignment % 9 + 1;
-                                                            this.note_change(cx);
-                                                        }
-                                                    }),
-                                                ))
                                                 .child(button(
                                                     "wrap",
                                                     format!(
@@ -667,10 +658,136 @@ impl Editor {
             .child(content)
     }
 
+    fn alignment_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let alignment = cue.layout.alignment.clamp(1, 9) - 1;
+        let group = |label: &'static str, choices: [(&'static str, &'static str, u8); 3]| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(11.0))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .children(choices.map(|(id, label, value)| {
+                            button(
+                                id,
+                                label,
+                                alignment == value,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(cue) = this.cue_mut() {
+                                        cue.layout.alignment = value + 1;
+                                        this.note_change(cx);
+                                    }
+                                }),
+                            )
+                            .flex_1()
+                        })),
+                )
+        };
+        let horizontal = (alignment / 3) * 3;
+        let vertical = alignment % 3;
+        section("Layout")
+            .child(group(
+                "Text alignment",
+                [
+                    ("align-left", "Left", horizontal),
+                    ("align-center", "Center", horizontal + 1),
+                    ("align-right", "Right", horizontal + 2),
+                ],
+            ))
+            .child(group(
+                "Vertical anchor",
+                [
+                    ("anchor-top", "Top", vertical + 6),
+                    ("anchor-middle", "Middle", vertical + 3),
+                    ("anchor-bottom", "Bottom", vertical),
+                ],
+            ))
+    }
+
+    fn keyframe_controls(&self, cx: &mut Context<Self>) -> Div {
+        let key_here = self.key_at_frame(self.property, self.time).is_some();
+        let button = |id, glyph, label, color| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(icon(glyph).text_color(rgb(color)))
+                .tooltip(label)
+        };
+        section("Keyframes").child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(MUTED))
+                        .child(self.property.label()),
+                )
+                .child(
+                    button(
+                        "previous-keyframe",
+                        "player-track-prev",
+                        "Previous keyframe (Alt+Left)",
+                        MUTED,
+                    )
+                    .disabled(self.adjacent_key_target(false).is_none())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.adjacent_key(false, window, cx)),
+                    ),
+                )
+                .child(
+                    button(
+                        "toggle-keyframe",
+                        "keyframe",
+                        if key_here {
+                            "Remove keyframe at playhead"
+                        } else {
+                            "Add keyframe at playhead"
+                        },
+                        if key_here { PLAYHEAD } else { MUTED },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_key(this.property, cx))),
+                )
+                .child(
+                    button(
+                        "next-keyframe",
+                        "player-track-next",
+                        "Next keyframe (Alt+Right)",
+                        MUTED,
+                    )
+                    .disabled(self.adjacent_key_target(true).is_none())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.adjacent_key(true, window, cx)),
+                    ),
+                )
+                .child(
+                    button(
+                        "remove-keyframe",
+                        "trash",
+                        "Remove selected keyframe",
+                        MUTED,
+                    )
+                    .disabled(self.graph_key().is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.remove_selected_key(cx))),
+                ),
+        )
+    }
+
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.property == property;
         let keys = cue.tracks.get(&property);
-        let key_here = keys.is_some_and(|track| track.key_at(cue.local(self.time)).is_some());
+        let key_here = self.key_at_frame(property, self.time).is_some();
         let keyed = keys.is_some_and(|track| !track.keys.is_empty());
         let unit = if property.is_percent() {
             "%"
@@ -790,18 +907,4 @@ fn time_field(title: &'static str, input: Input) -> Div {
                 .child(title),
         )
         .child(input)
-}
-
-fn alignment_label(alignment: u8) -> &'static str {
-    [
-        "Bottom left",
-        "Bottom center",
-        "Bottom right",
-        "Middle left",
-        "Center",
-        "Middle right",
-        "Top left",
-        "Top center",
-        "Top right",
-    ][usize::from(alignment.clamp(1, 9) - 1)]
 }
