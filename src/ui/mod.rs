@@ -1766,6 +1766,10 @@ impl Render for Editor {
             .relative()
             .flex()
             .flex_col()
+            // Keep the native border out of content hit tests. On Wayland it
+            // still has the restore bounds when the window is maximized.
+            .occlude()
+            .cursor_default()
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_size(px(13.0))
