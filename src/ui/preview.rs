@@ -86,6 +86,17 @@ pub(super) struct CaptionInk {
     id: u64,
     text: SharedString,
     bounds: Bounds<Pixels>,
+    bands: Vec<Bounds<Pixels>>,
+}
+
+impl CaptionInk {
+    fn controls(&self, bounds: Bounds<Pixels>, line_height: Pixels) -> Bounds<Pixels> {
+        let height = (self.bounds.size.height + line_height * 0.28).max(line_height);
+        Bounds::new(
+            point(bounds.left(), self.bounds.center().y - height * 0.5),
+            size(bounds.size.width, height),
+        )
+    }
 }
 
 pub(super) struct InlineEdit {
@@ -278,8 +289,7 @@ impl Shaped {
         paint_lines(&self.fill, point(px(0.0), px(0.0)), window, cx);
     }
 
-    fn controls(&self, editing: bool, window: &mut Window) {
-        let bounds = self.bounds;
+    fn controls(bounds: Bounds<Pixels>, editing: bool, window: &mut Window) {
         let x: f32 = bounds.origin.x.into();
         let y: f32 = bounds.origin.y.into();
         let w: f32 = bounds.size.width.into();
@@ -433,28 +443,43 @@ impl Editor {
                         } else {
                             None
                         };
-                        let measurement =
-                            renderer
-                                .as_ref()
-                                .and_then(|renderer| match snapshot.cues.as_slice() {
-                                    [cue] => renderer
-                                        .ink_bounds(raster, window.scale_factor())
-                                        .map(|bounds| CaptionInk {
-                                            id: cue.id,
-                                            text: cue.text.clone().into(),
-                                            bounds: camera.project(raster, frame, bounds),
-                                        }),
-                                    _ => None,
-                                });
+                        let measurement = renderer.as_ref().and_then(|renderer| {
+                            let [cue] = snapshot.cues.as_slice() else {
+                                return None;
+                            };
+                            let bands: Vec<_> = renderer
+                                .ink_bands(raster, window.scale_factor())
+                                .into_iter()
+                                .map(|bounds| camera.project(raster, frame, bounds))
+                                .collect();
+                            let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
+                            Some(CaptionInk {
+                                id: cue.id,
+                                text: cue.text.clone().into(),
+                                bounds,
+                                bands,
+                            })
+                        });
+                        let controls = text
+                            .iter()
+                            .find(|caption| Some(caption.id) == selected)
+                            .map(|caption| {
+                                measurement
+                                    .as_ref()
+                                    .filter(|ink| ink.id == caption.id)
+                                    .map_or(caption.bounds, |ink| {
+                                        ink.controls(caption.bounds, caption.height)
+                                    })
+                            });
                         let mut ink = ink.borrow_mut();
                         let ink_changed = *ink != measurement;
                         *ink = measurement;
                         if edit_id.is_some() && (ink_changed || frame_changed) {
                             window.request_animation_frame();
                         }
-                        (frame, text, overlay, inverted)
+                        (frame, text, overlay, inverted, controls)
                     },
-                    move |stage, (frame, text, overlay, inverted), window, cx| {
+                    move |stage, (frame, text, overlay, inverted, controls), window, cx| {
                         let visible = frame.intersect(&stage);
                         fill_rect(window, visible, rgb(BLACK));
                         window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
@@ -503,10 +528,8 @@ impl Editor {
                                     caption.paint(window, cx);
                                 }
                             }
-                            if let Some(caption) =
-                                text.iter().find(|caption| Some(caption.id) == selected)
-                            {
-                                caption.controls(selected == edit_id, window);
+                            if let Some(controls) = controls {
+                                Shaped::controls(controls, selected == edit_id, window);
                             }
                         });
                     },
@@ -699,26 +722,31 @@ impl Editor {
 
     fn inline_layout(&self, cue: &Cue, window: &Window) -> (TextLayout, Bounds<Pixels>) {
         let frame = self.preview_bounds.get();
-        let shaped = shape(
-            Caption::new(cue, self.time),
-            frame,
-            self.project.height,
-            window,
-        );
         let ink = self.inline_ink.borrow();
         let ink = ink
             .as_ref()
-            .filter(|ink| ink.id == cue.id && ink.text.as_ref() == cue.text)
-            .map(|ink| ink.bounds);
+            .filter(|ink| ink.id == cue.id && ink.text.as_ref() == cue.text);
+        let mut caption = Caption::new(cue, self.time);
+        let wrap = ink
+            .filter(|_| caption.wrap != 2)
+            .map(|_| frame.size.width * caption.width as f32);
+        if ink.is_some() {
+            caption.wrap = 2;
+        }
+        let shaped = shape(caption, frame, self.project.height, window);
+        let controls = ink.map_or(shaped.bounds, |ink| {
+            ink.controls(shaped.bounds, shaped.height)
+        });
         let layout = TextLayout::new(
             &shaped.fill,
-            shaped.bounds,
+            controls,
             shaped.height,
             shaped.align,
-            ink,
+            ink.map_or(&[], |ink| ink.bands.as_slice()),
+            wrap,
         );
         let bounds = ink
-            .map_or(shaped.bounds, |ink| shaped.bounds.union(&ink))
+            .map_or(controls, |ink| controls.union(&ink.bounds))
             .dilate(px(5.0))
             .intersect(&frame.intersect(&self.preview_area.get()));
         (layout, bounds)
@@ -774,6 +802,9 @@ impl Editor {
         let Some(edit) = self.inline_edit.take() else {
             return;
         };
+        if self.inline_input.read(cx).is_focused(window) {
+            self.focus.focus(window);
+        }
         if cancel || edit.created {
             self.cue_list_rows.get_mut().take();
         }
@@ -865,9 +896,21 @@ impl Editor {
             .filter_map(|cue| {
                 let caption = Caption::new(cue, self.time);
                 let shape = shape(caption.clone(), frame, self.project.height, window);
-                let bounds = shape.bounds;
+                let ink = self.inline_ink.borrow();
+                let ink = ink
+                    .as_ref()
+                    .filter(|ink| ink.id == cue.id && ink.text.as_ref() == cue.text);
+                let bounds =
+                    ink.map_or(shape.bounds, |ink| ink.controls(shape.bounds, shape.height));
                 let position = event.position;
-                let edge = if (position.y - bounds.center().y).abs() <= px(12.0) {
+                let on_text = ink.is_some_and(|ink| {
+                    ink.bands
+                        .iter()
+                        .any(|band| band.dilate(px(4.0)).contains(&position))
+                });
+                let edge = if (event.click_count == 1 || !on_text)
+                    && (position.y - bounds.center().y).abs() <= px(12.0)
+                {
                     if (position.x - bounds.left()).abs() <= px(9.0) {
                         -1
                     } else if (position.x - bounds.right()).abs() <= px(9.0) {
@@ -878,7 +921,8 @@ impl Editor {
                 } else {
                     0
                 };
-                (edge != 0 || contains(bounds, position)).then_some((cue.layer, caption, edge))
+                (edge != 0 || on_text || contains(bounds, position))
+                    .then_some((cue.layer, caption, edge))
             })
             .max_by_key(|(layer, caption, _)| {
                 (Some(caption.id) == self.selected, *layer, caption.id)

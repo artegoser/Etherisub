@@ -1335,7 +1335,8 @@ impl Editor {
     ) {
         self.view_transition = None;
         if event.modifiers.alt {
-            let factor = (-f64::from(f32::from(delta.y)) * 0.007).exp();
+            let wheel = if delta.y == px(0.0) { delta.x } else { delta.y };
+            let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
             self.view.zoom(factor, axis.time(event.position.x));
         } else {
             let offset = if event.modifiers.control || event.modifiers.platform {

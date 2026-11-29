@@ -369,6 +369,14 @@ impl Editor {
                 editor.report(error, cx);
             }
         }
+        cx.on_focus_lost(window, |editor, window, _| {
+            if editor.unsaved.is_some() {
+                editor.unsaved_focus.focus(window);
+            } else {
+                editor.focus.focus(window);
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |editor, window, cx| {
             debug_log::event(
                 "window.activation",

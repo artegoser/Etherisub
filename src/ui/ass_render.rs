@@ -60,12 +60,22 @@ impl Renderer {
         )
     }
 
-    pub fn ink_bounds(&self, frame: Bounds<Pixels>, factor: f32) -> Option<Bounds<Pixels>> {
-        let [x, y, width, height] = self.ass.overlay()?.ink?;
-        Some(Bounds::new(
-            frame.origin + point(px(x as f32 / factor), px(y as f32 / factor)),
-            size(px(width as f32 / factor), px(height as f32 / factor)),
-        ))
+    pub fn ink_bands(&self, frame: Bounds<Pixels>, factor: f32) -> Vec<Bounds<Pixels>> {
+        self.ass.overlay().map_or_else(Vec::new, |overlay| {
+            overlay
+                .ink_bands
+                .iter()
+                .map(|&[left, top, right, bottom]| {
+                    Bounds::new(
+                        frame.origin + point(px(left as f32 / factor), px(top as f32 / factor)),
+                        size(
+                            px((right - left) as f32 / factor),
+                            px((bottom - top) as f32 / factor),
+                        ),
+                    )
+                })
+                .collect()
+        })
     }
 
     pub fn render(

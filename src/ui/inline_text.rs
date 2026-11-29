@@ -24,60 +24,64 @@ impl TextLayout {
     pub fn new(
         lines: &[WrappedLine],
         bounds: Bounds<Pixels>,
-        line_height: Pixels,
+        mut line_height: Pixels,
         align: TextAlign,
-        ink: Option<Bounds<Pixels>>,
+        ink_bands: &[Bounds<Pixels>],
+        wrap: Option<Pixels>,
     ) -> Self {
+        let mut ink_lines: Vec<Bounds<Pixels>> = Vec::new();
+        for band in ink_bands {
+            // Accents and dots can be separated from the rest of a glyph's ink.
+            if let Some(last) = ink_lines
+                .last_mut()
+                .filter(|last| band.top() - last.bottom() <= line_height * 0.13)
+            {
+                *last = last.union(band);
+            } else {
+                ink_lines.push(*band);
+            }
+        }
+
         let mut rows = Vec::new();
         let mut offset = 0;
         for (logical, line) in lines.iter().enumerate() {
-            let mut breaks = vec![(0, px(0.0))];
-            for boundary in line.wrap_boundaries() {
-                let glyph = &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
-                breaks.push((glyph.index, glyph.position.x));
+            let mut breaks = vec![0];
+            if !line.wrap_boundaries().is_empty() {
+                breaks.extend(
+                    line.wrap_boundaries().iter().map(|boundary| {
+                        line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index
+                    }),
+                );
+            } else if let Some(width) = wrap {
+                breaks.extend(word_breaks(
+                    line,
+                    width,
+                    if lines.len() == 1 { &ink_lines } else { &[] },
+                ));
             }
-            let last_x = breaks.last().unwrap().1;
-            let end_x = line
-                .position_for_index(line.len(), line_height)
-                .map_or(px(0.0), |point| point.x);
-            breaks.push((line.len(), last_x + end_x));
-            for range in breaks.windows(2) {
-                let [(start, left), (end, right)] = range else {
-                    unreachable!()
+            breaks.push(line.len());
+            let x = |at| line.unwrapped_layout.x_for_index(at);
+            for pair in breaks.windows(2) {
+                let (start, end) = (pair[0], pair[1]);
+                let Some(text) = line.text.get(start..end) else {
+                    continue;
                 };
-                let width = (*right - *left).max(px(0.0));
-                let mut stops = vec![(offset + start, px(0.0))];
-                if let Some(text) = line.text.get(*start..*end) {
-                    stops.extend(text.grapheme_indices(true).skip(1).map(|(at, _)| {
-                        let at = start + at;
-                        let x = line
-                            .position_for_index(at, line_height)
-                            .map_or(px(0.0), |point| point.x);
-                        (offset + at, x)
-                    }));
-                }
-                if end != start {
-                    stops.push((offset + end, width));
-                }
-                let ink = line
-                    .text
-                    .get(*start..*end)
-                    .map_or((px(0.0), width), |text| {
-                        let first = offset + start + text.len() - text.trim_start().len();
-                        let last = offset + start + text.trim_end().len();
-                        let stop = |index| {
-                            stops
-                                .iter()
-                                .rev()
-                                .find(|(byte, _)| *byte <= index)
-                                .map_or(px(0.0), |(_, x)| *x)
-                        };
-                        if first < last {
-                            (stop(first), stop(last))
-                        } else {
-                            (px(0.0), px(0.0))
-                        }
-                    });
+                let left = x(start);
+                let width = (x(end) - left).max(px(0.0));
+                let mut stops: Vec<_> = text
+                    .grapheme_indices(true)
+                    .map(|(at, _)| (offset + start + at, x(start + at) - left))
+                    .collect();
+                stops.push((offset + end, width));
+                let trimmed = text.trim_matches(' ');
+                let ink = if trimmed.is_empty() {
+                    (px(0.0), px(0.0))
+                } else {
+                    (
+                        x(end - text.trim_start_matches(' ').len()) - left,
+                        x(start + text.trim_end_matches(' ').len()) - left,
+                    )
+                };
                 rows.push(Row {
                     origin: point(
                         aligned_x(bounds, align, width),
@@ -85,7 +89,7 @@ impl TextLayout {
                     ),
                     ink,
                     stops,
-                    hard_break: *end == line.len() && logical + 1 < lines.len(),
+                    hard_break: end == line.len() && logical + 1 < lines.len(),
                 });
             }
             offset += line.len() + 1;
@@ -98,23 +102,34 @@ impl TextLayout {
                 hard_break: false,
             });
         }
-        if let Some(ink) = ink {
-            let measured = rows
-                .iter()
-                .map(|row| row.ink.1 - row.ink.0)
-                .max()
-                .unwrap_or(px(0.0));
-            if measured > px(1.0) {
-                let factor = (ink.size.width / measured).clamp(0.4, 2.5);
-                let center = ink.center();
-                let height = line_height * rows.len();
-                for (index, row) in rows.iter_mut().enumerate() {
-                    for (_, x) in &mut row.stops {
-                        *x *= factor;
-                    }
-                    let (left, right) = row.ink;
-                    row.origin.x = aligned_x(ink, align, (right - left) * factor) - left * factor;
-                    row.origin.y = center.y - height / 2.0 + line_height * index;
+
+        let visible: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| (row.ink.1 > row.ink.0).then_some(index))
+            .collect();
+        if let (Some(&first), Some(&last)) = (visible.first(), visible.last())
+            && ink_lines.len() == visible.len()
+        {
+            if last > first {
+                let pitch = (ink_lines.last().unwrap().center().y - ink_lines[0].center().y)
+                    / (last - first) as f32;
+                line_height = pitch.clamp(line_height * 0.65, line_height * 1.35);
+            }
+            let top = ink_lines[0].center().y - line_height * (first as f32 + 0.5);
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.origin.y = top + line_height * index;
+            }
+            for (index, ink) in visible.into_iter().zip(ink_lines) {
+                let row = &mut rows[index];
+                let (left, right) = row.ink;
+                let factor = (ink.size.width / (right - left)).clamp(0.4, 2.5);
+                row.origin = point(
+                    ink.left() - left * factor,
+                    ink.center().y - line_height / 2.0,
+                );
+                for (_, x) in &mut row.stops {
+                    *x *= factor;
                 }
             }
         }
@@ -138,12 +153,14 @@ impl TextLayout {
     }
 
     pub fn hit(&self, position: Point<Pixels>) -> (usize, usize) {
-        let Some(first) = self.rows.first() else {
+        let Some((row, _)) = self
+            .rows
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, row)| (position.y - row.origin.y - self.line_height / 2.0).abs())
+        else {
             return (0, 0);
         };
-        let index =
-            ((position.y - first.origin.y) / self.line_height.max(px(1.0))).floor() as usize;
-        let row = index.min(self.rows.len() - 1);
         (self.closest(row, position.x), row)
     }
 
@@ -212,6 +229,60 @@ impl TextLayout {
     }
 }
 
+fn word_breaks(line: &WrappedLine, width: Pixels, ink: &[Bounds<Pixels>]) -> Vec<usize> {
+    let x = |at| line.unwrapped_layout.x_for_index(at);
+    let mut words = Vec::new();
+    let mut offset = 0;
+    for word in line.text.split_inclusive(' ') {
+        let trimmed = word.trim_end_matches(' ');
+        if !trimmed.is_empty() {
+            words.push((offset, x(offset), x(offset + trimmed.len())));
+        }
+        offset += word.len();
+    }
+    if words.len() < 2 || ink.len() == 1 {
+        return Vec::new();
+    }
+
+    let advance = |first: usize, last: usize| words[last].2 - words[first].1;
+    let mut breaks = Vec::new();
+    let mut first = 0;
+    // Fit word boundaries to the observed line widths. This also follows ASS smart wrapping.
+    if (2..=words.len()).contains(&ink.len()) {
+        let spaces = (x(line.len())
+            - words
+                .iter()
+                .map(|&(_, start, end)| end - start)
+                .fold(px(0.0), |sum, width| sum + width))
+            / (words.len() - 1) as f32;
+        let ink_width = ink
+            .iter()
+            .map(|row| row.size.width)
+            .fold(px(0.0), |sum, width| sum + width);
+        let scale = (advance(0, words.len() - 1) - spaces * (ink.len() - 1)) / ink_width;
+        for (index, row) in ink.iter().enumerate().take(ink.len() - 1) {
+            let last = words.len() - (ink.len() - index);
+            let target = row.size.width * scale;
+            let candidates = &words[first..=last];
+            let above = candidates.partition_point(|&(_, _, end)| end - words[first].1 < target);
+            let nearest = [above.saturating_sub(1), above.min(candidates.len() - 1)]
+                .into_iter()
+                .min_by_key(|&index| (advance(first, first + index) - target).abs())
+                .unwrap_or(0);
+            first += nearest + 1;
+            breaks.push(words[first].0);
+        }
+    } else {
+        for (index, &(start, _, _)) in words.iter().enumerate().skip(1) {
+            if advance(first, index) > width {
+                breaks.push(start);
+                first = index;
+            }
+        }
+    }
+    breaks
+}
+
 fn aligned_x(bounds: Bounds<Pixels>, align: TextAlign, width: Pixels) -> Pixels {
     match align {
         TextAlign::Left => bounds.left(),
@@ -264,6 +335,10 @@ impl InlineInput {
             drag: None,
             _blur: blur,
         }
+    }
+
+    pub(super) fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
     }
 
     pub fn value(&self) -> &str {

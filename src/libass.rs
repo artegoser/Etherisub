@@ -213,7 +213,7 @@ pub struct Overlay {
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    pub ink: Option<[u32; 4]>,
+    pub ink_bands: Vec<[u32; 4]>,
 }
 
 impl Overlay {
@@ -267,7 +267,7 @@ unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<
     }
     let (w, h) = ((right - left) as usize, (bottom - top) as usize);
     let mut out = vec![0_u8; w * h * 4];
-    let (mut ink_left, mut ink_top, mut ink_right, mut ink_bottom) = (right, bottom, left, top);
+    let mut ink = vec![(right, left); h];
     for i in images().filter(|i| !i.bitmap.is_null() && i.width > 0 && i.height > 0) {
         let rgb = i.color.to_be_bytes();
         let opacity = u32::from(255 - rgb[3]);
@@ -281,10 +281,9 @@ unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<
                     continue;
                 }
                 if i.kind == IMAGE_TYPE_CHARACTER && mask >= 32 {
-                    ink_left = ink_left.min(x);
-                    ink_top = ink_top.min(y);
-                    ink_right = ink_right.max(x + 1);
-                    ink_bottom = ink_bottom.max(y + 1);
+                    let (left, right) = &mut ink[(y - top) as usize];
+                    *left = (*left).min(x);
+                    *right = (*right).max(x + 1);
                 }
                 let dst = ((y - top) as usize * w + (x - left) as usize) * 4;
                 let target_a = (u32::from(out[dst + 3]) * (255 - source_a) + 127) / 255;
@@ -298,18 +297,27 @@ unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<
             }
         }
     }
+    let mut ink_bands: Vec<[u32; 4]> = Vec::new();
+    for (row, (left, right)) in ink.into_iter().enumerate() {
+        if left >= right {
+            continue;
+        }
+        let (left, right, y) = (left as u32, right as u32, top as u32 + row as u32);
+        if let Some(band) = ink_bands.last_mut().filter(|band| band[3] == y) {
+            band[0] = band[0].min(left);
+            band[2] = band[2].max(right);
+            band[3] = y + 1;
+        } else {
+            ink_bands.push([left, y, right, y + 1]);
+        }
+    }
     Some(Overlay {
         bgra: out,
         x: left as u32,
         y: top as u32,
         width: w as u32,
         height: h as u32,
-        ink: (ink_right > ink_left && ink_bottom > ink_top).then_some([
-            ink_left as u32,
-            ink_top as u32,
-            (ink_right - ink_left) as u32,
-            (ink_bottom - ink_top) as u32,
-        ]),
+        ink_bands,
     })
 }
 
