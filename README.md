@@ -8,6 +8,10 @@ Launch [Etherisub](target/dist/Etherisub/Etherisub) from the portable build dire
 
 Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config, and the Linux GPUI and ALSA development packages. Run the development build with `cargo run --locked`. Run scripts/build-linux.sh on a build machine with a compiler, make, curl, readelf, and libass to produce the portable build. The script statically links FFmpeg and checks the result for shared FFmpeg dependencies. NASM enables extra x86 optimizations when available. Compatible Vulkan headers enable FFmpeg’s Vulkan hardware decode support in the build.
 
+## Collect a debug log
+
+Run `ETHERISUB_DEBUG=1 cargo run --locked` and reproduce the issue. The terminal prints the per-session log path when the app starts. For a release or portable build, set `ETHERISUB_DEBUG=1` before launching it.
+
 ## Edit a cue
 
 - Open media and subtitles from the toolbar, or add a cue at the playhead.

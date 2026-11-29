@@ -26,6 +26,7 @@ use gpui_component::{
 };
 use window_chrome::icon;
 
+use crate::debug_log;
 use crate::formats::{self, Format};
 use crate::media::{self, Media};
 use crate::model::{Cue, Project, Property, Value, timecode};
@@ -58,9 +59,31 @@ const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 128.0;
 const MIN_PLAYER_HEIGHT: f32 = 165.0;
 
 pub fn run(path: Option<PathBuf>) {
+    let debug = debug_log::start();
+    debug_log::event(
+        "app.started",
+        format_args!(
+            "version={} startup_file={}",
+            env!("CARGO_PKG_VERSION"),
+            path.is_some()
+        ),
+    );
     Application::new()
         .with_assets(window_chrome::Icons)
         .run(move |cx| {
+            debug_log::event("ui.started", format_args!(""));
+            #[cfg(target_os = "linux")]
+            debug_log::event("ui.backend", format_args!("{}", gpui::guess_compositor()));
+            if debug {
+                debug_log::pulse();
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        debug_log::pulse();
+                    }
+                })
+                .detach();
+            }
             gpui_component::init(cx);
             use gpui_component::input::{MoveToEnd, MoveToStart, SelectToEnd, SelectToStart};
             cx.bind_keys([
@@ -136,7 +159,7 @@ enum Tab {
     Cues,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Open {
     Project,
     Media,
@@ -168,6 +191,8 @@ struct Editor {
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
     file_picker: Option<Task<()>>,
+    #[cfg(target_os = "linux")]
+    portal_parent: Option<file_picker::PortalParent>,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     dirty: bool,
@@ -259,6 +284,8 @@ impl Editor {
             render_prefs: Default::default(),
             render_settings_open: false,
             file_picker: None,
+            #[cfg(target_os = "linux")]
+            portal_parent: None,
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             dirty: false,
@@ -322,6 +349,10 @@ impl Editor {
             }
         }
         cx.observe_window_activation(window, |editor, window, cx| {
+            debug_log::event(
+                "window.activation",
+                format_args!("active={}", window.is_window_active()),
+            );
             if !window.is_window_active() && editor.timeline_drag.is_some() {
                 editor.finish_timeline_drag(MouseButton::Left, window, cx);
                 editor.finish_timeline_drag(MouseButton::Middle, window, cx);
@@ -928,6 +959,17 @@ impl Editor {
         for event in events {
             match event {
                 media::Event::Opened(info) => {
+                    debug_log::event(
+                        "media.opened",
+                        format_args!(
+                            "video={} audio={} duration={:.3} tracks={} fonts={}",
+                            info.video,
+                            info.audio,
+                            info.duration,
+                            info.subtitles.len(),
+                            info.fonts.len()
+                        ),
+                    );
                     self.loading = false;
                     self.waiting_picture &= info.video;
                     if self.fit_on_open && info.video {
@@ -937,7 +979,12 @@ impl Editor {
                         self.history.update_media_info(&self.project);
                     }
                     if let Some(renderer) = self.ass_preview.borrow_mut().as_mut() {
-                        let _ = renderer.use_fonts(&info.fonts, window);
+                        debug_log::event(
+                            "media.fonts.start",
+                            format_args!("count={}", info.fonts.len()),
+                        );
+                        let result = renderer.use_fonts(&info.fonts, window);
+                        debug_log::event("media.fonts.finish", format_args!("result={result:?}"));
                     }
                     let preferred = if std::mem::take(&mut self.auto_open_track) {
                         info.subtitles.first().cloned()
@@ -956,7 +1003,15 @@ impl Editor {
                     frame = Some(picture)
                 }
                 media::Event::Frame(..) => {}
-                media::Event::Waveform(waveform) => self.waveform = waveform,
+                media::Event::Waveform(waveform) => {
+                    if waveform.complete {
+                        debug_log::event(
+                            "media.waveform.ready",
+                            format_args!("bins={}", waveform.peaks.len()),
+                        );
+                    }
+                    self.waveform = waveform;
+                }
                 media::Event::Warning(warning) => {
                     if warning.starts_with("Waveform") {
                         self.waveform.complete = true;
@@ -964,6 +1019,7 @@ impl Editor {
                     self.report(warning, cx);
                 }
                 media::Event::Failed(error) => {
+                    debug_log::event("media.failed", format_args!("{error}"));
                     self.loading = false;
                     self.waiting_picture = false;
                     self.waveform.complete = true;
@@ -973,6 +1029,12 @@ impl Editor {
             cx.notify();
         }
         if let Some(picture) = frame {
+            if self.picture.is_none() {
+                debug_log::event(
+                    "media.first_frame",
+                    format_args!("{}x{}", picture.width, picture.height),
+                );
+            }
             self.waiting_picture = false;
             if let Some(buffer) =
                 image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)
@@ -1014,6 +1076,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let button = event.button;
+        debug_log::event(
+            "pointer.up",
+            format_args!("{button:?} at {:?}", event.position),
+        );
         self.finish_preview_pan(button, cx);
         self.finish_timeline_drag(button, window, cx);
         if button == MouseButton::Left {
@@ -1036,6 +1102,7 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.camera = preview::Camera::default();
         self.preview_pan = None;
+        debug_log::event("media.open.start", format_args!("path={path:?}"));
         let path = path.canonicalize().unwrap_or(path);
         if self
             .embedded
@@ -1114,7 +1181,42 @@ impl Editor {
         Ok(())
     }
 
+    fn open_button(id: &'static str, kind: Open, cx: &mut Context<Self>) -> Div {
+        let (glyph, label) = match kind {
+            Open::Media => ("folder-open", "Open media"),
+            Open::Project => ("file-text", "Open subtitles"),
+        };
+        div()
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                debug_log::event(
+                    "file.button.press",
+                    format_args!("source={id} action={kind:?} at {:?}", event.position),
+                );
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(
+                window_chrome::toolbar_button(id, glyph, label, cx).on_click(cx.listener(
+                    move |editor, _, window, cx| {
+                        debug_log::event(
+                            "file.button.click",
+                            format_args!("source={id} action={kind:?}"),
+                        );
+                        editor.open_dialog(kind, window, cx);
+                    },
+                )),
+            )
+    }
+
     fn open_dialog(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
+        debug_log::event(
+            "file.open",
+            format_args!(
+                "action={kind:?} loading={} cues={}",
+                self.loading,
+                self.project.cues.len()
+            ),
+        );
         self.finish_inline(false, window, cx);
         self.choose_open_path(kind, window, cx);
     }
@@ -1157,7 +1259,9 @@ impl Editor {
     }
 
     fn open_subtitle_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
         if let Err(error) = self.load_project(path, window, cx) {
+            debug_log::event("subtitles.import.failed", format_args!("{error:#}"));
             self.report(format!("{error:#}"), cx);
         }
     }
@@ -1271,6 +1375,14 @@ impl Editor {
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if key.key == "escape"
+            || (key.key == "o" && (key.modifiers.control || key.modifiers.platform))
+        {
+            debug_log::event(
+                "shortcut.file",
+                format_args!("key={} shift={}", key.key, key.modifiers.shift),
+            );
+        }
         if key.key == "escape" && self.cancel_file_picker(window, cx) {
             cx.stop_propagation();
             return;
@@ -1484,20 +1596,8 @@ impl Editor {
                     .child(title),
             )
             .children(self.tracks_menu(cx))
-            .child(
-                toolbar_button("media", "folder-open", "Open media", cx).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.open_dialog(Open::Media, window, cx);
-                    },
-                )),
-            )
-            .child(
-                toolbar_button("open", "file-text", "Open subtitles", cx).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.open_dialog(Open::Project, window, cx);
-                    },
-                )),
-            )
+            .child(Self::open_button("media-toolbar", Open::Media, cx))
+            .child(Self::open_button("subtitles-toolbar", Open::Project, cx))
             .child(
                 toolbar_button(
                     "save",
@@ -1784,6 +1884,16 @@ impl Render for Editor {
             )
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                debug_log::event(
+                    "pointer.down",
+                    format_args!(
+                        "{:?} at {:?} first={} active={}",
+                        event.button,
+                        event.position,
+                        event.first_mouse,
+                        window.is_window_active()
+                    ),
+                );
                 if this.timeline_drag.is_some() {
                     this.finish_timeline_drag(event.button, window, cx);
                     if this.timeline_drag.is_none() {

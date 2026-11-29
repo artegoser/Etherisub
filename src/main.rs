@@ -1,3 +1,4 @@
+mod debug_log;
 mod formats;
 mod libass;
 mod matroska;

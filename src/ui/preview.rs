@@ -512,25 +512,7 @@ impl Editor {
                                 }),
                         )
                         .when(empty, |element| {
-                            let open = super::window_chrome::toolbar_button(
-                                "media-preview",
-                                "folder-open",
-                                "Open media",
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.open_dialog(Open::Media, window, cx);
-                                },
-                            ));
-                            element.child(
-                                div()
-                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    })
-                                    .child(open),
-                            )
+                            element.child(Self::open_button("media-preview", Open::Media, cx))
                         }),
                 )
             })

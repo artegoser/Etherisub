@@ -4,6 +4,70 @@ use anyhow::Result;
 use gpui::{Context, Window};
 
 use super::Editor;
+use crate::debug_log;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+// Keep one exported Wayland parent alive for the lifetime of the editor.
+pub(super) struct PortalParent {
+    identifier: std::rc::Rc<std::cell::OnceCell<ashpd::WindowIdentifier>>,
+    ready: async_channel::Receiver<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl PortalParent {
+    fn new(window: &Window, cx: &mut Context<Editor>) -> Self {
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+        let (send, ready) = async_channel::bounded(1);
+        let identifier = std::rc::Rc::new(std::cell::OnceCell::new());
+        if gpui::guess_compositor() == "Wayland" {
+            let handle = HasWindowHandle::window_handle(window)
+                .ok()
+                .map(|handle| handle.as_raw());
+            let display = window.display_handle().ok().map(|display| display.as_raw());
+            let identifier = identifier.clone();
+            cx.spawn(async move |_, _| {
+                debug_log::event("portal.parent.start", format_args!(""));
+                if let Some(handle) = handle
+                    && let Some(parent) =
+                        ashpd::WindowIdentifier::from_raw_handle(&handle, display.as_ref()).await
+                {
+                    let _ = identifier.set(parent);
+                }
+                debug_log::event(
+                    "portal.parent.ready",
+                    format_args!("exported={}", identifier.get().is_some()),
+                );
+                send.close();
+            })
+            .detach();
+        }
+        Self { identifier, ready }
+    }
+
+    async fn resolve(&self, timeout: gpui::Task<()>) -> Option<&ashpd::WindowIdentifier> {
+        if !self.ready.is_closed() {
+            futures_lite::future::race(
+                async {
+                    let _ = self.ready.recv().await;
+                },
+                timeout,
+            )
+            .await;
+        }
+        let parent = self.identifier.get();
+        debug_log::event(
+            "portal.parent.use",
+            format_args!(
+                "exported={} pending={}",
+                parent.is_some(),
+                !self.ready.is_closed()
+            ),
+        );
+        parent
+    }
+}
 
 pub(super) struct Request {
     pub title: &'static str,
@@ -26,6 +90,7 @@ impl Editor {
         if self.file_picker.take().is_none() {
             return false;
         }
+        debug_log::event("file.picker.cancel", format_args!(""));
         self.finish_confirmed_save(window, cx);
         cx.notify();
         true
@@ -47,31 +112,18 @@ impl Editor {
             return;
         }
 
+        debug_log::event(
+            "file.picker.start",
+            format_args!(
+                "title={:?} directory={:?}",
+                request.title, request.directory
+            ),
+        );
         #[cfg(target_os = "linux")]
-        let parent = {
-            use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-            // GPUI 0.2 does not implement raw handles for its X11 windows.
-            let (handle, display) = if gpui::guess_compositor() == "Wayland" {
-                (
-                    window.window_handle().ok().map(|handle| handle.as_raw()),
-                    window.display_handle().ok().map(|display| display.as_raw()),
-                )
-            } else {
-                (None, None)
-            };
-            let (send, receive) = async_channel::bounded(1);
-            cx.spawn(async move |_, _| {
-                let parent = match handle {
-                    Some(handle) => {
-                        ashpd::WindowIdentifier::from_raw_handle(&handle, display.as_ref()).await
-                    }
-                    None => None,
-                };
-                let _ = send.try_send(parent);
-            })
-            .detach();
-            receive
-        };
+        let parent = self
+            .portal_parent
+            .get_or_insert_with(|| PortalParent::new(window, cx))
+            .clone();
 
         #[cfg(not(target_os = "linux"))]
         let picker = {
@@ -103,15 +155,7 @@ impl Editor {
                 let timeout = cx
                     .background_executor()
                     .timer(std::time::Duration::from_secs(2));
-                let parent = futures_lite::future::race(
-                    async { parent.recv().await.ok().flatten() },
-                    async {
-                        timeout.await;
-                        None
-                    },
-                )
-                .await;
-                portal_pick(parent.as_ref(), &request).await
+                portal_pick(parent.resolve(timeout).await, &request).await
             };
             #[cfg(not(target_os = "linux"))]
             let result: Result<Option<PathBuf>> = picker.await;
@@ -120,8 +164,18 @@ impl Editor {
                 cx.notify();
                 let path =
                     match result.and_then(|path| apply_extension(path, request.output.as_ref())) {
-                        Ok(path) => path,
+                        Ok(path) => {
+                            debug_log::event(
+                                "file.picker.finish",
+                                format_args!("title={:?} result={path:?}", request.title),
+                            );
+                            path
+                        }
                         Err(error) => {
+                            debug_log::event(
+                                "file.picker.failed",
+                                format_args!("title={:?} {error:#}", request.title),
+                            );
                             let message = format!("{}: {error:#}", request.title);
                             eprintln!("{message}");
                             editor.report(message, cx);
@@ -173,6 +227,7 @@ async fn portal_pick(
 
     // A dedicated connection lets the portal cancel this request if the editor
     // drops the task. Only the method handshake has a deadline.
+    debug_log::event("portal.connect", format_args!("title={:?}", request.title));
     let bus = connection::Builder::session()?
         .method_timeout(Duration::from_secs(5))
         .build()
@@ -225,9 +280,14 @@ async fn portal_pick(
         "OpenFile"
     };
 
+    debug_log::event(
+        "portal.request",
+        format_args!("method={method} title={:?}", request.title),
+    );
     let handle: OwnedObjectPath = chooser
         .call(method, &(&parent, request.title, options))
         .await?;
+    debug_log::event("portal.accepted", format_args!("handle={handle}"));
     anyhow::ensure!(
         handle.as_str() == path,
         "The desktop portal returned an unexpected request handle"
@@ -236,6 +296,7 @@ async fn portal_pick(
         .next()
         .await
         .context("The desktop portal closed without a response")?;
+    debug_log::event("portal.response", format_args!("title={:?}", request.title));
     match response.body().deserialize::<Response<SelectedFiles>>()? {
         Response::Ok(files) => {
             let path = files
