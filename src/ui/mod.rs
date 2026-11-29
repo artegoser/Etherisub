@@ -10,6 +10,7 @@ mod preview;
 mod scrolling;
 mod timeline;
 mod unsaved;
+mod waveform;
 mod window_chrome;
 
 use std::cell::{Cell, RefCell};
@@ -54,7 +55,7 @@ const MIN_EDITOR_WIDTH: f32 = 510.0;
 const MIN_PROPERTIES_WIDTH: f32 = 260.0;
 const TIMELINE_HEADER_HEIGHT: f32 =
     TRANSPORT_HEIGHT + timeline::RULER_HEIGHT + audio_timeline::HEIGHT;
-const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 128.0;
+const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 129.0;
 const MIN_PLAYER_HEIGHT: f32 = 165.0;
 
 pub fn run(path: Option<PathBuf>) {
@@ -1868,6 +1869,12 @@ impl Render for Editor {
                                                         .child(self.transport(compact, cx))
                                                         .child(self.time_ruler(cx))
                                                         .child(self.waveform_view(cx))
+                                                        .child(
+                                                            div()
+                                                                .h(px(1.0))
+                                                                .flex_none()
+                                                                .bg(rgb(LINE)),
+                                                        )
                                                         .child(match self.tab {
                                                             Tab::Timeline => {
                                                                 self.timeline(cx).into_any_element()

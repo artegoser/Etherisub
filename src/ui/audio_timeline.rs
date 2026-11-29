@@ -8,7 +8,7 @@ use crate::media::Waveform;
 
 use super::drawing::{fill_rect, label, line, offset};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
-use super::{ACCENT, ACCENT_BG, Editor, LINE, PANEL, PLAYHEAD, TEXT, WAVE, button};
+use super::{ACCENT, ACCENT_BG, Editor, LINE, PANEL, PLAYHEAD, TEXT};
 
 pub(super) const HEIGHT: f32 = 90.0;
 
@@ -26,12 +26,13 @@ pub(super) struct AudioTimeline {
     cache: Rc<RefCell<Option<SpectrumTexture>>>,
     drag: Option<BoundaryDrag>,
     show_spectrum: bool,
-    gain_db: f32,
+    renderer: Rc<RefCell<super::waveform::Renderer>>,
 }
 
 impl AudioTimeline {
     pub fn reset(&mut self, window: &mut Window) {
         self.drag = None;
+        *self.renderer.borrow_mut() = Default::default();
         if let Some(texture) = self.cache.borrow_mut().take() {
             let _ = window.drop_image(texture.image);
         }
@@ -55,7 +56,6 @@ struct SpectrumTexture {
     start: f64,
     span: f64,
     width: u32,
-    gain_db: f32,
     image: Arc<RenderImage>,
 }
 
@@ -69,7 +69,6 @@ fn signal_bounds(axis: Axis) -> Bounds<Pixels> {
 fn spectrum_texture(
     axis: Axis,
     wave: &Waveform,
-    gain_db: f32,
     cache: &mut Option<SpectrumTexture>,
     window: &mut Window,
 ) -> Option<Arc<RenderImage>> {
@@ -82,11 +81,9 @@ fn spectrum_texture(
         && texture.start == axis.view.start
         && texture.span == axis.view.span
         && texture.width == width
-        && texture.gain_db == gain_db
     {
         return Some(texture.image.clone());
     }
-    let gain = gain_db / 72.0;
     let mut bytes = vec![0; width as usize * 32 * 4];
     for x in 0..width {
         let first = (axis.view.start + f64::from(x) / f64::from(width) * axis.view.span)
@@ -103,7 +100,7 @@ fn spectrum_texture(
                 .map(|samples| samples[band])
                 .max()
                 .unwrap_or(0);
-            let strength = (f32::from(peak) / 255.0 + gain).clamp(0.0, 1.0);
+            let strength = f32::from(peak) / 255.0;
             let colors = [
                 [12.0, 19.0, 25.0],
                 [22.0, 56.0, 84.0],
@@ -133,42 +130,9 @@ fn spectrum_texture(
         start: axis.view.start,
         span: axis.view.span,
         width,
-        gain_db,
         image: image.clone(),
     });
     Some(image)
-}
-
-fn waveform(axis: Axis, source: &Waveform, gain: f32, window: &mut Window) {
-    let signal = signal_bounds(axis);
-    let center = signal.center().y;
-    let scale = 10.0_f32.powf(gain / 20.0);
-    let mut path = PathBuilder::stroke(px(1.15));
-    for i in 0..(axis.width() / 2.0).ceil() as usize {
-        let x = axis.start_x() + px((2 * i) as f32);
-        let a = (axis.time(x) * source.bins_per_second) as usize;
-        let b = ((axis.time(x + px(2.0)) * source.bins_per_second).ceil() as usize)
-            .max(a + 1)
-            .min(source.peaks.len());
-        if a >= b {
-            break;
-        }
-        let peak = source.peaks[a..b].iter().copied().fold(0.0, f32::max);
-        let amplitude = (peak * scale).min(1.0).sqrt();
-        let half = (signal.size.height * (amplitude * 0.48)).max(px(0.5));
-        path.move_to(point(x, center - half));
-        path.line_to(point(x, center + half));
-    }
-    line(
-        window,
-        point(signal.left(), center),
-        point(signal.right(), center),
-        LINE,
-        1.0,
-    );
-    if let Ok(p) = path.build() {
-        window.paint_path(p, rgb(WAVE));
-    }
 }
 
 fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Window) {
@@ -231,7 +195,7 @@ impl Editor {
             .cue_range
             .filter(|range| range.pane == RangePane::Audio);
         let show_spectrum = audio.show_spectrum;
-        let gain = audio.gain_db;
+        let renderer = audio.renderer.clone();
         let data = self.waveform.clone();
         let preview = data.clone();
         let time = self.time;
@@ -260,12 +224,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_timeline_pan))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::audio_end_here))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                let line_height = if event.modifiers.shift && !event.modifiers.alt {
-                    px(28.0)
-                } else {
-                    window.line_height()
-                };
-                this.wheel(event, window, cx, line_height, Self::audio_scroll);
+                this.wheel(event, window, cx, window.line_height(), Self::audio_scroll);
             }))
             .child(
                 canvas(
@@ -273,7 +232,7 @@ impl Editor {
                         bounds_cell.set(bounds);
                         let axis = Axis::new(view, bounds);
                         let texture = if show_spectrum {
-                            spectrum_texture(axis, &data, gain, &mut cache.borrow_mut(), window)
+                            spectrum_texture(axis, &data, &mut cache.borrow_mut(), window)
                         } else {
                             None
                         };
@@ -318,7 +277,12 @@ impl Editor {
                                         false,
                                     );
                                 } else if !show_spectrum {
-                                    waveform(axis, &preview, gain, window);
+                                    renderer.borrow_mut().paint(
+                                        axis,
+                                        signal_bounds(axis),
+                                        &preview,
+                                        window,
+                                    );
                                 }
                                 let unselected =
                                     clips.iter().filter(|clip| Some(clip.0) != selected);
@@ -408,20 +372,7 @@ impl Editor {
                             this.audio_timeline.show_spectrum = !this.audio_timeline.show_spectrum;
                             cx.notify();
                         }),
-                    ))
-                    .child(div().flex().gap(px(4.0)).child(button(
-                        "audio-gain",
-                        format!("{gain:+.0} dB"),
-                        gain != 0.0,
-                        cx.listener(|this, _, _, cx| {
-                            this.audio_timeline.gain_db = if this.audio_timeline.gain_db >= 24.0 {
-                                0.0
-                            } else {
-                                (this.audio_timeline.gain_db + 6.0).min(24.0)
-                            };
-                            cx.notify();
-                        }),
-                    ))),
+                    )),
             )
     }
 
@@ -512,14 +463,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let axis = self.audio_timeline.axis(self.view);
-        if event.modifiers.shift && !event.modifiers.alt {
-            let delta = event.delta.pixel_delta(px(28.0));
-            let offset = if delta.x == px(0.0) { delta.y } else { delta.x };
-            self.audio_timeline.gain_db =
-                (self.audio_timeline.gain_db + f32::from(offset) * 0.16).clamp(-12.0, 24.0);
-        } else {
-            self.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
-        }
+        self.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
         cx.stop_propagation();
         cx.notify();
     }
