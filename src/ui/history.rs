@@ -56,6 +56,13 @@ impl History {
         self.saved.as_ref() != Some(project)
     }
 
+    pub fn subtitles_dirty(&self, project: &Project) -> bool {
+        self.saved.as_ref().map_or_else(
+            || !project.cues.is_empty(),
+            |saved| saved.cues != project.cues,
+        )
+    }
+
     pub fn restore(&mut self, current: &Project, forward: bool) -> Option<Project> {
         self.record(current);
         if forward {
@@ -100,5 +107,23 @@ mod tests {
         let mut restored = history.restore(&project, false).unwrap();
         restored.add(2.0, 5.0, "B");
         assert!(history.restore(&restored, true).is_none());
+    }
+
+    #[test]
+    fn media_changes_do_not_trigger_the_subtitle_warning() {
+        let mut history = History::default();
+        let mut project = Project {
+            media: Some("video.mkv".into()),
+            fps: 25.0,
+            ..Project::default()
+        };
+        assert!(history.dirty(&project));
+        assert!(!history.subtitles_dirty(&project));
+
+        project.add(0.0, 2.0, "Hello");
+        assert!(history.subtitles_dirty(&project));
+        history.saved(&project);
+        project.cues.clear();
+        assert!(history.subtitles_dirty(&project));
     }
 }

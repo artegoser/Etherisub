@@ -1,6 +1,7 @@
 mod ass_render;
 mod audio_timeline;
 mod drawing;
+mod file_picker;
 mod history;
 mod inline_text;
 mod inspector;
@@ -148,6 +149,8 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
+    #[cfg(target_os = "linux")]
+    file_picker: Option<Entity<file_picker::Picker>>,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     dirty: bool,
@@ -227,6 +230,8 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
+            #[cfg(target_os = "linux")]
+            file_picker: None,
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             dirty: false,
@@ -314,7 +319,7 @@ impl Editor {
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unsaved.is_some() {
+        if self.picking_file() || self.unsaved.is_some() {
             return;
         }
         self.finish_inline(false, window, cx);
@@ -870,7 +875,7 @@ impl Editor {
 
     fn open_dialog(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_inline(false, window, cx);
-        if matches!(kind, Open::Project) && self.dirty {
+        if matches!(kind, Open::Project) && self.history.subtitles_dirty(&self.project) {
             self.confirm_unsaved(unsaved::Target::OpenProject, window, cx);
         } else {
             self.choose_open_path(kind, window, cx);
@@ -878,45 +883,48 @@ impl Editor {
     }
 
     fn choose_open_path(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |editor, cx| {
-            let Ok(receiver) = editor.update_in(cx, |_, _, cx| {
-                cx.prompt_for_paths(PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some(
-                        match kind {
-                            Open::Media => "Open video or audio",
-                            Open::Project => "Open project or subtitles",
-                        }
-                        .into(),
-                    ),
-                })
-            }) else {
-                return;
-            };
-            let result = receiver
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result);
-            let _ = editor.update_in(cx, |editor, window, cx| match result {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        match kind {
-                            Open::Project => {
-                                if let Err(error) = editor.load_project(path, window, cx) {
-                                    editor.report(format!("{error:#}"), cx);
-                                }
+        let directory = self.file_directory(true);
+        let title = match kind {
+            Open::Media => "Open video or audio",
+            Open::Project => "Open subtitles or project",
+        };
+        self.pick_file(
+            file_picker::Request {
+                title,
+                directory,
+                subtitles_only: matches!(kind, Open::Project),
+                output: None,
+            },
+            window,
+            cx,
+            move |editor, path, window, cx| {
+                if let Some(path) = path {
+                    match kind {
+                        Open::Project => {
+                            if let Err(error) = editor.load_project(path, window, cx) {
+                                editor.report(format!("{error:#}"), cx);
                             }
-                            Open::Media => editor.load_media(path, true, window, cx),
                         }
+                        Open::Media => editor.load_media(path, true, window, cx),
                     }
                 }
-                Ok(None) => {}
-                Err(error) => editor.report(format!("Open file dialog: {error}"), cx),
-            });
-        })
-        .detach();
+            },
+        );
+    }
+
+    fn file_directory(&self, prefer_media: bool) -> PathBuf {
+        let project = self.path.as_deref();
+        let media = self.project.media.as_deref();
+        let path = if prefer_media {
+            media.or(project)
+        } else {
+            project.or(media)
+        };
+        path.and_then(Path::parent)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_owned)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
     }
 
     fn save(&mut self, kind: Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -931,13 +939,7 @@ impl Editor {
             self.finish_confirmed_save(window, cx);
             return;
         }
-        let directory = self
-            .path
-            .as_deref()
-            .and_then(Path::parent)
-            .map(Path::to_owned)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = self.file_directory(false);
         let extension = match kind {
             Save::Project | Save::Export(Format::Project) => "ether",
             Save::Export(Format::Srt) => "srt",
@@ -950,29 +952,32 @@ impl Editor {
             .and_then(Path::file_stem)
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled");
-        let receiver = cx.prompt_for_new_path(&directory, Some(&format!("{name}.{extension}")));
-        cx.spawn_in(window, async move |editor, cx| {
-            let result = receiver
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result);
-            let _ = editor.update_in(cx, |editor, window, cx| {
-                match result {
-                    Ok(Some(mut path)) => {
-                        if path.extension().is_none() {
-                            path.set_extension(extension);
-                        }
-                        editor.write_project(path, kind, cx);
-                    }
-                    Ok(None) => {}
-                    Err(error) => editor.report(format!("Save file dialog: {error}"), cx),
+        let title = if matches!(kind, Save::Project) {
+            "Save project"
+        } else {
+            "Export subtitles"
+        };
+        self.pick_file(
+            file_picker::Request {
+                title,
+                directory,
+                subtitles_only: false,
+                output: Some(file_picker::Output {
+                    name: format!("{name}.{extension}"),
+                    extension,
+                }),
+            },
+            window,
+            cx,
+            move |editor, path, window, cx| {
+                if let Some(path) = path {
+                    editor.write_project(path, kind, cx);
                 }
                 if matches!(kind, Save::Project) {
                     editor.finish_confirmed_save(window, cx);
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn write_project(&mut self, path: PathBuf, kind: Save, cx: &mut Context<Self>) {
@@ -1015,6 +1020,13 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_file() {
+            if event.keystroke.key == "escape" {
+                self.cancel_file_picker(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let key = &event.keystroke;
         if self.unsaved.is_some() {
             self.unsaved_shortcut(key, window, cx);
@@ -1587,6 +1599,7 @@ impl Render for Editor {
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, cx))
             })
+            .children(self.file_picker_element())
     }
 }
 

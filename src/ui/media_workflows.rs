@@ -10,7 +10,7 @@ use gpui_component::menu::DropdownMenu;
 use crate::matroska::{self, SubtitleFormat, Track};
 use crate::video_export;
 
-use super::{Editor, MUTED, TEXT, button, icon, unsaved};
+use super::{Editor, MUTED, TEXT, button, file_picker, icon, unsaved};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Embedded {
@@ -121,7 +121,7 @@ impl Editor {
             return;
         }
         self.finish_inline(false, window, cx);
-        if self.dirty {
+        if self.history.subtitles_dirty(&self.project) {
             self.confirm_unsaved(unsaved::Target::OpenTrack(track), window, cx);
         } else {
             self.open_track(track, window, cx);
@@ -380,29 +380,25 @@ impl Editor {
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("Video");
-        let directory = source.parent().unwrap_or_else(|| std::path::Path::new("."));
-        let picker =
-            cx.prompt_for_new_path(directory, Some(&format!("{base}-subtitled.{extension}")));
+        let directory = self.file_directory(true);
+        let name = format!("{base}-subtitled.{extension}");
         let project = self.project.clone();
         self.render_settings_open = false;
-        cx.notify();
-        cx.spawn_in(window, async move |editor, cx| {
-            let result = picker
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result);
-            let _ = editor.update_in(cx, |editor, window, cx| match result {
-                Ok(Some(mut destination)) => {
-                    if destination.extension().is_none() {
-                        destination.set_extension(extension);
-                    }
+        self.pick_file(
+            file_picker::Request {
+                title: "Save rendered video",
+                directory,
+                subtitles_only: false,
+                output: Some(file_picker::Output { name, extension }),
+            },
+            window,
+            cx,
+            move |editor, destination, window, cx| {
+                if let Some(destination) = destination {
                     editor.export_video(project, source, destination, prefs.settings, window, cx);
                 }
-                Ok(None) => {}
-                Err(error) => editor.report(format!("Choose output file: {error}"), cx),
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn export_video(
