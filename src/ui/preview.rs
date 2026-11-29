@@ -90,6 +90,29 @@ pub(super) struct CaptionInk {
 }
 
 impl CaptionInk {
+    fn measure(
+        renderer: &super::ass_render::Renderer,
+        cues: &[Cue],
+        raster: Bounds<Pixels>,
+        frame: Bounds<Pixels>,
+        camera: Camera,
+        factor: f32,
+    ) -> Option<Self> {
+        let [cue] = cues else { return None };
+        let bands: Vec<_> = renderer
+            .ink_bands(raster, factor)
+            .into_iter()
+            .map(|bounds| camera.project(raster, frame, bounds))
+            .collect();
+        let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
+        Some(Self {
+            id: cue.id,
+            text: cue.text.clone().into(),
+            bounds,
+            bands,
+        })
+    }
+
     fn controls(&self, bounds: Bounds<Pixels>, line_height: Pixels) -> Bounds<Pixels> {
         let height = (self.bounds.size.height + line_height * 0.28).max(line_height);
         Bounds::new(
@@ -341,7 +364,7 @@ fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
 }
 
 impl Editor {
-    pub(super) fn preview(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut captions: Vec<_> = self
             .project
             .cues
@@ -356,16 +379,6 @@ impl Editor {
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
         let snapshot = super::ass_render::snapshot(&self.project, self.time);
         let area = self.preview_area.clone();
-        let inline = self.inline_edit.as_ref().and_then(|edit| {
-            let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
-            Some(self.inline_editor(cue, window, cx))
-        });
-        let selection = if inline.is_some() {
-            self.inline_input.read(cx).selection_rects()
-        } else {
-            Vec::new()
-        };
-        let show_selection = !selection.is_empty();
         let renderer = self.ass_preview.clone();
         let ink = self.inline_ink.clone();
         let time = self.time;
@@ -387,6 +400,34 @@ impl Editor {
         let empty = self.media.is_none() && self.project.cues.is_empty() && !self.text_tool;
         let loading = self.loading;
         let camera = self.camera;
+        let prepared = edit_id.and_then(|_| {
+            let raster = fit(area.get(), ratio);
+            let frame = camera.frame(raster);
+            let mut renderer = renderer.borrow_mut();
+            let renderer = renderer.as_mut()?;
+            let overlay = renderer.render(&snapshot, time, raster, window).ok()?;
+            *ink.borrow_mut() = CaptionInk::measure(
+                renderer,
+                &snapshot.cues,
+                raster,
+                frame,
+                camera,
+                window.scale_factor(),
+            );
+            frame_bounds.set(frame);
+            Some((raster, overlay))
+        });
+        let inline = self.inline_edit.as_ref().and_then(|edit| {
+            let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
+            Some(self.inline_editor(cue, window, cx))
+        });
+        let selection = if inline.is_some() {
+            self.inline_input.read(cx).selection_rects()
+        } else {
+            Vec::new()
+        };
+        let show_selection = !selection.is_empty();
+
         div()
             .size_full()
             .relative()
@@ -426,15 +467,19 @@ impl Editor {
                             .map(|caption| shape(caption, frame, height, window))
                             .collect();
                         let mut renderer = renderer.borrow_mut();
-                        let overlay = renderer.as_mut().and_then(|renderer| {
-                            renderer
-                                .render(&snapshot, time, raster, window)
-                                .ok()
-                                .map(|overlay| {
-                                    overlay.map(|(image, bounds)| {
-                                        (image, camera.project(raster, frame, bounds))
-                                    })
-                                })
+                        let overlay = if let Some((_, overlay)) =
+                            prepared.filter(|(bounds, _)| *bounds == raster)
+                        {
+                            Some(overlay)
+                        } else {
+                            renderer.as_mut().and_then(|renderer| {
+                                renderer.render(&snapshot, time, raster, window).ok()
+                            })
+                        }
+                        .map(|overlay| {
+                            overlay.map(|(image, bounds)| {
+                                (image, camera.project(raster, frame, bounds))
+                            })
                         });
                         let inverted = if show_selection {
                             renderer
@@ -444,21 +489,14 @@ impl Editor {
                             None
                         };
                         let measurement = renderer.as_ref().and_then(|renderer| {
-                            let [cue] = snapshot.cues.as_slice() else {
-                                return None;
-                            };
-                            let bands: Vec<_> = renderer
-                                .ink_bands(raster, window.scale_factor())
-                                .into_iter()
-                                .map(|bounds| camera.project(raster, frame, bounds))
-                                .collect();
-                            let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
-                            Some(CaptionInk {
-                                id: cue.id,
-                                text: cue.text.clone().into(),
-                                bounds,
-                                bands,
-                            })
+                            CaptionInk::measure(
+                                renderer,
+                                &snapshot.cues,
+                                raster,
+                                frame,
+                                camera,
+                                window.scale_factor(),
+                            )
                         });
                         let controls = text
                             .iter()

@@ -12,6 +12,7 @@ struct Row {
     ink: (Pixels, Pixels),
     stops: Vec<(usize, Pixels)>,
     hard_break: bool,
+    caret_span: Option<(Pixels, Pixels)>,
 }
 
 #[derive(Clone, Default)]
@@ -32,10 +33,11 @@ impl TextLayout {
         let mut ink_lines: Vec<Bounds<Pixels>> = Vec::new();
         for band in ink_bands {
             // Accents and dots can be separated from the rest of a glyph's ink.
-            if let Some(last) = ink_lines
-                .last_mut()
-                .filter(|last| band.top() - last.bottom() <= line_height * 0.13)
-            {
+            if let Some(last) = ink_lines.last_mut().filter(|last| {
+                let contains_accent = band.size.height.min(last.size.height) <= line_height * 0.25;
+                let fits_one_line = band.bottom() - last.top() <= line_height;
+                contains_accent && fits_one_line && band.top() - last.bottom() <= line_height * 0.13
+            }) {
                 *last = last.union(band);
             } else {
                 ink_lines.push(*band);
@@ -90,6 +92,7 @@ impl TextLayout {
                     ink,
                     stops,
                     hard_break: end == line.len() && logical + 1 < lines.len(),
+                    caret_span: None,
                 });
             }
             offset += line.len() + 1;
@@ -100,6 +103,7 @@ impl TextLayout {
                 ink: (px(0.0), px(0.0)),
                 stops: vec![(0, px(0.0))],
                 hard_break: false,
+                caret_span: None,
             });
         }
 
@@ -128,8 +132,12 @@ impl TextLayout {
                     ink.left() - left * factor,
                     ink.center().y - line_height / 2.0,
                 );
+                let caret_height = (ink.size.height + px(4.0))
+                    .max(line_height * 0.62)
+                    .min(line_height);
+                row.caret_span = Some((ink.center().y - caret_height / 2.0, caret_height));
                 for (_, x) in &mut row.stops {
-                    *x *= factor;
+                    *x = (*x).clamp(left, right) * factor;
                 }
             }
         }
@@ -150,6 +158,17 @@ impl TextLayout {
         let row = &self.rows[self.row_at(byte, preferred)?];
         let (_, x) = row.stops.iter().rev().find(|(at, _)| byte >= *at)?;
         Some(row.origin + point(*x, px(0.0)))
+    }
+
+    fn caret(&self, byte: usize, preferred: Option<usize>) -> Option<(Point<Pixels>, Pixels)> {
+        let row = &self.rows[self.row_at(byte, preferred)?];
+        let mut position = self.position(byte, preferred)?;
+        let height;
+        (position.y, height) = row.caret_span.unwrap_or((
+            row.origin.y + self.line_height * 0.1,
+            self.line_height * 0.8,
+        ));
+        Some((position, height))
     }
 
     pub fn hit(&self, position: Point<Pixels>) -> (usize, usize) {
@@ -185,7 +204,15 @@ impl TextLayout {
         let row = &self.rows[index];
         match key {
             "home" => (row.stops[0].0, Some(index)),
-            "end" => (row.stops.last().unwrap().0, Some(index)),
+            "end" => {
+                let (last, x) = row.stops.last().copied().unwrap();
+                let end = row
+                    .stops
+                    .iter()
+                    .find(|(_, stop)| *stop == x)
+                    .map_or(last, |(byte, _)| *byte);
+                (end, Some(index))
+            }
             "up" | "down" => {
                 let target = if key == "up" {
                     index.saturating_sub(1)
@@ -734,9 +761,8 @@ impl Render for InlineInput {
         let caret = self
             .selected()
             .is_empty()
-            .then(|| self.layout.position(self.head, self.caret_row))
+            .then(|| self.layout.caret(self.head, self.caret_row))
             .flatten();
-        let height = self.layout.line_height;
         let marked = self
             .marked
             .clone()
@@ -790,10 +816,10 @@ impl Render for InlineInput {
                                         1.0,
                                     );
                                 }
-                                if let Some(caret) = caret {
+                                if let Some((caret, height)) = caret {
                                     let bottom = caret + point(px(0.0), height);
-                                    line(window, caret, bottom, 0x182633, 3.0);
-                                    line(window, caret, bottom, 0xe4f3ff, 1.5);
+                                    line(window, caret, bottom, 0x182633, 2.0);
+                                    line(window, caret, bottom, 0xe4f3ff, 1.0);
                                 }
                             },
                         );
