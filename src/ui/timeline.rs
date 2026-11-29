@@ -2,27 +2,48 @@ use gpui::{prelude::*, *};
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::{Scrollbar, ScrollbarShow};
 
-use super::drawing::{contains, diamond, fill_rect, label, line, offset};
+use super::drawing::{contains, diamond, fill_rect, label, line, offset, text_run};
 use super::{
-    ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, button,
-    icon_button,
+    ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, icon_button,
 };
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
-use crate::model::{Cue, Keyframe, Property, Value, timecode};
+use crate::model::{Cue, Keyframe, Property, Track, Value, timecode};
 
 pub(super) const GUTTER: f32 = 126.0;
 pub(super) const RULER_HEIGHT: f32 = 30.0;
+const RULER_LABEL_HEIGHT: f32 = 16.0;
 const SCROLLBAR: f32 = 12.0;
 const MIN_GRAPH_HEIGHT: f32 = 250.0;
+const CURVE_HEADER: f32 = 23.0;
 const LANE: f32 = 21.0;
+const KEY_LANE: f32 = 18.0;
 const CUE_LANES: usize = 3;
-fn graph_top(lane: f32) -> f32 {
-    lane * CUE_LANES as f32 + 7.0
+fn key_lanes_top(lane: f32, cue_lanes: usize) -> f32 {
+    lane * cue_lanes as f32 + 7.0
 }
 
-fn timeline_height(visible: Pixels, selected: bool, lane: f32) -> Pixels {
-    let graph_height = if selected { MIN_GRAPH_HEIGHT } else { 0.0 };
-    visible.max(px(graph_top(lane) + graph_height))
+fn timeline_height(
+    visible: Pixels,
+    selected: bool,
+    lane: f32,
+    cue_lanes: usize,
+    key_lanes: usize,
+) -> Pixels {
+    let graph_height = if selected {
+        CURVE_HEADER + MIN_GRAPH_HEIGHT
+    } else {
+        0.0
+    };
+    visible.max(px(key_lanes_top(lane, cue_lanes)
+        + KEY_LANE * key_lanes as f32
+        + graph_height))
+}
+
+fn animated_tracks(cue: &Cue) -> impl Iterator<Item = (Property, &Track)> {
+    cue.tracks
+        .iter()
+        .filter(|(_, track)| !track.keys.is_empty())
+        .map(|(&property, track)| (property, track))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,6 +84,65 @@ pub(super) struct Axis {
     pub view: View,
     pub bounds: Bounds<Pixels>,
     lane: f32,
+    cue_lanes: usize,
+    key_lanes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct TickScale {
+    seconds: f64,
+    divisions: i64,
+}
+
+impl TickScale {
+    fn new(axis: Axis) -> Self {
+        let target = axis.view.span * 68.0 / axis.width();
+        let unit = 10.0_f64.powf(target.log10().floor());
+        let (step, divisions) = [(1.0, 5), (2.0, 4), (2.5, 5), (5.0, 5), (10.0, 5)]
+            .into_iter()
+            .find(|(step, _)| step * unit >= target)
+            .unwrap_or((10.0, 5));
+        Self {
+            seconds: step * unit,
+            divisions,
+        }
+    }
+
+    fn ticks(self, view: View) -> impl Iterator<Item = (f64, bool)> {
+        let step = self.seconds / self.divisions as f64;
+        let first = (view.start / step - 1e-8).ceil() as i64;
+        let last = (view.end() / step + 1e-8).floor() as i64;
+        (first..=last)
+            .map(move |index| (index as f64 * step, index.rem_euclid(self.divisions) == 0))
+    }
+
+    fn label(self, time: f64) -> SharedString {
+        let precision = (0..=3)
+            .find(|&digits| {
+                let scaled = self.seconds * 10.0_f64.powi(digits);
+                (scaled - scaled.round()).abs() < 1e-8
+            })
+            .unwrap_or(3) as usize;
+        let resolution = 10_u64.pow(precision as u32);
+        let ticks = (time * resolution as f64).round() as u64;
+        let (minutes, seconds) = (ticks / (60 * resolution), ticks % (60 * resolution));
+        if minutes != 0 {
+            let seconds = seconds as f64 / resolution as f64;
+            let width = if precision == 0 { 2 } else { 3 + precision };
+            format!("{minutes:02}:{seconds:0width$.precision$}").into()
+        } else {
+            format!("{time:.precision$}s").into()
+        }
+    }
+}
+
+const CUE_ROW_HEIGHT: f32 = 31.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct CueListMotion {
+    started: std::time::Instant,
+    from: Pixels,
+    to: Pixels,
 }
 
 impl Axis {
@@ -71,16 +151,34 @@ impl Axis {
             view,
             bounds,
             lane: LANE,
+            cue_lanes: 1,
+            key_lanes: 0,
         }
     }
 
-    fn with_lane(mut self, lane: f32) -> Self {
+    fn with_lanes(mut self, lane: f32, cue_lanes: usize, key_lanes: usize) -> Self {
         self.lane = lane;
+        self.cue_lanes = cue_lanes;
+        self.key_lanes = key_lanes;
         self
     }
 
+    fn curve_header_top(self) -> f32 {
+        self.key_lane_top(self.key_lanes)
+    }
+
     fn graph_top(self) -> f32 {
-        graph_top(self.lane)
+        self.curve_header_top() + CURVE_HEADER
+    }
+
+    fn key_lane_top(self, index: usize) -> f32 {
+        key_lanes_top(self.lane, self.cue_lanes) + KEY_LANE * index as f32
+    }
+
+    fn key_lane_at(self, y: Pixels) -> Option<usize> {
+        let offset = f32::from(y - self.y(self.key_lane_top(0)));
+        (offset >= 0.0 && y < self.y(self.curve_header_top()))
+            .then_some((offset / KEY_LANE) as usize)
     }
 
     pub(super) fn width(self) -> f64 {
@@ -107,16 +205,6 @@ impl Axis {
         self.bounds.origin.y + px(y)
     }
 
-    pub(super) fn tick_step(self) -> f64 {
-        let approximate = self.view.span * 93.0 / self.width();
-        let power = 10.0_f64.powf(approximate.log10().floor());
-        [1.0, 2.0, 5.0, 10.0]
-            .into_iter()
-            .map(|n| n * power)
-            .find(|step| *step >= approximate)
-            .unwrap_or(power)
-    }
-
     pub(super) fn audio_rect(self) -> Bounds<Pixels> {
         Bounds::new(
             point(self.start_x(), self.bounds.top()),
@@ -134,7 +222,7 @@ pub(super) fn paint_cue_overview(
     intervals: impl Iterator<Item = (f64, f64)>,
     y: Pixels,
     height: Pixels,
-    color: u32,
+    color: impl Into<Hsla>,
     window: &mut Window,
 ) {
     let mut path = PathBuilder::fill();
@@ -146,7 +234,7 @@ pub(super) fn paint_cue_overview(
         path.close();
     }
     if let Ok(path) = path.build() {
-        window.paint_path(path, rgb(color));
+        window.paint_path(path, color.into());
     }
 }
 
@@ -184,25 +272,28 @@ struct Clip {
     lane: usize,
 }
 
-fn clips(mut cues: Vec<&Cue>, view: View) -> Vec<Clip> {
-    cues.retain(|cue| cue.end >= view.start && cue.start <= view.end());
+fn clips(cues: Vec<&Cue>, view: View) -> (Vec<Clip>, usize) {
     let mut last = [f64::NEG_INFINITY; CUE_LANES];
-    cues.into_iter()
-        .map(|cue| {
-            let lane = last
-                .iter()
-                .position(|end| *end <= cue.start)
-                .unwrap_or(CUE_LANES - 1);
-            last[lane] = last[lane].max(cue.end);
-            Clip {
+    let mut lanes = 1;
+    let mut visible = Vec::new();
+    for cue in cues {
+        let lane = last
+            .iter()
+            .position(|end| *end <= cue.start)
+            .unwrap_or(CUE_LANES - 1);
+        last[lane] = last[lane].max(cue.end);
+        lanes = lanes.max(lane + 1);
+        if cue.end >= view.start && cue.start <= view.end() {
+            visible.push(Clip {
                 id: cue.id,
                 start: cue.start,
                 end: cue.end,
                 text: cue.text.lines().next().unwrap_or_default().to_owned(),
                 lane,
-            }
-        })
-        .collect()
+            });
+        }
+    }
+    (visible, lanes)
 }
 
 fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
@@ -357,6 +448,7 @@ pub(super) enum TimelineDrag {
         index: usize,
         range: Range,
         press: Option<Point<Pixels>>,
+        time_only: bool,
     },
     Handle {
         index: usize,
@@ -591,18 +683,13 @@ fn cue_rect(
 }
 
 fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
-    let step = axis.tick_step();
-    let small = step / 5.0;
-    let start = (axis.view.start / small).ceil() as i64;
-    let end = (axis.view.end() / small).floor() as i64;
-    for i in start..=end {
-        let time = i as f64 * small;
+    let scale = TickScale::new(axis);
+    for (time, major) in scale.ticks(axis.view) {
         let x = axis.x(time);
-        let major = i % 5 == 0;
         let y = axis.y(if major {
-            RULER_HEIGHT - 9.0
+            RULER_HEIGHT - 10.0
         } else {
-            RULER_HEIGHT - 5.0
+            RULER_HEIGHT - 6.0
         });
         line(
             window,
@@ -612,22 +699,27 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
             if major { 0.9 } else { 0.5 },
         );
         if major {
-            let label = if step < 1.0 {
-                format!("{time:.2}s")
-            } else if time >= 60.0 {
-                format!("{:02}:{:02}", time as u64 / 60, time as u64 % 60)
-            } else {
-                format!("{time:.0}s")
-            };
-            label_at(window, cx, point(x + px(5.0), axis.y(2.0)), label);
+            let text = scale.label(time);
+            let run = text_run(text.len(), font(MONO), rgb(MUTED).into());
+            let shape = window
+                .text_system()
+                .shape_line(text, px(10.5), &[run], None);
+            let left = axis.start_x() + px(3.0);
+            let right = axis.end_x() - shape.width - px(3.0);
+            if right >= left {
+                let at = point((x - shape.width / 2.0).clamp(left, right), axis.y(1.0));
+                let _ = shape.paint(at, px(RULER_LABEL_HEIGHT), window, cx);
+            }
         }
     }
 }
 
 fn grid(axis: Axis, window: &mut Window) {
-    let step = axis.tick_step();
-    for tick in (axis.view.start / step).ceil() as i64..=(axis.view.end() / step).floor() as i64 {
-        let x = axis.x(tick as f64 * step);
+    for (time, _) in TickScale::new(axis)
+        .ticks(axis.view)
+        .filter(|(_, major)| *major)
+    {
+        let x = axis.x(time);
         line(
             window,
             point(x, axis.bounds.top()),
@@ -638,16 +730,13 @@ fn grid(axis: Axis, window: &mut Window) {
     }
 }
 
-fn label_at(window: &mut Window, cx: &mut App, at: Point<Pixels>, name: impl Into<SharedString>) {
-    label(window, cx, at, name, 10.5, MUTED, true);
-}
-
 fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
     if time < axis.view.start || time > axis.view.end() {
         return;
     }
     let x = axis.x(time);
-    let y = axis.y(top);
+    let ruler = top == 0.0;
+    let y = axis.y(if ruler { RULER_LABEL_HEIGHT } else { top });
     line(
         window,
         point(x, y),
@@ -655,13 +744,13 @@ fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
         PLAYHEAD,
         1.3,
     );
-    if top < 1.0 {
+    if ruler {
         let mut path = PathBuilder::fill();
         path.move_to(point(x - px(5.0), y));
         path.line_to(point(x + px(5.0), y));
-        path.line_to(point(x + px(5.0), y + px(7.0)));
-        path.line_to(point(x, y + px(12.0)));
-        path.line_to(point(x - px(5.0), y + px(7.0)));
+        path.line_to(point(x + px(5.0), y + px(5.0)));
+        path.line_to(point(x, y + px(10.0)));
+        path.line_to(point(x - px(5.0), y + px(5.0)));
         path.close();
         if let Ok(path) = path.build() {
             window.paint_path(path, rgb(PLAYHEAD));
@@ -705,6 +794,20 @@ impl Editor {
             visible_height,
             self.selected.is_some(),
             self.track_lane_height(),
+            self.cue_lanes.get(),
+            self.key_lane_count(),
+        )
+    }
+
+    fn key_lane_count(&self) -> usize {
+        self.cue().map_or(0, |cue| animated_tracks(cue).count())
+    }
+
+    fn timeline_axis(&self) -> Axis {
+        Axis::new(self.view, self.timeline_bounds.get()).with_lanes(
+            self.track_lane_height(),
+            self.cue_lanes.get(),
+            self.key_lane_count(),
         )
     }
 
@@ -722,10 +825,14 @@ impl Editor {
         if viewport.size.height <= px(0.0) {
             return;
         }
-        let axis =
-            Axis::new(self.view, self.timeline_bounds.get()).with_lane(self.track_lane_height());
+        let axis = self.timeline_axis();
         let graph = Graph::new(cue, self.property, self.key, None, self.graph_range);
-        let y = graph.point(axis, index).y;
+        let y = animated_tracks(cue)
+            .position(|(property, _)| property == self.property)
+            .map_or_else(
+                || graph.point(axis, index).y,
+                |lane| axis.y(axis.key_lane_top(lane) + KEY_LANE / 2.0),
+            );
         let margin = (viewport.size.height / 2.0).min(px(10.0));
         let visible = y.clamp(viewport.top() + margin, viewport.bottom() - margin);
         self.scroll_track(self.timeline_y + y - visible);
@@ -736,6 +843,8 @@ impl Editor {
         let extent = self.time_extent();
         let offset_y = self.timeline_y;
         let selected = self.selected.is_some();
+        let key_lanes = self.key_lane_count();
+        let cue_lanes = self.cue_lanes.get();
         let lane = self.track_lane_height();
         let active = matches!(self.timeline_drag, Some(TimelineDrag::Scrollbar { direction: active, .. }) if active == direction);
         div()
@@ -779,6 +888,8 @@ impl Editor {
                                 bounds.size.height,
                                 selected,
                                 lane,
+                                cue_lanes,
+                                key_lanes,
                             ))),
                             f64::from(f32::from(offset_y)),
                         ),
@@ -990,7 +1101,8 @@ impl Editor {
     }
 
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = clips(self.project.sorted(), self.view);
+        let (visible, cue_lanes) = clips(self.project.sorted(), self.view);
+        self.cue_lanes.set(cue_lanes);
         let state = self.timeline_bounds.clone();
         let viewport_state = self.timeline_viewport.clone();
         let scroll = self.timeline_y;
@@ -999,6 +1111,11 @@ impl Editor {
         let time = self.time;
         let selected = self.cue().cloned();
         let has_cue = selected.is_some();
+        let key_lanes = selected
+            .as_ref()
+            .map_or(0, |cue| animated_tracks(cue).count());
+        let fps = self.project.fps;
+        let current_frame = self.project.frame(time);
         let property = self.property;
         let key = self.graph_key();
         let drag = self.timeline_drag;
@@ -1015,8 +1132,7 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    let axis = Axis::new(this.view, this.timeline_bounds.get())
-                        .with_lane(this.track_lane_height());
+                    let axis = this.timeline_axis();
                     this.context_cue = this.cue_at(axis, event.position).map(|clip| clip.id);
                 }),
             )
@@ -1027,7 +1143,8 @@ impl Editor {
                         let viewport_height = (bounds.size.height - px(SCROLLBAR)).max(px(0.0));
                         let viewport =
                             Bounds::new(bounds.origin, size(bounds.size.width, viewport_height));
-                        let height = timeline_height(viewport_height, has_cue, lane);
+                        let height =
+                            timeline_height(viewport_height, has_cue, lane, cue_lanes, key_lanes);
                         let scroll = scroll.clamp(px(0.0), height - viewport_height);
                         let bounds = Bounds::new(
                             bounds.origin - point(px(0.0), scroll),
@@ -1035,7 +1152,10 @@ impl Editor {
                         );
                         viewport_state.set(viewport);
                         state.set(bounds);
-                        (Axis::new(view, bounds).with_lane(lane), viewport)
+                        (
+                            Axis::new(view, bounds).with_lanes(lane, cue_lanes, key_lanes),
+                            viewport,
+                        )
                     },
                     move |_, (axis, viewport), window, cx| {
                         window.with_content_mask(
@@ -1055,34 +1175,43 @@ impl Editor {
                                     TEXT,
                                     false,
                                 );
-                                label(
-                                    window,
-                                    cx,
-                                    offset(axis.bounds.origin, 13.0, axis.graph_top() + 4.0),
-                                    property.label(),
-                                    11.0,
-                                    ACCENT,
-                                    false,
-                                );
-                                if property.is_color() {
-                                    label(
-                                        window,
-                                        cx,
-                                        offset(axis.bounds.origin, 13.0, axis.graph_top() + 22.0),
-                                        "Color easing",
-                                        10.0,
-                                        MUTED,
-                                        false,
-                                    );
-                                }
-                                for y in [0.0, axis.graph_top()] {
-                                    line(
-                                        window,
-                                        point(axis.bounds.left(), axis.y(y)),
-                                        point(axis.end_x(), axis.y(y)),
-                                        LINE,
-                                        1.0,
-                                    );
+                                if let Some(cue) = &selected {
+                                    for (row, (track, _)) in animated_tracks(cue).enumerate() {
+                                        let top = axis.key_lane_top(row);
+                                        fill_rect(
+                                            window,
+                                            Bounds::new(
+                                                point(axis.bounds.left(), axis.y(top)),
+                                                size(
+                                                    axis.end_x() - axis.bounds.left(),
+                                                    px(KEY_LANE),
+                                                ),
+                                            ),
+                                            rgb(if track == property {
+                                                0x23384a
+                                            } else if row % 2 == 0 {
+                                                0x1d232a
+                                            } else {
+                                                0x20262d
+                                            }),
+                                        );
+                                        label(
+                                            window,
+                                            cx,
+                                            offset(axis.bounds.origin, 13.0, top + 2.0),
+                                            track.label(),
+                                            11.0,
+                                            if track == property { ACCENT } else { MUTED },
+                                            false,
+                                        );
+                                        line(
+                                            window,
+                                            point(axis.bounds.left(), axis.y(top)),
+                                            point(axis.end_x(), axis.y(top)),
+                                            LINE,
+                                            1.0,
+                                        );
+                                    }
                                 }
                                 line(
                                     window,
@@ -1111,7 +1240,7 @@ impl Editor {
                                                         .map(|clip| (clip.start, clip.end)),
                                                     axis.y(6.0 + lane as f32 * axis.lane),
                                                     px((axis.lane - 9.0).max(3.0)),
-                                                    0x496171,
+                                                    rgb(0x496171),
                                                     window,
                                                 );
                                             }
@@ -1140,6 +1269,54 @@ impl Editor {
                                             );
                                         }
                                         if let Some(cue) = &selected {
+                                            for (row, (track, animation)) in
+                                                animated_tracks(cue).enumerate()
+                                            {
+                                                let center =
+                                                    axis.y(axis.key_lane_top(row) + KEY_LANE / 2.0);
+                                                let left = axis.x(cue.start).max(axis.start_x());
+                                                let right = axis.x(cue.end).min(axis.end_x());
+                                                if right > left {
+                                                    line(
+                                                        window,
+                                                        point(left, center),
+                                                        point(right, center),
+                                                        if track == property {
+                                                            0x4b7698
+                                                        } else {
+                                                            LINE
+                                                        },
+                                                        1.0,
+                                                    );
+                                                }
+                                                for (index, k) in animation.keys.iter().enumerate()
+                                                {
+                                                    let at = cue.start + k.at;
+                                                    let x = axis.x(at);
+                                                    if at <= cue.end
+                                                        && (axis.start_x()..=axis.end_x())
+                                                            .contains(&x)
+                                                    {
+                                                        let at_frame = (at * fps + 1e-7).floor()
+                                                            as u64
+                                                            == current_frame;
+                                                        let focused =
+                                                            track == property && key == Some(index);
+                                                        diamond(
+                                                            window,
+                                                            point(x, center),
+                                                            if focused { 5.0 } else { 4.0 },
+                                                            if focused || at_frame {
+                                                                PLAYHEAD
+                                                            } else {
+                                                                ACCENT
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if let Some(cue) = &selected {
                                             let bounds = Bounds::new(
                                                 point(axis.start_x(), axis.y(axis.graph_top())),
                                                 size(
@@ -1164,29 +1341,63 @@ impl Editor {
                                         playhead(axis, time, 2.0, window);
                                     },
                                 );
+                                if selected.is_some() {
+                                    let top = axis.y(axis.curve_header_top());
+                                    let bounds = Bounds::new(
+                                        point(axis.bounds.left(), top),
+                                        size(axis.end_x() - axis.bounds.left(), px(CURVE_HEADER)),
+                                    );
+                                    fill_rect(window, bounds, rgb(FIELD));
+                                    line(
+                                        window,
+                                        bounds.origin,
+                                        point(bounds.right(), top),
+                                        0x596673,
+                                        1.0,
+                                    );
+                                    line(
+                                        window,
+                                        point(bounds.left(), bounds.bottom()),
+                                        point(bounds.right(), bounds.bottom()),
+                                        LINE,
+                                        1.0,
+                                    );
+                                    label(
+                                        window,
+                                        cx,
+                                        offset(bounds.origin, 13.0, 5.0),
+                                        "Curve editor",
+                                        11.0,
+                                        TEXT,
+                                        false,
+                                    );
+                                    label(
+                                        window,
+                                        cx,
+                                        point(axis.start_x() + px(9.0), top + px(5.0)),
+                                        property.label(),
+                                        11.0,
+                                        MUTED,
+                                        false,
+                                    );
+                                    if graph_range.is_some() {
+                                        label(
+                                            window,
+                                            cx,
+                                            point(bounds.right() - px(42.0), top + px(5.0)),
+                                            "Fit Y",
+                                            11.0,
+                                            ACCENT,
+                                            false,
+                                        );
+                                    }
+                                }
                             },
                         );
                     },
                 )
                 .size_full(),
             )
-            .when(self.graph_range.is_some(), |panel| {
-                panel.child(
-                    div()
-                        .absolute()
-                        .bottom(px(37.0))
-                        .left(px(8.0))
-                        .child(button(
-                            "fit-curve-y",
-                            "Fit Y",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.graph_range = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
             .child(self.track_scrollbar(ScrollDirection::Time, cx))
             .child(self.track_scrollbar(ScrollDirection::Tracks, cx))
             .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
@@ -1199,8 +1410,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.view_transition = None;
-        let bounds = self.timeline_bounds.get();
-        let axis = Axis::new(self.view, bounds).with_lane(self.track_lane_height());
+        let axis = self.timeline_axis();
         let delta = event.delta.pixel_delta(px(26.0));
         // X11 can put a shifted vertical wheel event into the horizontal delta.
         let wheel = if delta.y == px(0.0) { delta.x } else { delta.y };
@@ -1260,6 +1470,7 @@ impl Editor {
 
     fn cue_at(&self, axis: Axis, at: Point<Pixels>) -> Option<Clip> {
         clips(self.project.sorted(), axis.view)
+            .0
             .into_iter()
             .rev()
             .filter(|clip| contains(clip_bounds(axis, clip), at))
@@ -1289,11 +1500,60 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let axis =
-            Axis::new(self.view, self.timeline_bounds.get()).with_lane(self.track_lane_height());
+        let axis = self.timeline_axis();
         let at = event.position;
+        let hit_lane = axis.key_lane_at(at.y).and_then(|row| {
+            let cue = self.cue()?;
+            let (property, track) = animated_tracks(cue).nth(row)?;
+            let index = track
+                .keys
+                .iter()
+                .enumerate()
+                .filter(|(_, key)| cue.start + key.at <= cue.end)
+                .min_by_key(|(_, key)| (axis.x(cue.start + key.at) - at.x).abs())
+                .filter(|(_, key)| {
+                    at.x >= axis.start_x() && (axis.x(cue.start + key.at) - at.x).abs() <= px(7.0)
+                })
+                .map(|(index, _)| index);
+            Some((property, index))
+        });
+        if event.button == MouseButton::Left
+            && !(event.modifiers.shift && event.modifiers.alt)
+            && let Some((property, index)) = hit_lane
+        {
+            self.focus.focus(window);
+            self.choose_property(property, cx);
+            if let Some(index) = index {
+                self.key = Some(index);
+                self.timeline_drag = Some(TimelineDrag::Key {
+                    index,
+                    range: Graph::new(
+                        self.cue().unwrap(),
+                        property,
+                        self.key,
+                        None,
+                        self.graph_range,
+                    )
+                    .range,
+                    press: Some(at),
+                    time_only: true,
+                });
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if event.button == MouseButton::Left
+            && self.cue().is_some()
+            && at.y >= axis.y(axis.curve_header_top())
+            && at.y < axis.y(axis.graph_top())
+        {
+            if at.x >= axis.end_x() - px(56.0) && self.graph_range.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if at.x < axis.start_x() {
-            if event.button == MouseButton::Left && at.y < axis.y(axis.graph_top()) {
+            if event.button == MouseButton::Left && at.y < axis.y(axis.key_lane_top(0)) {
                 self.clear_cue_selection(cx);
             }
             return;
@@ -1339,6 +1599,7 @@ impl Editor {
                         index,
                         range: graph.range,
                         press: Some(at),
+                        time_only: false,
                     });
                     self.key = Some(index);
                     cx.notify();
@@ -1369,7 +1630,7 @@ impl Editor {
             });
             return;
         }
-        if at.y < axis.y(axis.graph_top()) {
+        if at.y < axis.y(axis.key_lane_top(0)) {
             self.clear_cue_selection(cx);
         } else {
             self.key = None;
@@ -1397,7 +1658,11 @@ impl Editor {
         } else {
             self.timeline_bounds.get()
         };
-        let axis = Axis::new(self.view, bounds).with_lane(self.track_lane_height());
+        let axis = Axis::new(self.view, bounds).with_lanes(
+            self.track_lane_height(),
+            self.cue_lanes.get(),
+            self.key_lane_count(),
+        );
         let at = axis.time(position.x.clamp(axis.start_x(), axis.end_x()));
         let time = self.project.snap(at);
         let property = self.property;
@@ -1457,6 +1722,7 @@ impl Editor {
                 index,
                 range,
                 press,
+                time_only,
             } => {
                 if let Some(press) = press {
                     if (position - press).magnitude() < 4.0 {
@@ -1466,6 +1732,7 @@ impl Editor {
                         index,
                         range,
                         press: None,
+                        time_only,
                     });
                 }
                 let Some(cue) = self.cue_mut() else {
@@ -1487,7 +1754,7 @@ impl Editor {
                 }
                 let to = local.clamp(left, right);
                 track.keys[index].at = to;
-                if !property.is_color() {
+                if !time_only && !property.is_color() {
                     track.set_key_value(index, Value::Scalar(range.value(axis, position.y)));
                 }
                 self.note_change(cx);
@@ -1529,9 +1796,10 @@ impl Editor {
         }
     }
 
-    pub(super) fn cue_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn cue_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cues = self.project.sorted();
         let selected = self.selected;
+        let scroll = self.cue_list_scroll.0.borrow().base_handle.clone();
         let selected_row = selected.and_then(|id| {
             cues.iter()
                 .position(|cue| cue.id == id)
@@ -1540,8 +1808,24 @@ impl Editor {
         if self.cue_list_revealed.replace(selected_row) != selected_row
             && let Some((_, index)) = selected_row
         {
-            self.cue_list_scroll
-                .scroll_to_item(index, ScrollStrategy::Center);
+            let height = scroll.bounds().size.height;
+            if height > px(0.0) {
+                let top = px(CUE_ROW_HEIGHT) * index;
+                let origin = -scroll.offset().y;
+                if top < origin || top + px(CUE_ROW_HEIGHT) > origin + height {
+                    self.move_cue_list_scroll(
+                        &scroll,
+                        height / 2.0 - top - px(CUE_ROW_HEIGHT / 2.0),
+                    );
+                    let editor = cx.entity().downgrade();
+                    window.defer(cx, move |window, cx| {
+                        let _ = editor.update(cx, |this, cx| this.ensure_task(window, cx));
+                    });
+                }
+            } else {
+                self.cue_list_scroll
+                    .scroll_to_item(index, ScrollStrategy::Center);
+            }
         }
         let columns = |labels: [&str; 5]| {
             div()
@@ -1573,6 +1857,7 @@ impl Editor {
             .flex()
             .flex_col()
             .bg(rgb(BASE))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.cue_list_motion.set(None)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1621,7 +1906,7 @@ impl Editor {
                             let row = div()
                                 .id(("cue", id))
                                 .w_full()
-                                .h(px(31.0))
+                                .h(px(CUE_ROW_HEIGHT))
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
@@ -1688,6 +1973,32 @@ impl Editor {
                         .flex_1()
                         .min_h_0()
                         .pr(px(16.0))
+                        .child(
+                            canvas(|bounds, _, _| bounds, {
+                                let editor = cx.entity().downgrade();
+                                move |_, bounds: Bounds<Pixels>, window: &mut Window, _| {
+                                    window.on_mouse_event(
+                                        move |event: &ScrollWheelEvent, phase, window, cx| {
+                                            if phase != DispatchPhase::Capture
+                                                || !bounds.contains(&event.position)
+                                            {
+                                                return;
+                                            }
+                                            let _ = editor.update(cx, |this, cx| {
+                                                this.scroll_cue_list(event.delta, &scroll);
+                                                if this.cue_list_motion.get().is_some() {
+                                                    this.ensure_task(window, cx);
+                                                }
+                                                cx.notify();
+                                            });
+                                            cx.stop_propagation();
+                                        },
+                                    );
+                                }
+                            })
+                            .absolute()
+                            .size_full(),
+                        )
                         .child(list)
                         .child(
                             Scrollbar::vertical(&self.cue_list_scroll)
@@ -1695,6 +2006,55 @@ impl Editor {
                         ),
                 )
             })
+    }
+
+    fn move_cue_list_scroll(&self, scroll: &ScrollHandle, to: Pixels) {
+        let from = scroll.offset().y;
+        let to = to.clamp(-scroll.max_offset().height, px(0.0));
+        self.cue_list_motion
+            .set((from != to).then(|| CueListMotion {
+                started: std::time::Instant::now(),
+                from,
+                to,
+            }));
+    }
+
+    fn scroll_cue_list(&self, delta: ScrollDelta, scroll: &ScrollHandle) {
+        let amount = delta.pixel_delta(px(CUE_ROW_HEIGHT)).y;
+        let offset = scroll.offset().y;
+        if delta.precise() {
+            self.cue_list_motion.set(None);
+            scroll.set_offset(point(
+                px(0.0),
+                (offset + amount).clamp(-scroll.max_offset().height, px(0.0)),
+            ));
+        } else {
+            let target = self
+                .cue_list_motion
+                .get()
+                .map_or(offset, |motion| motion.to);
+            self.move_cue_list_scroll(scroll, target + amount);
+        }
+    }
+
+    pub(super) fn tick_cue_list_motion(&self, cx: &mut Context<Self>) {
+        let Some(motion) = self.cue_list_motion.get() else {
+            return;
+        };
+        let progress = (motion.started.elapsed().as_secs_f32() / 0.16).min(1.0);
+        let ease = 1.0 - (1.0 - progress).powi(3);
+        self.cue_list_scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(
+                px(0.0),
+                motion.from + (motion.to - motion.from) * ease,
+            ));
+        if progress == 1.0 {
+            self.cue_list_motion.set(None);
+        }
+        cx.notify();
     }
 }
 
@@ -1725,8 +2085,42 @@ fn reading_speed_cell(id: u64, text: &str, duration: f64) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Axis, GUTTER, View, cue_columns};
+    use super::{Axis, GUTTER, TickScale, View, cue_columns};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn ruler_keeps_one_tick_grid_when_panned() {
+        let view = View {
+            start: 9.6,
+            span: 20.0,
+        };
+        let axis = Axis::new(
+            view,
+            Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(30.0))),
+        );
+        let scale = TickScale::new(axis);
+        assert_eq!(scale.seconds, 2.0);
+        let ticks: Vec<_> = scale.ticks(view).collect();
+        assert_eq!(ticks[0], (10.0, true));
+        assert_eq!(ticks[1], (10.5, false));
+        assert_eq!(ticks.last(), Some(&(29.5, false)));
+        assert_eq!(
+            scale
+                .ticks(View {
+                    start: 10.25,
+                    ..view
+                })
+                .next(),
+            Some((10.5, false)),
+        );
+        assert_eq!(scale.label(60.0).as_ref(), "01:00");
+        let fractional = TickScale {
+            seconds: 0.025,
+            divisions: 5,
+        };
+        assert_eq!(fractional.label(0.025).as_ref(), "0.025s");
+        assert_eq!(fractional.label(60.025).as_ref(), "01:00.025");
+    }
 
     #[test]
     fn cue_overview_merges_intervals_into_screen_columns() {

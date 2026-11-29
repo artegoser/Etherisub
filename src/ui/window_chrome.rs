@@ -46,6 +46,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("file-text"),
     tabler!("folder-open"),
     tabler!("keyframe"),
+    tabler!("keyframe-filled"),
     tabler!("list-details"),
     tabler!("minus"),
     tabler!("player-pause"),

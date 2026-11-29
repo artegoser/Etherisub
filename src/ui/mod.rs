@@ -205,11 +205,13 @@ struct Editor {
     tab: Tab,
     cue_list_scroll: UniformListScrollHandle,
     cue_list_revealed: Cell<Option<(u64, usize)>>,
+    cue_list_motion: Cell<Option<timeline::CueListMotion>>,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
     timeline_viewport: Rc<Cell<Bounds<Pixels>>>,
     timeline_y: Pixels,
+    cue_lanes: Cell<usize>,
     timeline_track_scale: f32,
     timeline_before_fit: Option<View>,
     ruler_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -299,11 +301,13 @@ impl Editor {
             tab: Tab::Timeline,
             cue_list_scroll: UniformListScrollHandle::new(),
             cue_list_revealed: Cell::default(),
+            cue_list_motion: Cell::default(),
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
             timeline_viewport: Rc::default(),
             timeline_y: px(0.0),
+            cue_lanes: Cell::new(1),
             timeline_track_scale: 1.0,
             timeline_before_fit: None,
             ruler_bounds: Rc::default(),
@@ -703,6 +707,9 @@ impl Editor {
     fn toggle_key_at(&mut self, property: Property, time: f64, cx: &mut Context<Self>) {
         let existing = self.key_at_frame(property, time);
         if let Some(cue) = self.cue_mut() {
+            if existing.is_none() && !(cue.start..=cue.end).contains(&time) {
+                return;
+            }
             let local = cue.local(time);
             let value = if property.is_color() {
                 cue.value(property, time)
@@ -712,8 +719,13 @@ impl Editor {
             let track = cue.track_mut(property);
             self.key = if let Some(index) = existing.or_else(|| track.key_at(local)) {
                 track.remove_key(index);
+                debug_log::event(
+                    "keyframe.remove",
+                    format_args!("{property:?} time={time:.6}"),
+                );
                 None
             } else {
+                debug_log::event("keyframe.add", format_args!("{property:?} time={time:.6}"));
                 Some(track.set_key(local, track.translate(value, true)))
             };
             if self.property != property {
@@ -748,15 +760,20 @@ impl Editor {
         ) {
             self.key
         } else {
-            self.key_at_frame(self.property, self.time).or(self.key)
+            self.key
+                .or_else(|| self.key_at_frame(self.property, self.time))
         }
     }
 
-    fn adjacent_key_target(&self, forward: bool) -> Option<(usize, f64)> {
+    fn adjacent_key_target(&self, property: Property, forward: bool) -> Option<(usize, f64)> {
         self.cue().and_then(|cue| {
-            let track = cue.tracks.get(&self.property)?;
-            let anchor = self
-                .graph_key()
+            let track = cue.tracks.get(&property)?;
+            let selected = if property == self.property {
+                self.graph_key()
+            } else {
+                self.key_at_frame(property, self.time)
+            };
+            let anchor = selected
                 .and_then(|index| track.keys.get(index))
                 .map_or(self.time, |key| cue.start + key.at);
             let mut keys = track
@@ -774,7 +791,14 @@ impl Editor {
     }
 
     fn adjacent_key(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((index, time)) = self.adjacent_key_target(forward) {
+        if let Some((index, time)) = self.adjacent_key_target(self.property, forward) {
+            debug_log::event(
+                "keyframe.navigate",
+                format_args!(
+                    "{:?} forward={forward} index={index} time={time:.6}",
+                    self.property
+                ),
+            );
             self.key = Some(index);
             self.seek(time, window, cx);
             self.reveal_time();
@@ -910,6 +934,7 @@ impl Editor {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.tick_cue_list_motion(cx);
         if let Some((started, from, to)) = self.view_transition {
             let fraction = (started.elapsed().as_secs_f64() / 0.14).min(1.0);
             let ease = 1.0 - (1.0 - fraction).powi(3);
@@ -1056,6 +1081,7 @@ impl Editor {
             || self.scrubbing()
             || self.media_job.is_some()
             || self.view_transition.is_some()
+            || self.cue_list_motion.get().is_some()
             || self.loading
             || self.waiting_picture
             || self
@@ -1778,36 +1804,7 @@ impl Editor {
                     cx.notify();
                 }),
             ))
-            .child(
-                div()
-                    .id("animated-properties")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .flex()
-                    .gap(px(4.0))
-                    .children(
-                        self.cue()
-                            .filter(|_| self.tab == Tab::Timeline)
-                            .into_iter()
-                            .flat_map(|cue| cue.tracks.iter())
-                            .filter(|(_, track)| !track.keys.is_empty())
-                            .map(|(&property, _)| {
-                                button(
-                                    property.label(),
-                                    property.label(),
-                                    self.property == property,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.choose_property(property, cx)
-                                    }),
-                                )
-                                .flex_none()
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                            }),
-                    ),
-            )
+            .child(div().flex_1())
             .child(icon_button(
                 "add",
                 "plus",
@@ -1967,7 +1964,7 @@ impl Render for Editor {
                                                                         self.timeline(cx)
                                                                             .into_any_element()
                                                                     } else {
-                                                                        self.cue_list(cx)
+                                                                        self.cue_list(window, cx)
                                                                             .into_any_element()
                                                                     },
                                                                 )

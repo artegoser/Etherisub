@@ -9,15 +9,14 @@ use crate::media::Waveform;
 
 use super::drawing::{fill_rect, label, line, offset};
 use super::timeline::{Axis, GUTTER, View, paint_cue_overview};
-use super::{ACCENT, ACCENT_BG, Editor, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WAVE, button};
+use super::{ACCENT, ACCENT_BG, Editor, LINE, PANEL, PLAYHEAD, TEXT, WAVE, button};
 
 pub(super) const HEIGHT: f32 = 90.0;
-const BOTTOM: f32 = 19.0;
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Mark { start: f64, end: f64 },
-    Boundary { id: u64, left: bool },
+    Mark { click: f64, start: f64, end: f64 },
+    Boundary { id: u64, left: bool, changed: bool },
 }
 
 #[derive(Default)]
@@ -62,7 +61,7 @@ struct SpectrumTexture {
 fn signal_bounds(axis: Axis) -> Bounds<Pixels> {
     Bounds::new(
         point(axis.start_x(), axis.y(0.0)),
-        size(px(axis.width() as f32), px(HEIGHT - BOTTOM)),
+        size(px(axis.width() as f32), px(HEIGHT)),
     )
 }
 
@@ -247,14 +246,7 @@ impl Editor {
             .sorted()
             .into_iter()
             .filter(|cue| cue.end > view.start && cue.start < view.end())
-            .map(|cue| {
-                (
-                    cue.id,
-                    cue.start,
-                    cue.end,
-                    cue.text.lines().next().unwrap_or("").to_owned(),
-                )
-            })
+            .map(|cue| (cue.id, cue.start, cue.end))
             .collect();
         let heading = if self.info.as_ref().is_none_or(|info| !info.audio) {
             "No audio"
@@ -327,68 +319,29 @@ impl Editor {
                                 } else if !show_spectrum {
                                     waveform(axis, &preview, gain, window);
                                 }
-                                let dense = axis.dense_cues(clips.len());
-                                if dense {
+                                let unselected =
+                                    clips.iter().filter(|clip| Some(clip.0) != selected);
+                                if axis.dense_cues(clips.len()) {
+                                    let signal = signal_bounds(axis);
                                     paint_cue_overview(
                                         axis,
-                                        clips
-                                            .iter()
-                                            .filter(|clip| Some(clip.0) != selected)
-                                            .map(|clip| (clip.1, clip.2)),
-                                        axis.y(HEIGHT - BOTTOM + 4.0),
-                                        px(BOTTOM - 8.0),
-                                        0x496171,
+                                        unselected.map(|clip| (clip.1, clip.2)),
+                                        signal.top(),
+                                        signal.size.height,
+                                        rgba(0x88a5b31a),
                                         window,
                                     );
-                                }
-                                let current = clips
-                                    .iter()
-                                    .filter(|clip| !dense && Some(clip.0) != selected)
-                                    .chain(clips.iter().filter(|clip| Some(clip.0) == selected));
-                                for (id, start, end, text) in current {
-                                    let picked = Some(*id) == selected;
-                                    let active = *start <= time && time < *end;
-                                    interval(axis, *start, *end, picked, false, window);
-                                    let left = axis.x(*start).max(axis.start_x());
-                                    let right = axis.x(*end).min(axis.end_x());
-                                    if right - left > px(12.0) {
-                                        let bounds = Bounds::new(
-                                            point(left, axis.y(HEIGHT - BOTTOM)),
-                                            size(right - left, px(BOTTOM)),
-                                        );
-                                        fill_rect(
-                                            window,
-                                            bounds,
-                                            rgb(if picked {
-                                                ACCENT_BG
-                                            } else if active {
-                                                0x213e4c
-                                            } else {
-                                                0x202a33
-                                            }),
-                                        );
-                                        window.with_content_mask(
-                                            Some(ContentMask { bounds }),
-                                            |window| {
-                                                let title = if text.is_empty() {
-                                                    format!("Cue {id}")
-                                                } else {
-                                                    text.clone()
-                                                };
-                                                label(
-                                                    window,
-                                                    cx,
-                                                    offset(bounds.origin, 5.0, 2.0),
-                                                    title,
-                                                    10.0,
-                                                    if picked || active { TEXT } else { MUTED },
-                                                    false,
-                                                );
-                                            },
-                                        );
+                                } else {
+                                    for (_, start, end) in unselected {
+                                        interval(axis, *start, *end, false, false, window);
                                     }
                                 }
-                                if let Some(Drag::Mark { start, end }) = draft {
+                                if let Some((_, start, end)) =
+                                    clips.iter().find(|clip| Some(clip.0) == selected)
+                                {
+                                    interval(axis, *start, *end, true, false, window);
+                                }
+                                if let Some(Drag::Mark { start, end, .. }) = draft {
                                     interval(
                                         axis,
                                         start.min(end),
@@ -403,7 +356,7 @@ impl Editor {
                                     line(
                                         window,
                                         point(x, axis.y(0.0)),
-                                        point(x, axis.y(HEIGHT - BOTTOM)),
+                                        point(x, axis.y(HEIGHT)),
                                         PLAYHEAD,
                                         1.1,
                                     );
@@ -485,23 +438,9 @@ impl Editor {
             return;
         }
         self.focus.focus(window);
-        let at = self.project.snap(axis.time(event.position.x));
+        let click = axis.time(event.position.x);
+        let at = self.project.snap(click);
         let signal = signal_bounds(axis);
-        if event.position.y >= signal.bottom() {
-            if let Some(id) = self
-                .project
-                .sorted()
-                .into_iter()
-                .rev()
-                .find(|cue| cue.contains(at))
-                .map(|cue| cue.id)
-            {
-                self.select(id, true, window, cx);
-            } else {
-                self.clear_cue_selection(cx);
-            }
-            return;
-        }
         if signal.contains(&event.position) {
             if let Some(cue) = self.cue() {
                 let (left, right) = (axis.x(cue.start), axis.x(cue.end));
@@ -513,25 +452,36 @@ impl Editor {
                     None
                 };
                 if let Some(left) = boundary {
-                    self.audio_timeline.drag = Some(Drag::Boundary { id: cue.id, left });
+                    self.audio_timeline.drag = Some(Drag::Boundary {
+                        id: cue.id,
+                        left,
+                        changed: false,
+                    });
                     return;
                 }
             }
-            if event.click_count > 1 {
-                let id = self
-                    .project
-                    .sorted()
-                    .into_iter()
-                    .rev()
-                    .find(|cue| cue.contains(at))
-                    .map(|cue| cue.id);
-                if let Some(id) = id {
-                    self.select(id, true, window, cx);
-                    return;
-                }
+            if event.click_count > 1
+                && let Some(id) = self.audio_cue_at(click)
+            {
+                self.select(id, true, window, cx);
+                return;
             }
-            self.audio_timeline.drag = Some(Drag::Mark { start: at, end: at });
+            self.audio_timeline.drag = Some(Drag::Mark {
+                click,
+                start: at,
+                end: at,
+            });
         }
+    }
+
+    fn audio_cue_at(&self, time: f64) -> Option<u64> {
+        self.project
+            .sorted()
+            .into_iter()
+            .rev()
+            .filter(|cue| cue.contains(time))
+            .max_by_key(|cue| Some(cue.id) == self.selected)
+            .map(|cue| cue.id)
     }
 
     fn audio_end_here(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -542,14 +492,7 @@ impl Editor {
         }
         let at = axis.time(event.position.x);
         if !event.modifiers.shift {
-            self.context_cue = self
-                .project
-                .sorted()
-                .into_iter()
-                .rev()
-                .filter(|cue| cue.contains(at))
-                .max_by_key(|cue| Some(cue.id) == self.selected)
-                .map(|cue| cue.id);
+            self.context_cue = self.audio_cue_at(at);
             if self.context_cue.is_some() {
                 return;
             }
@@ -599,19 +542,33 @@ impl Editor {
             .project
             .snap(axis.time(event.position.x.clamp(axis.start_x(), axis.end_x())));
         match drag {
-            Drag::Mark { start, .. } => {
-                self.audio_timeline.drag = Some(Drag::Mark { start, end: at });
+            Drag::Mark { click, start, .. } => {
+                self.audio_timeline.drag = Some(Drag::Mark {
+                    click,
+                    start,
+                    end: at,
+                });
                 cx.notify();
             }
-            Drag::Boundary { id, left } => {
+            Drag::Boundary { id, left, .. } => {
                 let frame = 1.0 / self.project.fps;
                 if let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id) {
-                    if left {
-                        cue.start = at.min((cue.end - frame).max(0.0));
+                    let (edge, time) = if left {
+                        let time = at.min((cue.end - frame).max(0.0));
+                        (&mut cue.start, time)
                     } else {
-                        cue.end = at.max(cue.start + frame);
+                        let time = at.max(cue.start + frame);
+                        (&mut cue.end, time)
+                    };
+                    if *edge != time {
+                        *edge = time;
+                        self.audio_timeline.drag = Some(Drag::Boundary {
+                            id,
+                            left,
+                            changed: true,
+                        });
+                        self.note_change(cx);
                     }
-                    self.note_change(cx);
                 }
             }
         }
@@ -619,25 +576,23 @@ impl Editor {
 
     pub(super) fn finish_audio_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.audio_timeline.drag.take() {
-            Some(Drag::Mark { start, end }) if (end - start).abs() * self.project.fps >= 0.99 => {
+            Some(Drag::Mark { start, end, .. })
+                if (end - start).abs() * self.project.fps >= 0.99 =>
+            {
                 let id = self.project.add(start.min(end), start.max(end), "");
                 self.select(id, false, window, cx);
                 self.note_change(cx);
             }
-            Some(Drag::Mark { start, .. }) => {
-                if let Some(id) = self
-                    .project
-                    .sorted()
-                    .into_iter()
-                    .rev()
-                    .find(|cue| cue.contains(start))
-                    .map(|cue| cue.id)
-                {
-                    self.select(id, false, window, cx);
+            Some(Drag::Mark { click, .. }) => {
+                if let Some(id) = self.audio_cue_at(click) {
+                    self.select(id, true, window, cx);
                 } else {
                     self.clear_cue_selection(cx);
                 }
             }
+            Some(Drag::Boundary {
+                id, changed: false, ..
+            }) => self.select(id, true, window, cx),
             _ => {}
         }
     }

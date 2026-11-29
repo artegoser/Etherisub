@@ -6,9 +6,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::{Disableable, Sizable};
 
-use super::{
-    ACCENT, ACCENT_BG, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, button, icon,
-};
+use super::{ACCENT, ACCENT_BG, Editor, LINE, MONO, MUTED, PANEL, TEXT, button, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -480,7 +478,6 @@ impl Editor {
                     ),
                 )
                 .child(self.alignment_controls(cue, cx))
-                .child(self.keyframe_controls(cx))
                 .child(
                     section("Transform").children(
                         [Property::X, Property::Y, Property::Width]
@@ -712,83 +709,17 @@ impl Editor {
             ))
     }
 
-    fn keyframe_controls(&self, cx: &mut Context<Self>) -> Div {
-        let key_here = self.key_at_frame(self.property, self.time).is_some();
-        let button = |id, glyph, label, color| {
-            Button::new(id)
+    fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.property == property;
+        let key_here = self.key_at_frame(property, self.time).is_some();
+        let toggle_enabled = key_here || (cue.start..=cue.end).contains(&self.time);
+        let key_button = |action, glyph, label, color| {
+            Button::new((action, property as usize))
                 .small()
                 .ghost()
                 .icon(icon(glyph).text_color(rgb(color)))
                 .tooltip(label)
         };
-        section("Keyframes").child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(MUTED))
-                        .child(self.property.label()),
-                )
-                .child(
-                    button(
-                        "previous-keyframe",
-                        "player-track-prev",
-                        "Previous keyframe (Alt+Left)",
-                        MUTED,
-                    )
-                    .disabled(self.adjacent_key_target(false).is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.adjacent_key(false, window, cx)),
-                    ),
-                )
-                .child(
-                    button(
-                        "toggle-keyframe",
-                        "keyframe",
-                        if key_here {
-                            "Remove keyframe at playhead"
-                        } else {
-                            "Add keyframe at playhead"
-                        },
-                        if key_here { PLAYHEAD } else { MUTED },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_key(this.property, cx))),
-                )
-                .child(
-                    button(
-                        "next-keyframe",
-                        "player-track-next",
-                        "Next keyframe (Alt+Right)",
-                        MUTED,
-                    )
-                    .disabled(self.adjacent_key_target(true).is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.adjacent_key(true, window, cx)),
-                    ),
-                )
-                .child(
-                    button(
-                        "remove-keyframe",
-                        "trash",
-                        "Remove selected keyframe",
-                        MUTED,
-                    )
-                    .disabled(self.graph_key().is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_selected_key(cx))),
-                ),
-        )
-    }
-
-    fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.property == property;
-        let keys = cue.tracks.get(&property);
-        let key_here = self.key_at_frame(property, self.time).is_some();
-        let keyed = keys.is_some_and(|track| !track.keys.is_empty());
         let unit = if property.is_percent() {
             "%"
         } else if matches!(property, Property::Size | Property::Outline) {
@@ -807,7 +738,8 @@ impl Editor {
                 .into_any_element()
         } else {
             div()
-                .w(px(112.0))
+                .w(px(90.0))
+                .min_w(px(58.0))
                 .child(
                     self.inspector
                         .input(Field::Value(property))
@@ -844,40 +776,60 @@ impl Editor {
             .child(field)
             .child(
                 div()
-                    .id(("property-key", property as usize))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .w(px(31.0))
-                    .h(px(28.0))
                     .flex_none()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(FIELD)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window);
-                        this.toggle_key(property, cx);
-                    }))
                     .child(
-                        canvas(
-                            |bounds, _, _| bounds.center(),
-                            move |_, center, window, _| {
-                                let color = if key_here || keyed { ACCENT } else { MUTED };
-                                if key_here {
-                                    super::drawing::diamond(window, center, 5.0, color);
-                                } else {
-                                    let d = |x, y| center + point(px(x), px(y));
-                                    for (a, b) in [
-                                        (d(0.0, -5.0), d(5.0, 0.0)),
-                                        (d(5.0, 0.0), d(0.0, 5.0)),
-                                        (d(0.0, 5.0), d(-5.0, 0.0)),
-                                        (d(-5.0, 0.0), d(0.0, -5.0)),
-                                    ] {
-                                        super::drawing::line(window, a, b, color, 1.0);
-                                    }
-                                }
-                            },
+                        key_button(
+                            "previous-key",
+                            "player-track-prev",
+                            "Previous keyframe",
+                            MUTED,
                         )
-                        .size_full(),
+                        .disabled(self.adjacent_key_target(property, false).is_none())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                if this.property != property {
+                                    this.choose_property(property, cx);
+                                }
+                                this.adjacent_key(false, window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        key_button(
+                            "toggle-key",
+                            if key_here {
+                                "keyframe-filled"
+                            } else {
+                                "keyframe"
+                            },
+                            if key_here {
+                                "Remove keyframe at playhead"
+                            } else {
+                                "Add keyframe at playhead"
+                            },
+                            MUTED,
+                        )
+                        .disabled(!toggle_enabled)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                this.toggle_key(property, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        key_button("next-key", "player-track-next", "Next keyframe", MUTED)
+                            .disabled(self.adjacent_key_target(property, true).is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                if this.property != property {
+                                    this.choose_property(property, cx);
+                                }
+                                this.adjacent_key(true, window, cx);
+                            })),
                     ),
             )
     }
