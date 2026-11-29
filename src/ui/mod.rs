@@ -1825,6 +1825,9 @@ impl Render for Editor {
             && matches!(window.window_decorations(), Decorations::Client { .. });
         let paddings = window_paddings(window);
         let viewport = window.viewport_size();
+        let border_uses_restore_size = client_title_bar
+            && (window.is_maximized() || window.is_fullscreen())
+            && window.window_bounds().get_bounds().size != viewport;
         let width = f32::from(viewport.width - paddings.left - paddings.right);
         let compact = width < 1050.0;
         let title_height = if client_title_bar {
@@ -1867,10 +1870,9 @@ impl Render for Editor {
             .relative()
             .flex()
             .flex_col()
-            // Keep the native border out of content hit tests. On Wayland it
-            // still has the restore bounds when the window is maximized.
-            .occlude()
-            .cursor_default()
+            .when(border_uses_restore_size, |content| {
+                content.block_mouse_except_scroll()
+            })
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_size(px(13.0))
