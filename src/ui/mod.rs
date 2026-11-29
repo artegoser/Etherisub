@@ -4,6 +4,7 @@ mod drawing;
 mod inspector;
 mod preview;
 mod timeline;
+mod window_chrome;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{Root, Sizable, Theme, ThemeMode};
+use gpui_component::{
+    Root, Sizable, TITLE_BAR_HEIGHT, Theme, ThemeMode, TitleBar, window_paddings,
+};
 
 use crate::formats::{self, Format};
 use crate::media::{self, Media};
@@ -36,50 +39,57 @@ const FONT: &str = "Inter";
 const MONO: &str = "monospace";
 
 pub fn run(path: Option<PathBuf>) {
-    Application::new().run(move |cx| {
-        gpui_component::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        let theme = Theme::global_mut(cx);
-        theme.font_family = FONT.into();
-        theme.colors.background = rgb(PANEL).into();
-        theme.colors.foreground = rgb(TEXT).into();
-        theme.colors.border = rgb(LINE).into();
-        theme.colors.input = rgb(LINE).into();
-        theme.colors.primary = rgb(ACCENT).into();
-        theme.colors.ring = rgb(ACCENT).into();
-        theme.colors.selection = rgb(ACCENT_BG).into();
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Etherisub".into()),
+    Application::new()
+        .with_assets(window_chrome::WindowIcons)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            let theme = Theme::global_mut(cx);
+            theme.font_family = FONT.into();
+            theme.colors.background = rgb(PANEL).into();
+            theme.colors.foreground = rgb(TEXT).into();
+            theme.colors.border = rgb(LINE).into();
+            theme.colors.input = rgb(LINE).into();
+            theme.colors.primary = rgb(ACCENT).into();
+            theme.colors.ring = rgb(ACCENT).into();
+            theme.colors.selection = rgb(ACCENT_BG).into();
+            theme.colors.title_bar = rgb(PANEL).into();
+            theme.colors.title_bar_border = rgb(LINE).into();
+            theme.colors.window_border = rgb(LINE).into();
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Etherisub".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1360.0), px(880.0)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(880.0), px(620.0))),
+                app_id: Some("com.artegoser.Etherisub".into()),
+                // GNOME Wayland relies on clients to provide window decorations.
+                window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
                 ..Default::default()
-            }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1360.0), px(880.0)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(880.0), px(620.0))),
-            app_id: Some("com.artegoser.Etherisub".into()),
-            ..Default::default()
-        };
-        let result = cx.open_window(options, move |window, cx| {
-            window.set_rem_size(px(13.0));
-            let editor = cx.new(|cx| Editor::new(path, window, cx));
-            cx.new(|cx| Root::new(editor, window, cx))
+            };
+            let result = cx.open_window(options, move |window, cx| {
+                window.set_rem_size(px(13.0));
+                let editor = cx.new(|cx| Editor::new(path, window, cx));
+                cx.new(|cx| Root::new(editor, window, cx))
+            });
+            if let Err(error) = result {
+                eprintln!("Open Etherisub: {error:#}");
+                cx.quit();
+            } else {
+                cx.activate(true);
+            }
         });
-        if let Err(error) = result {
-            eprintln!("Open Etherisub: {error:#}");
-            cx.quit();
-        } else {
-            cx.activate(true);
-        }
-    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -863,7 +873,7 @@ impl Editor {
         window.prevent_default();
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, client_title_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_component::button::Button;
         use gpui_component::button::ButtonVariants;
         use gpui_component::menu::DropdownMenu;
@@ -908,14 +918,17 @@ impl Editor {
             .bg(rgb(BASE))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(
-                div()
-                    .text_color(rgb(ACCENT))
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(16.0))
-                    .child("Etherisub"),
-            )
-            .child(div().h(px(18.0)).w(px(1.0)).bg(rgb(LINE)).mx(px(6.0)))
+            .when(!client_title_bar, |header| {
+                header
+                    .child(
+                        div()
+                            .text_color(rgb(ACCENT))
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(16.0))
+                            .child("Etherisub"),
+                    )
+                    .child(div().h(px(18.0)).w(px(1.0)).bg(rgb(LINE)).mx(px(6.0)))
+            })
             .child(
                 div()
                     .flex_1()
@@ -1098,8 +1111,16 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().width < px(1050.0);
-        let height: f32 = window.viewport_size().height.into();
+        let client_title_bar = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. });
+        let paddings = window_paddings(window);
+        let viewport = window.viewport_size();
+        let compact = viewport.width - paddings.left - paddings.right < px(1050.0);
+        let mut height = viewport.height - paddings.top - paddings.bottom;
+        if client_title_bar {
+            height -= TITLE_BAR_HEIGHT;
+        }
+        let height: f32 = height.into();
         let preview_height = ((height - 70.0) * 5.0 / 9.0 - 42.0)
             .min(height - 426.0)
             .max(165.0);
@@ -1146,7 +1167,17 @@ impl Render for Editor {
                 this.move_timeline(event.position, window, cx);
                 this.move_audio_drag(event.position, window, cx);
             }))
-            .child(self.header(cx))
+            .when(client_title_bar, |editor| {
+                editor.child(
+                    TitleBar::new().child(
+                        div()
+                            .text_color(rgb(TEXT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Etherisub"),
+                    ),
+                )
+            })
+            .child(self.header(client_title_bar, cx))
             .child(
                 div()
                     .flex()
