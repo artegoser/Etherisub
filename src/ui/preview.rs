@@ -9,7 +9,16 @@ const BLACK: u32 = 0x090a0d;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
 const ZOOM_STEP: f32 = 1.10;
-const WHEEL_ZOOM_PER_PIXEL: f32 = 0.0025;
+const WHEEL_LINES_PER_DOUBLE: f32 = 12.0; // Four standard three-line notches.
+const TRACKPAD_PIXELS_PER_DOUBLE: f32 = 150.0;
+
+fn wheel_zoom(delta: ScrollDelta) -> f32 {
+    match delta {
+        ScrollDelta::Lines(lines) => lines.y / WHEEL_LINES_PER_DOUBLE,
+        ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / TRACKPAD_PIXELS_PER_DOUBLE,
+    }
+    .exp2()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Camera {
@@ -39,17 +48,12 @@ impl Camera {
         self.center = point(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0));
     }
 
-    fn zoom_at(
-        &mut self,
-        factor: f32,
-        anchor: Point<Pixels>,
-        stage: Point<Pixels>,
-        frame: Bounds<Pixels>,
-    ) {
+    fn zoom_at(&mut self, factor: f32, anchor: Point<Pixels>, raster: Bounds<Pixels>) {
+        let frame = self.frame(raster);
         let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let scale = zoom / self.zoom;
         let from_frame = anchor - frame.origin;
-        let from_stage = anchor - stage;
+        let from_stage = anchor - raster.center();
         self.set_center(point(
             from_frame.x / frame.size.width - from_stage.x / (frame.size.width * scale),
             from_frame.y / frame.size.height - from_stage.y / (frame.size.height * scale),
@@ -364,6 +368,13 @@ fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
 }
 
 impl Editor {
+    fn preview_ratio(&self) -> f32 {
+        self.info.as_ref().filter(|info| info.video).map_or(
+            self.project.width as f32 / self.project.height as f32,
+            |info| info.width as f32 / info.height as f32,
+        )
+    }
+
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut captions: Vec<_> = self
             .project
@@ -383,13 +394,7 @@ impl Editor {
         let ink = self.inline_ink.clone();
         let time = self.time;
         let height = self.project.height;
-        let ratio = self
-            .info
-            .as_ref()
-            .filter(|info| info.video)
-            .map_or(self.project.width as f32 / height as f32, |info| {
-                info.width as f32 / info.height as f32
-            });
+        let ratio = self.preview_ratio();
         let picture = self.picture.clone();
         let selected = if self.clock.is_none() {
             self.selected
@@ -443,18 +448,12 @@ impl Editor {
             })
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_preview_pan))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
-            .on_scroll_wheel(
-                cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
-                    if !empty && !loading {
-                        let mut event = event.clone();
-                        if let ScrollDelta::Lines(delta) = &mut event.delta {
-                            let step = ZOOM_STEP.ln() / (34.0 * WHEEL_ZOOM_PER_PIXEL);
-                            delta.y = delta.y.clamp(-step, step);
-                        }
-                        this.wheel(&event, window, cx, px(34.0), Self::scroll_preview);
-                    }
-                }),
-            )
+            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                if !empty && !loading {
+                    this.zoom_preview(wheel_zoom(event.delta), event.position, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 canvas(
                     move |bounds, window, _| {
@@ -640,14 +639,6 @@ impl Editor {
             )
     }
 
-    fn scroll_preview(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let amount = f32::from(event.delta.pixel_delta(px(34.0)).y);
-        let limit = ZOOM_STEP.ln();
-        let factor = (amount * WHEEL_ZOOM_PER_PIXEL).clamp(-limit, limit).exp();
-        self.zoom_preview(factor, event.position, cx);
-        cx.stop_propagation();
-    }
-
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
@@ -721,10 +712,10 @@ impl Editor {
     }
 
     fn zoom_preview(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
-        let frame = self.preview_bounds.get();
-        if frame.size.width > px(0.0) && frame.size.height > px(0.0) {
+        let area = self.preview_area.get();
+        if factor != 1.0 && area.size.width > px(0.0) && area.size.height > px(0.0) {
             self.camera
-                .zoom_at(factor, anchor, self.preview_area.get().center(), frame);
+                .zoom_at(factor, anchor, fit(area, self.preview_ratio()));
             cx.notify();
         }
     }
@@ -1038,22 +1029,36 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::Camera;
-    use gpui::{Bounds, point, px, size};
+    use super::{Camera, wheel_zoom};
+    use gpui::{Bounds, ScrollDelta, point, px, size};
 
     #[test]
     fn zoom_keeps_the_image_point_under_the_pointer() {
         let fitted = Bounds::new(point(px(100.0), px(50.0)), size(px(800.0), px(450.0)));
         let cursor = point(px(320.0), px(260.0));
         let mut camera = Camera::default();
-        camera.zoom_at(2.0, cursor, fitted.center(), camera.frame(fitted));
+        let notch = wheel_zoom(ScrollDelta::Lines(point(0.0, 3.0)));
+        for _ in 0..4 {
+            camera.zoom_at(notch, cursor, fitted);
+        }
         let zoomed = camera.frame(fitted);
-        assert_eq!(zoomed.size.width, px(1600.0));
+        assert!((zoomed.size.width - px(1600.0)).abs() < px(0.01));
         let x_before = (cursor.x - fitted.left()) / fitted.size.width;
         let x_after = (cursor.x - zoomed.left()) / zoomed.size.width;
         let y_before = (cursor.y - fitted.top()) / fitted.size.height;
         let y_after = (cursor.y - zoomed.top()) / zoomed.size.height;
         assert!((x_before - x_after).abs() < 1e-6);
         assert!((y_before - y_after).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_zoom_is_proportional_and_reversible() {
+        let up = wheel_zoom(ScrollDelta::Lines(point(0.0, 3.0)));
+        let down = wheel_zoom(ScrollDelta::Lines(point(0.0, -3.0)));
+        assert!((up * down - 1.0).abs() < 1e-6);
+        let trackpad = wheel_zoom(ScrollDelta::Pixels(point(px(0.0), px(150.0))));
+        let trackpad_half = wheel_zoom(ScrollDelta::Pixels(point(px(0.0), px(75.0))));
+        assert_eq!(trackpad, 2.0);
+        assert!((trackpad_half.powi(2) - trackpad).abs() < 1e-6);
     }
 }
