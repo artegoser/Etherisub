@@ -4,12 +4,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
-use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::DropdownMenu;
 
 use crate::matroska::{self, SubtitleFormat, Track};
 use crate::video_export;
 
+use super::window_chrome::toolbar_button;
 use super::{Editor, MUTED, TEXT, button, file_picker, icon, unsaved};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -80,11 +80,7 @@ impl Editor {
         let selected = self.embedded.as_ref().map(|track| track.index);
         let target = cx.entity().downgrade();
         Some(
-            Button::new("tracks")
-                .icon(icon("list-details"))
-                .label("Tracks")
-                .small()
-                .ghost()
+            toolbar_button("tracks", "list-details", "Tracks", cx)
                 .dropdown_menu(move |mut menu, _, _| {
                     for track in &tracks {
                         let target = target.clone();

@@ -1261,19 +1261,14 @@ impl Editor {
     }
 
     fn header(&self, client_title_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_component::button::Button;
-        use gpui_component::button::ButtonVariants;
         use gpui_component::menu::DropdownMenu;
+        use window_chrome::toolbar_button;
         let embedded = self.embedded.is_some();
         let can_render =
             self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
         let target = cx.entity().downgrade();
-        let export = Button::new("export")
-            .label("Export")
-            .icon(icon("download"))
-            .small()
-            .ghost()
-            .dropdown_menu(move |mut menu, _, _| {
+        let export = toolbar_button("export", "download", "Export", cx).dropdown_menu(
+            move |mut menu, _, _| {
                 for (label, format) in [
                     ("Project (.ether)", Format::Project),
                     ("SubRip (.srt)", Format::Srt),
@@ -1322,7 +1317,8 @@ impl Editor {
                     );
                 }
                 menu
-            });
+            },
+        );
         let name = self
             .path
             .as_deref()
@@ -1376,38 +1372,33 @@ impl Editor {
                     .child(title),
             )
             .child(
-                Button::new("media")
-                    .icon(icon("folder-open"))
-                    .label("Open media")
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
+                toolbar_button("media", "folder-open", "Open media", cx).on_click(cx.listener(
+                    |this, _, window, cx| {
                         this.open_dialog(Open::Media, window, cx);
-                    })),
+                    },
+                )),
             )
             .child(
-                Button::new("open")
-                    .icon(icon("file-text"))
-                    .label("Open subtitles")
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
+                toolbar_button("open", "file-text", "Open subtitles", cx).on_click(cx.listener(
+                    |this, _, window, cx| {
                         this.open_dialog(Open::Project, window, cx);
-                    })),
+                    },
+                )),
             )
             .child(
-                Button::new("save")
-                    .icon(icon("device-floppy"))
-                    .label(if embedded {
+                toolbar_button(
+                    "save",
+                    "device-floppy",
+                    if embedded {
                         "Save track"
                     } else {
                         "Save project"
-                    })
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save(Save::Project, window, cx);
-                    })),
+                    },
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.save(Save::Project, window, cx);
+                })),
             )
             .children(self.tracks_menu(cx))
             .child(export)

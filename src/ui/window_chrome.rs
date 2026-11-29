@@ -1,7 +1,10 @@
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Result, SharedString};
-use gpui_component::Icon;
+use gpui::{App, AssetSource, ParentElement, Result, SharedString, Styled, div, px, rgb};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_component::{Icon, Sizable};
+
+use super::{FIELD, LINE, MUTED, PANEL, TEXT};
 
 pub(super) struct Icons;
 
@@ -65,6 +68,32 @@ const ICONS: &[(&str, &[u8])] = &[
 
 pub(super) fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("tabler/{name}.svg"))
+}
+
+pub(super) fn toolbar_button(
+    id: &'static str,
+    glyph: &str,
+    label: &'static str,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .small()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(PANEL).into())
+                .foreground(rgb(TEXT).into())
+                .hover(rgb(FIELD).into())
+                .active(rgb(LINE).into()),
+        )
+        .icon(icon(glyph).text_color(rgb(MUTED)))
+        // Pin the label color across GPUI Component's button hover states.
+        .child(
+            div()
+                .flex_none()
+                .text_color(rgb(TEXT))
+                .line_height(px(13.0))
+                .child(label),
+        )
 }
 
 impl AssetSource for Icons {
