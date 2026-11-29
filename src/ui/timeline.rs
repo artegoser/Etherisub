@@ -90,6 +90,56 @@ impl Axis {
             size(px(self.width() as f32), self.bounds.size.height),
         )
     }
+
+    pub(super) fn dense_cues(self, count: usize) -> bool {
+        count as f64 * 12.0 > self.width()
+    }
+}
+
+pub(super) fn paint_cue_overview(
+    axis: Axis,
+    intervals: impl Iterator<Item = (f64, f64)>,
+    y: Pixels,
+    height: Pixels,
+    color: u32,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::fill();
+    for (left, right) in cue_columns(axis, intervals) {
+        path.move_to(point(left, y));
+        path.line_to(point(right, y));
+        path.line_to(point(right, y + height));
+        path.line_to(point(left, y + height));
+        path.close();
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
+fn cue_columns(axis: Axis, intervals: impl Iterator<Item = (f64, f64)>) -> Vec<(Pixels, Pixels)> {
+    let mut columns: Vec<(Pixels, Pixels)> = Vec::new();
+    let start = axis.start_x();
+    let limit = start + px(axis.width() as f32);
+    // Snap sorted intervals to screen columns, then merge overlapping rectangles.
+    let column = px(4.0);
+    for (a, b) in intervals {
+        let left = start + column * ((axis.x(a) - start) / column).floor();
+        let right = start + column * ((axis.x(b) - start) / column).ceil();
+        let left = left.max(start);
+        let right = right.max(left + column).min(limit);
+        if left >= right {
+            continue;
+        }
+        if let Some(previous) = columns.last_mut()
+            && left <= previous.1
+        {
+            previous.1 = previous.1.max(right);
+        } else {
+            columns.push((left, right));
+        }
+    }
+    columns
 }
 
 #[derive(Clone)]
@@ -714,19 +764,43 @@ impl Editor {
                             |window| {
                                 grid(axis, window);
                                 let selected_id = selected.as_ref().map(|cue| cue.id);
-                                for clip in visible
-                                    .iter()
-                                    .filter(|clip| Some(clip.id) != selected_id)
-                                    .chain(
-                                        visible.iter().filter(|clip| Some(clip.id) == selected_id),
-                                    )
+                                let unselected =
+                                    visible.iter().filter(|clip| Some(clip.id) != selected_id);
+                                if axis.dense_cues(visible.len()) {
+                                    for lane in 0..CUE_LANES {
+                                        paint_cue_overview(
+                                            axis,
+                                            unselected
+                                                .clone()
+                                                .filter(|clip| clip.lane == lane)
+                                                .map(|clip| (clip.start, clip.end)),
+                                            axis.y(6.0 + lane as f32 * LANE),
+                                            px(LANE - 9.0),
+                                            0x496171,
+                                            window,
+                                        );
+                                    }
+                                } else {
+                                    for clip in unselected {
+                                        cue_rect(
+                                            window,
+                                            cx,
+                                            clip_bounds(axis, clip),
+                                            clip,
+                                            false,
+                                            false,
+                                        );
+                                    }
+                                }
+                                if let Some(clip) =
+                                    visible.iter().find(|clip| Some(clip.id) == selected_id)
                                 {
                                     cue_rect(
                                         window,
                                         cx,
                                         clip_bounds(axis, clip),
                                         clip,
-                                        Some(clip.id) == selected_id,
+                                        true,
                                         false,
                                     );
                                 }
@@ -1235,4 +1309,38 @@ fn selected_for_buttons(editor: &Editor) -> bool {
         .cue()
         .and_then(|cue| cue.tracks.get(&editor.property))
         .is_some_and(|track| !track.keys.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Axis, GUTTER, View, cue_columns};
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn cue_overview_merges_intervals_into_screen_columns() {
+        let axis = Axis {
+            view: View {
+                start: 0.0,
+                span: 1000.0,
+            },
+            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(GUTTER + 100.0), px(90.0))),
+        };
+        let intervals = (0..500).map(|i| (f64::from(i) * 2.0, f64::from(i) * 2.0 + 1.0));
+        assert_eq!(
+            cue_columns(axis, intervals),
+            vec![(axis.start_x(), axis.bounds.right())],
+        );
+        let start = axis.start_x();
+        assert_eq!(
+            cue_columns(
+                axis,
+                [(-5.0, 30.0), (200.0, 210.0), (990.0, 1020.0)].into_iter()
+            ),
+            vec![
+                (start, start + px(4.0)),
+                (start + px(20.0), start + px(24.0)),
+                (start + px(96.0), axis.bounds.right())
+            ],
+        );
+    }
 }

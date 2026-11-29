@@ -8,7 +8,7 @@ use gpui_component::menu::ContextMenuExt;
 use crate::media::Waveform;
 
 use super::drawing::{fill_rect, label, line, offset};
-use super::timeline::{Axis, GUTTER, View};
+use super::timeline::{Axis, GUTTER, View, paint_cue_overview};
 use super::{ACCENT, ACCENT_BG, Editor, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WAVE, button};
 
 const HEIGHT: f32 = 90.0;
@@ -329,9 +329,23 @@ impl Editor {
                                 } else if !show_spectrum {
                                     waveform(axis, &preview, gain, window);
                                 }
+                                let dense = axis.dense_cues(clips.len());
+                                if dense {
+                                    paint_cue_overview(
+                                        axis,
+                                        clips
+                                            .iter()
+                                            .filter(|clip| Some(clip.0) != selected)
+                                            .map(|clip| (clip.1, clip.2)),
+                                        axis.y(HEIGHT - BOTTOM + 4.0),
+                                        px(BOTTOM - 8.0),
+                                        0x496171,
+                                        window,
+                                    );
+                                }
                                 let current = clips
                                     .iter()
-                                    .filter(|clip| Some(clip.0) != selected)
+                                    .filter(|clip| !dense && Some(clip.0) != selected)
                                     .chain(clips.iter().filter(|clip| Some(clip.0) == selected));
                                 for (id, start, end, text) in current {
                                     let picked = Some(*id) == selected;
