@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui::{prelude::*, *};
 use gpui_component::IndexPath;
 use gpui_component::button::{Button, ButtonVariants};
@@ -6,11 +8,15 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::{Disableable, Sizable};
 
+use super::pointer_motion::PointerMotion;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::{ACCENT, ACCENT_BG, BASE, Editor, LINE, MONO, MUTED, PANEL, TEXT, button, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
+const FORM_PADDING: f32 = 12.0;
+const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
+pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
 const VALUE_WIDTH: f32 = 82.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +49,12 @@ impl SelectItem for FontFamily {
     }
 }
 
+struct ValueDrag {
+    property: Property,
+    cue: u64,
+    value: f64,
+}
+
 pub struct Inspector {
     inputs: Vec<(Field, Entity<InputState>)>,
     font: Entity<SelectState<SearchableVec<FontFamily>>>,
@@ -52,9 +64,20 @@ pub struct Inspector {
     advanced: bool,
     scroll: ScrollHandle,
     thumb: ScrollThumb,
+    value_drag: Option<ValueDrag>,
+    pointer: PointerMotion,
+    pointer_poll: Option<Task<()>>,
 }
 
 impl Inspector {
+    pub(super) fn scrubbing(&self) -> bool {
+        self.value_drag.is_some()
+    }
+
+    pub(super) fn hides_cursor(&self) -> bool {
+        self.pointer.hides_cursor()
+    }
+
     pub(super) fn cancel_scroll_drag(&self) {
         self.thumb.cancel();
     }
@@ -182,6 +205,9 @@ impl Inspector {
             advanced: false,
             scroll: ScrollHandle::new(),
             thumb: Default::default(),
+            value_drag: None,
+            pointer: PointerMotion::default(),
+            pointer_poll: None,
         }
     }
 
@@ -278,6 +304,113 @@ impl Inspector {
 }
 
 impl Editor {
+    fn begin_property_scrub(
+        &mut self,
+        property: Property,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cue().is_none() {
+            return;
+        }
+        if self.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
+        let cue = self.cue().unwrap();
+        self.inspector.value_drag = Some(ValueDrag {
+            property,
+            cue: cue.id,
+            value: cue.sample(property, self.time),
+        });
+        self.focus.focus(window);
+        self.choose_property(property, cx);
+        let relative = self.inspector.pointer.start(window, event.position);
+        crate::debug_log::event(
+            "scrub.start",
+            format_args!("{property:?} relative={relative}"),
+        );
+        if relative {
+            self.inspector.pointer_poll = Some(cx.spawn_in(window, async move |editor, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(8))
+                        .await;
+                    let keep_polling = editor.update_in(cx, |editor, window, cx| {
+                        if let Some(delta) = editor.inspector.pointer.poll() {
+                            editor.apply_property_scrub(delta, window, cx);
+                            true
+                        } else {
+                            editor.finish_property_scrub(window, cx);
+                            false
+                        }
+                    });
+                    if !matches!(keep_polling, Ok(true)) {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+
+    pub(super) fn move_property_scrub(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.inspector.scrubbing() {
+            return;
+        }
+        if event.pressed_button == Some(MouseButton::Left) {
+            let delta = self.inspector.pointer.motion(event.position);
+            self.apply_property_scrub(delta, window, cx);
+        } else {
+            self.finish_property_scrub(window, cx);
+        }
+    }
+
+    fn apply_property_scrub(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.inspector.value_drag.as_mut() else {
+            return;
+        };
+        if delta == 0.0 || self.selected != Some(drag.cue) {
+            return;
+        }
+        let property = drag.property;
+        let step = if property.is_percent() {
+            0.0025
+        } else if matches!(property, Property::ShearX | Property::ShearY) {
+            0.01
+        } else {
+            0.25
+        };
+        let next = property.clamp(drag.value + delta * step);
+        if next == drag.value {
+            return;
+        }
+        drag.value = next;
+        crate::debug_log::event("scrub.value", format_args!("{property:?} {next:.3}"));
+        self.set_value(property, next, cx);
+        self.inspector
+            .sync(self.cue(), self.time, false, window, cx);
+    }
+
+    pub(super) fn finish_property_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspector.scrubbing() {
+            if let Some(delta) = self.inspector.pointer.poll() {
+                self.apply_property_scrub(delta, window, cx);
+            }
+            self.inspector.value_drag = None;
+            self.inspector.pointer.finish();
+            self.inspector.pointer_poll = None;
+            self.finish_history();
+            cx.notify();
+        }
+    }
+
     fn commit_field(
         &mut self,
         field: Field,
@@ -432,8 +565,8 @@ impl Editor {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.inspector.scroll)
-                .p(px(12.0))
-                .pr(px(THUMB_TARGET + 4.0))
+                .p(px(FORM_PADDING))
+                .pr(px(SCROLL_PADDING))
                 .child(
                     div()
                         .w_full()
@@ -825,7 +958,17 @@ impl Editor {
         };
         let unit = if property.is_percent() {
             "%"
-        } else if matches!(property, Property::Size | Property::Outline) {
+        } else if matches!(
+            property,
+            Property::Size
+                | Property::Outline
+                | Property::OutlineX
+                | Property::OutlineY
+                | Property::ShadowX
+                | Property::ShadowY
+                | Property::Spacing
+                | Property::Blur
+        ) {
             "px"
         } else if matches!(
             property,
@@ -845,7 +988,29 @@ impl Editor {
                 .input(Field::Value(property))
                 .small()
                 .w_full()
-                .suffix(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(unit))
+                .suffix(
+                    div()
+                        .id(("scrub-value", property as usize))
+                        .flex()
+                        .items_center()
+                        .h(px(20.0))
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .hover(|style| style.text_color(rgb(ACCENT)))
+                        .when_else(
+                            unit.is_empty(),
+                            |suffix| suffix.child(icon("arrows-move").size(px(11.0))),
+                            |suffix| suffix.child(unit),
+                        )
+                        .capture_any_mouse_down(cx.listener(
+                            move |this, event: &MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Left {
+                                    this.begin_property_scrub(property, event, window, cx);
+                                }
+                            },
+                        )),
+                )
                 .into_any_element()
         };
         div()

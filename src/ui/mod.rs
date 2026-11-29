@@ -6,6 +6,8 @@ mod history;
 mod inline_text;
 mod inspector;
 mod media_workflows;
+mod pane_cursor;
+mod pointer_motion;
 mod preview;
 mod scrolling;
 mod timeline;
@@ -391,6 +393,7 @@ impl Editor {
                 editor.finish_history();
             }
             if !window.is_window_active() {
+                editor.finish_property_scrub(window, cx);
                 editor.cue_range = None;
                 editor.wheel_scroll.cancel();
                 editor.cue_list_thumb.cancel();
@@ -424,6 +427,7 @@ impl Editor {
         if self.preview_drag.is_none()
             && self.timeline_drag.is_none()
             && !self.audio_timeline.editing()
+            && !self.inspector.scrubbing()
             && self.inline_edit.is_none()
             && !self.typing_text
         {
@@ -442,6 +446,7 @@ impl Editor {
             return;
         }
         self.finish_inline(false, window, cx);
+        self.finish_property_scrub(window, cx);
         self.typing_text = false;
         window.focus(&self.focus);
         self.preview_drag = None;
@@ -1163,6 +1168,7 @@ impl Editor {
         self.finish_preview_pan(button, cx);
         self.finish_timeline_drag(button, window, cx);
         if button == MouseButton::Left {
+            self.finish_property_scrub(window, cx);
             self.finish_cue_range(event.position.x, window, cx);
             self.preview_drag = None;
             self.finish_audio_drag(window, cx);
@@ -1503,6 +1509,11 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
+        if key.key == "escape" && self.inspector.scrubbing() {
+            self.finish_property_scrub(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if key.key == "escape" && self.cue_range.take().is_some() {
             cx.notify();
             cx.stop_propagation();
@@ -1762,7 +1773,7 @@ impl Render for Editor {
                 - STATUS_HEIGHT;
         let properties_width = (width * 0.30).clamp(
             MIN_PROPERTIES_WIDTH,
-            (width - MIN_EDITOR_WIDTH).max(MIN_PROPERTIES_WIDTH),
+            (width - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),
         );
         let player_height = (workspace_height * 0.81 - TIMELINE_HEADER_HEIGHT).clamp(
             MIN_PLAYER_HEIGHT,
@@ -1809,6 +1820,7 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.wheel_scroll.cancel();
+                this.finish_property_scrub(window, cx);
                 this.cue_range = None;
                 debug_log::event(
                     "pointer.down",
@@ -1891,7 +1903,7 @@ impl Render for Editor {
                         .child(
                             resizable_panel()
                                 .size(px(properties_width))
-                                .size_range(px(MIN_PROPERTIES_WIDTH)..Pixels::MAX)
+                                .size_range(px(MIN_PROPERTIES_WIDTH)..px(inspector::MAX_WIDTH))
                                 .child(self.inspector_view(cx)),
                         ),
                 ),
@@ -1949,6 +1961,36 @@ impl Render for Editor {
             })
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, cx))
+            })
+            .child(pane_cursor::limits(
+                self.preview_area.clone(),
+                size(px(width), px(workspace_height)),
+            ))
+            .when(self.inspector.scrubbing(), |root| {
+                let hide = self.inspector.hides_cursor();
+                let editor = cx.entity().downgrade();
+                root.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            if hide {
+                                window.set_window_cursor_style(CursorStyle::None);
+                            }
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        let _ = editor.update(cx, |editor, cx| {
+                                            editor.move_property_scrub(event, window, cx);
+                                        });
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
             })
     }
 }

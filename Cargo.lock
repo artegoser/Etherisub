@@ -1807,6 +1807,7 @@ dependencies = [
  "ashpd 0.11.1",
  "async-channel 2.5.0",
  "clap",
+ "core-graphics 0.24.0",
  "cpal",
  "ffmpeg-next",
  "futures-lite 2.6.1",
@@ -1819,6 +1820,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols 0.31.2",
+ "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]
