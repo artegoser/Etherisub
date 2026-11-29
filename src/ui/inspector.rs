@@ -1,6 +1,8 @@
 use gpui::{prelude::*, *};
+use gpui_component::IndexPath;
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 
 use super::{ACCENT, ACCENT_BG, Editor, FIELD, LINE, MONO, MUTED, PANEL, TEXT, button};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
@@ -10,15 +12,35 @@ enum Field {
     Text,
     Start,
     End,
-    Font,
     Layer,
     Actor,
     Effect,
     Value(Property),
 }
 
+#[derive(Clone)]
+struct FontFamily(SharedString);
+
+impl SelectItem for FontFamily {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        if self.0.is_empty() {
+            "System sans".into()
+        } else {
+            self.0.clone()
+        }
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.0
+    }
+}
+
 pub struct Inspector {
     inputs: Vec<(Field, Entity<InputState>)>,
+    font: Entity<SelectState<SearchableVec<FontFamily>>>,
+    families: Vec<FontFamily>,
     colors: [Entity<ColorPickerState>; 4],
     _subscriptions: Vec<Subscription>,
     advanced: bool,
@@ -30,7 +52,6 @@ impl Inspector {
             Field::Text,
             Field::Start,
             Field::End,
-            Field::Font,
             Field::Layer,
             Field::Actor,
             Field::Effect,
@@ -52,8 +73,6 @@ impl Inspector {
                     let state = InputState::new(window, cx);
                     if field == Field::Text {
                         state.multi_line(true).rows(3).placeholder("Subtitle text")
-                    } else if field == Field::Font {
-                        state.placeholder("System sans")
                     } else {
                         state
                     }
@@ -87,6 +106,36 @@ impl Inspector {
                 (field, state)
             })
             .collect();
+        let mut families = vec![FontFamily(SharedString::default())];
+        families.extend(
+            cx.text_system()
+                .all_font_names()
+                .into_iter()
+                .filter(|font| !font.is_empty() && !font.starts_with('.'))
+                .map(|font| FontFamily(font.into())),
+        );
+        let font = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(families.clone()),
+                Some(IndexPath::default()),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        subscriptions.push(cx.subscribe_in(
+            &font,
+            window,
+            |editor, _, event: &SelectEvent<SearchableVec<FontFamily>>, _, cx| {
+                if let SelectEvent::Confirm(Some(family)) = event
+                    && let Some(cue) = editor.cue_mut()
+                    && cue.font != family.as_ref()
+                {
+                    cue.font = family.to_string();
+                    editor.note_change(cx);
+                }
+            },
+        ));
         let colors = Property::COLORS.map(|property| {
             let state = cx.new(|cx| ColorPickerState::new(window, cx));
             subscriptions.push(cx.subscribe_in(
@@ -114,6 +163,8 @@ impl Inspector {
         });
         Self {
             inputs,
+            font,
+            families,
             colors,
             _subscriptions: subscriptions,
             advanced: false,
@@ -130,9 +181,14 @@ impl Inspector {
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.inputs
-            .iter()
-            .any(|(_, state)| state.read(cx).focus_handle(cx).is_focused(window))
+        self.font
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+            || self
+                .inputs
+                .iter()
+                .any(|(_, state)| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn focus_text(&self, window: &mut Window, cx: &mut App) {
@@ -149,12 +205,27 @@ impl Inspector {
         cx: &mut App,
     ) {
         let Some(cue) = cue else { return };
+        if force
+            && self
+                .font
+                .read(cx)
+                .selected_value()
+                .is_none_or(|family| family.as_ref() != cue.font)
+        {
+            let selected: SharedString = cue.font.clone().into();
+            let mut families = self.families.clone();
+            if !families.iter().any(|family| family.0 == selected) {
+                families.insert(1, FontFamily(selected.clone()));
+            }
+            self.font.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(families), window, cx);
+                state.set_selected_value(&selected, window, cx);
+            });
+        }
         for (field, input) in &self.inputs {
             if !force
-                && (matches!(
-                    field,
-                    Field::Text | Field::Font | Field::Actor | Field::Effect
-                ) || input.read(cx).focus_handle(cx).is_focused(window))
+                && (matches!(field, Field::Text | Field::Actor | Field::Effect)
+                    || input.read(cx).focus_handle(cx).is_focused(window))
             {
                 continue;
             }
@@ -162,7 +233,6 @@ impl Inspector {
                 Field::Text => cue.text.clone(),
                 Field::Start => timecode(cue.start, '.', 3),
                 Field::End => timecode(cue.end, '.', 3),
-                Field::Font => cue.font.clone(),
                 Field::Layer => cue.layer.to_string(),
                 Field::Actor => cue.layout.actor.clone(),
                 Field::Effect => cue.layout.effect.clone(),
@@ -232,12 +302,11 @@ impl Editor {
                     false
                 }
             }
-            Field::Font | Field::Actor | Field::Effect => {
+            Field::Actor | Field::Effect => {
                 if let Some(cue) = self.cue_mut() {
                     let text = match field {
                         Field::Actor => &mut cue.layout.actor,
-                        Field::Effect => &mut cue.layout.effect,
-                        _ => &mut cue.font,
+                        _ => &mut cue.layout.effect,
                     };
                     if *text != value.trim() {
                         *text = value.trim().to_owned();
@@ -331,10 +400,11 @@ impl Editor {
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.inspector.input(Field::Font)),
+                    div().flex_1().min_w_0().child(
+                        Select::new(&self.inspector.font)
+                            .placeholder("Font family")
+                            .search_placeholder("Find a font"),
+                    ),
                 )
                 .child(button(
                     "bold",

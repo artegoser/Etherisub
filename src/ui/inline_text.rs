@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::ACCENT;
-use super::drawing::{fill_rect, line};
+use super::drawing::line;
 
 #[derive(Clone)]
 struct Row {
@@ -573,7 +573,14 @@ impl Render for InlineInput {
                             }),
                             |window| {
                                 for rect in selected {
-                                    fill_rect(window, rect, rgba(0x428cf26b));
+                                    window.paint_quad(quad(
+                                        rect,
+                                        px(1.0),
+                                        rgba(0x226bc4a8),
+                                        px(1.0),
+                                        rgb(0x82b9ff),
+                                        BorderStyle::Solid,
+                                    ));
                                 }
                                 for rect in marked {
                                     line(

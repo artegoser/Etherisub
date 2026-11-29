@@ -73,7 +73,7 @@ pub fn run(path: Option<PathBuf>) {
             theme.colors.input = rgb(LINE).into();
             theme.colors.primary = rgb(ACCENT).into();
             theme.colors.ring = rgb(ACCENT).into();
-            theme.colors.selection = rgb(ACCENT_BG).into();
+            theme.colors.selection = rgb(0x2c5997).into();
             theme.colors.title_bar = rgb(PANEL).into();
             theme.colors.title_bar_border = rgb(LINE).into();
             theme.colors.window_border = rgb(LINE).into();

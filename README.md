@@ -22,6 +22,7 @@ Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config,
 - Right-click a cue for Properties, Duplicate, and Delete. Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y redoes it.
 - Switch to Cue list to see timings and frame numbers. Click a cue to seek to its start. Space plays or pauses. Left and Right step by a frame.
 - Selection follows the current cue during playback. Use the repeat button beside Play to loop the selected cue.
+- Choose a font family from the searchable list in Properties.
 
 ## Convert subtitles
 
