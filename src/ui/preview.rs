@@ -2,7 +2,7 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
-use super::{ACCENT, Editor, LINE, MONO, MUTED, Open, PANEL, Property, button, icon_button, rgb};
+use super::{ACCENT, Editor, LINE, MONO, MUTED, Open, PANEL, Property, icon_button, rgb};
 use crate::model::Cue;
 
 const BLACK: u32 = 0x090a0d;
@@ -512,14 +512,25 @@ impl Editor {
                                 }),
                         )
                         .when(empty, |element| {
-                            element.child(button(
+                            let open = super::window_chrome::toolbar_button(
                                 "media-preview",
+                                "folder-open",
                                 "Open media",
-                                true,
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_dialog(Open::Media, window, cx)
-                                }),
-                            ))
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_dialog(Open::Media, window, cx);
+                                },
+                            ));
+                            element.child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    })
+                                    .child(open),
+                            )
                         }),
                 )
             })
