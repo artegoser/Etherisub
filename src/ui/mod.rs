@@ -169,6 +169,10 @@ struct Editor {
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    timeline_viewport: Rc<Cell<Bounds<Pixels>>>,
+    timeline_y: Pixels,
+    timeline_track_scale: f32,
+    timeline_before_fit: Option<View>,
     ruler_bounds: Rc<Cell<Bounds<Pixels>>>,
     audio_timeline: audio_timeline::AudioTimeline,
     preview_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -253,6 +257,10 @@ impl Editor {
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
+            timeline_viewport: Rc::default(),
+            timeline_y: px(0.0),
+            timeline_track_scale: 1.0,
+            timeline_before_fit: None,
             ruler_bounds: Rc::default(),
             audio_timeline: Default::default(),
             preview_bounds: Rc::default(),
@@ -453,6 +461,7 @@ impl Editor {
         if self.time < self.view.start || self.time > self.view.end() {
             self.view_transition = None;
             self.view.start = (self.time - self.view.span * 0.15).max(0.0);
+            self.clamp_time_scroll();
         }
     }
 
@@ -737,6 +746,9 @@ impl Editor {
     fn zoom_view(&mut self, factor: f64, window: &Window, cx: &mut Context<Self>) {
         let mut to = self.view_transition.map_or(self.view, |(_, _, to)| to);
         to.zoom(factor, self.time);
+        to.start = to
+            .start
+            .min(((self.duration() * 1.02).max(10.0) - to.span).max(0.0));
         self.animate_view(to, window, cx);
     }
 
@@ -749,6 +761,7 @@ impl Editor {
                 span: from.span + (to.span - from.span) * ease,
             };
             if fraction == 1.0 {
+                self.view = to;
                 self.view_transition = None;
             }
             cx.notify();
@@ -774,7 +787,12 @@ impl Editor {
                     self.follow_playback_selection(window, cx);
                 }
             }
-            self.reveal_time();
+            if !matches!(
+                self.timeline_drag,
+                Some(TimelineDrag::Pan { .. } | TimelineDrag::Scrollbar { .. })
+            ) {
+                self.reveal_time();
+            }
         }
         if self.scrubbing() {
             self.inspector
@@ -1150,6 +1168,16 @@ impl Editor {
             }
             match key.key.as_str() {
                 "space" => self.toggle_play(window, cx),
+                "home" | "end" => {
+                    let time = if key.key == "home" {
+                        0.0
+                    } else {
+                        self.duration()
+                    };
+                    self.seek(time, window, cx);
+                    self.reveal_time();
+                }
+                "z" if key.modifiers.shift => self.toggle_timeline_fit(window, cx),
                 "t" => {
                     self.text_tool = !self.text_tool;
                     if self.text_tool {

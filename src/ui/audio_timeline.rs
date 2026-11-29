@@ -46,10 +46,7 @@ impl AudioTimeline {
     }
 
     fn axis(&self, view: View) -> Axis {
-        Axis {
-            view,
-            bounds: self.bounds.get(),
-        }
+        Axis::new(view, self.bounds.get())
     }
 }
 
@@ -274,13 +271,14 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(0x10171d))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::audio_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_timeline_pan))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::audio_end_here))
             .on_scroll_wheel(cx.listener(Self::audio_scroll))
             .child(
                 canvas(
                     move |bounds, window, _| {
                         bounds_cell.set(bounds);
-                        let axis = Axis { view, bounds };
+                        let axis = Axis::new(view, bounds);
                         let texture = if show_spectrum {
                             spectrum_texture(axis, &data, gain, &mut cache.borrow_mut(), window)
                         } else {
@@ -352,7 +350,7 @@ impl Editor {
                                     let active = *start <= time && time < *end;
                                     interval(axis, *start, *end, picked, false, window);
                                     let left = axis.x(*start).max(axis.start_x());
-                                    let right = axis.x(*end).min(axis.bounds.right());
+                                    let right = axis.x(*end).min(axis.end_x());
                                     if right - left > px(12.0) {
                                         let bounds = Bounds::new(
                                             point(left, axis.y(HEIGHT - BOTTOM)),
@@ -481,6 +479,10 @@ impl Editor {
         if event.position.x < axis.start_x() {
             return;
         }
+        if event.modifiers.shift && event.modifiers.alt {
+            self.begin_timeline_pan(event, window, cx);
+            return;
+        }
         self.focus.focus(window);
         let at = self.project.snap(axis.time(event.position.x));
         let signal = signal_bounds(axis);
@@ -571,7 +573,7 @@ impl Editor {
         } else {
             delta.x
         }));
-        if event.modifiers.alt {
+        if event.modifiers.shift && !event.modifiers.alt {
             self.audio_timeline.gain_db =
                 (self.audio_timeline.gain_db + offset as f32 * 0.16).clamp(-12.0, 24.0);
         } else {
@@ -593,7 +595,7 @@ impl Editor {
         let axis = self.audio_timeline.axis(self.view);
         let at = self
             .project
-            .snap(axis.time(point.x.clamp(axis.start_x(), axis.bounds.right())));
+            .snap(axis.time(point.x.clamp(axis.start_x(), axis.end_x())));
         match drag {
             Drag::Mark { start, .. } => {
                 self.audio_timeline.drag = Some(Drag::Mark { start, end: at });

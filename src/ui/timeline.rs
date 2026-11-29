@@ -10,11 +10,20 @@ use crate::model::{Cue, Keyframe, Property, Value, timecode};
 
 pub(super) const GUTTER: f32 = 126.0;
 const RULER_HEIGHT: f32 = 30.0;
+const SCROLLBAR: f32 = 12.0;
+const MIN_GRAPH_HEIGHT: f32 = 250.0;
 const LANE: f32 = 21.0;
 const CUE_LANES: usize = 3;
-const GRAPH_TOP: f32 = LANE * CUE_LANES as f32 + 7.0;
+fn graph_top(lane: f32) -> f32 {
+    lane * CUE_LANES as f32 + 7.0
+}
 
-#[derive(Clone, Copy)]
+fn timeline_height(visible: Pixels, selected: bool, lane: f32) -> Pixels {
+    let graph_height = if selected { MIN_GRAPH_HEIGHT } else { 0.0 };
+    visible.max(px(graph_top(lane) + graph_height))
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct View {
     pub start: f64,
     pub span: f64,
@@ -51,15 +60,37 @@ impl View {
 pub(super) struct Axis {
     pub view: View,
     pub bounds: Bounds<Pixels>,
+    lane: f32,
 }
 
 impl Axis {
+    pub(super) fn new(view: View, bounds: Bounds<Pixels>) -> Self {
+        Self {
+            view,
+            bounds,
+            lane: LANE,
+        }
+    }
+
+    fn with_lane(mut self, lane: f32) -> Self {
+        self.lane = lane;
+        self
+    }
+
+    fn graph_top(self) -> f32 {
+        graph_top(self.lane)
+    }
+
     pub(super) fn width(self) -> f64 {
-        f64::from(f32::from(self.bounds.size.width - px(GUTTER))).max(1.0)
+        f64::from(f32::from(self.bounds.size.width - px(GUTTER + SCROLLBAR))).max(1.0)
     }
 
     pub(super) fn start_x(self) -> Pixels {
         self.bounds.origin.x + px(GUTTER)
+    }
+
+    pub(super) fn end_x(self) -> Pixels {
+        self.start_x() + px(self.width() as f32)
     }
 
     pub(super) fn x(self, time: f64) -> Pixels {
@@ -120,7 +151,7 @@ pub(super) fn paint_cue_overview(
 fn cue_columns(axis: Axis, intervals: impl Iterator<Item = (f64, f64)>) -> Vec<(Pixels, Pixels)> {
     let mut columns: Vec<(Pixels, Pixels)> = Vec::new();
     let start = axis.start_x();
-    let limit = start + px(axis.width() as f32);
+    let limit = axis.end_x();
     // Snap sorted intervals to screen columns, then merge overlapping rectangles.
     let column = px(4.0);
     for (a, b) in intervals {
@@ -174,9 +205,12 @@ fn clips(mut cues: Vec<&Cue>, view: View) -> Vec<Clip> {
 
 fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
     let x = axis.x(clip.start).max(axis.start_x());
-    let end = axis.x(clip.end).min(axis.bounds.right());
-    let y = axis.y(3.0 + clip.lane as f32 * LANE);
-    Bounds::new(point(x, y), size((end - x).max(px(2.0)), px(LANE - 3.0)))
+    let end = axis.x(clip.end).min(axis.end_x());
+    let y = axis.y(3.0 + clip.lane as f32 * axis.lane);
+    Bounds::new(
+        point(x, y),
+        size((end - x).max(px(2.0)), px(axis.lane - 3.0)),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -230,7 +264,7 @@ impl Range {
     }
 
     fn y(self, axis: Axis, value: f64) -> Pixels {
-        let top = axis.y(GRAPH_TOP + 7.0);
+        let top = axis.y(axis.graph_top() + 7.0);
         let height = (axis.bounds.bottom() - px(12.0) - top).max(px(1.0));
         top + height * ((self.max - value) / (self.max - self.min)) as f32
     }
@@ -242,9 +276,74 @@ impl Range {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScrollDirection {
+    Time,
+    Tracks,
+}
+
+impl ScrollDirection {
+    fn coordinate(self, point: Point<Pixels>) -> Pixels {
+        match self {
+            Self::Time => point.x,
+            Self::Tracks => point.y,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScrollGeometry {
+    start: Pixels,
+    travel: Pixels,
+    thumb: Pixels,
+    before: Pixels,
+    limit: f64,
+}
+
+impl ScrollGeometry {
+    fn new(start: Pixels, length: Pixels, view: f64, extent: f64, offset: f64) -> Self {
+        let limit = (extent - view).max(0.0);
+        let thumb = (length * (view / extent.max(view).max(1.0)) as f32)
+            .max(px(26.0))
+            .min(length);
+        let travel = length - thumb;
+        let before = if limit > 0.0 {
+            travel * (offset.clamp(0.0, limit) / limit) as f32
+        } else {
+            px(0.0)
+        };
+        Self {
+            start,
+            travel,
+            thumb,
+            before,
+            limit,
+        }
+    }
+
+    fn offset(self, cursor: Pixels, grip: Pixels) -> f64 {
+        if self.travel > px(0.0) {
+            self.limit * f64::from(((cursor - self.start - grip) / self.travel).clamp(0.0, 1.0))
+        } else {
+            0.0
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum TimelineDrag {
     Scrub(MouseButton),
+    Pan {
+        button: MouseButton,
+        origin: Point<Pixels>,
+        time: f64,
+        tracks: Pixels,
+    },
+    Scrollbar {
+        direction: ScrollDirection,
+        geometry: ScrollGeometry,
+        grip: Pixels,
+    },
     Clip {
         id: u64,
         start: f64,
@@ -337,15 +436,15 @@ impl<'a> Graph<'a> {
 
     fn paint(&self, axis: Axis, time: f64, window: &mut Window, cx: &mut App) {
         let from = axis.x(self.cue.start).max(axis.start_x());
-        let to = axis.x(self.cue.end).min(axis.bounds.right());
+        let to = axis.x(self.cue.end).min(axis.end_x());
         if to > from {
             fill_rect(
                 window,
                 Bounds::new(
-                    point(from, axis.y(GRAPH_TOP)),
+                    point(from, axis.y(axis.graph_top())),
                     size(
                         to - from,
-                        (axis.bounds.bottom() - axis.y(GRAPH_TOP)).max(px(0.0)),
+                        (axis.bounds.bottom() - axis.y(axis.graph_top())).max(px(0.0)),
                     ),
                 ),
                 rgb(0x1c2b39),
@@ -359,7 +458,7 @@ impl<'a> Graph<'a> {
             line(
                 window,
                 point(axis.start_x(), y),
-                point(axis.bounds.right(), y),
+                point(axis.end_x(), y),
                 LINE,
                 1.0,
             );
@@ -379,7 +478,7 @@ impl<'a> Graph<'a> {
             label(
                 window,
                 cx,
-                point(axis.start_x() + px(12.0), axis.y(GRAPH_TOP + 5.0)),
+                point(axis.start_x() + px(12.0), axis.y(axis.graph_top() + 5.0)),
                 "Add keys to edit the curve",
                 11.0,
                 MUTED,
@@ -398,7 +497,7 @@ impl<'a> Graph<'a> {
         for index in 0..self.keys.len() - 1 {
             let left = self.point(axis, index);
             let right = self.point(axis, index + 1);
-            if right.x < axis.start_x() || left.x > axis.bounds.right() {
+            if right.x < axis.start_x() || left.x > axis.end_x() {
                 continue;
             }
             let mut path = PathBuilder::stroke(px(1.6));
@@ -429,7 +528,7 @@ impl<'a> Graph<'a> {
         }
         for (index, key) in self.keys.iter().enumerate() {
             let at = self.point(axis, index);
-            if at.x >= axis.start_x() && at.x <= axis.bounds.right() {
+            if at.x >= axis.start_x() && at.x <= axis.end_x() {
                 diamond(
                     window,
                     at,
@@ -568,6 +667,209 @@ fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
 }
 
 impl Editor {
+    pub(super) fn toggle_timeline_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let current = self
+            .view_transition
+            .map_or(self.view, |(_, _, target)| target);
+        let mut fitted = View::default();
+        fitted.fit(self.duration());
+        let next = if current == fitted {
+            self.timeline_before_fit.take().unwrap_or(fitted)
+        } else {
+            self.timeline_before_fit = Some(current);
+            fitted
+        };
+        self.animate_view(next, window, cx);
+    }
+
+    fn time_extent(&self) -> f64 {
+        (self.duration() * 1.02).max(10.0).max(self.view.span)
+    }
+
+    pub(super) fn clamp_time_scroll(&mut self) {
+        self.view.start = self
+            .view
+            .start
+            .clamp(0.0, self.time_extent() - self.view.span);
+    }
+
+    fn track_lane_height(&self) -> f32 {
+        LANE * self.timeline_track_scale
+    }
+
+    fn track_height(&self, visible_height: Pixels) -> Pixels {
+        timeline_height(
+            visible_height,
+            self.selected.is_some(),
+            self.track_lane_height(),
+        )
+    }
+
+    fn scroll_track(&mut self, value: Pixels) {
+        let viewport = self.timeline_viewport.get();
+        let limit = self.track_height(viewport.size.height) - viewport.size.height;
+        self.timeline_y = value.clamp(px(0.0), limit.max(px(0.0)));
+    }
+
+    fn track_scrollbar(&self, direction: ScrollDirection, cx: &mut Context<Self>) -> Stateful<Div> {
+        let view = self.view;
+        let extent = self.time_extent();
+        let offset_y = self.timeline_y;
+        let selected = self.selected.is_some();
+        let lane = self.track_lane_height();
+        let active = matches!(self.timeline_drag, Some(TimelineDrag::Scrollbar { direction: active, .. }) if active == direction);
+        div()
+            .id(match direction {
+                ScrollDirection::Time => "timeline-scroll-x",
+                ScrollDirection::Tracks => "timeline-scroll-y",
+            })
+            .absolute()
+            .right_0()
+            .bg(rgb(PANEL))
+            .cursor_pointer()
+            .map(|bar| match direction {
+                ScrollDirection::Time => bar
+                    .left(px(GUTTER))
+                    .right(px(SCROLLBAR))
+                    .bottom_0()
+                    .h(px(SCROLLBAR)),
+                ScrollDirection::Tracks => bar.top_0().bottom(px(SCROLLBAR)).w(px(SCROLLBAR)),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.scrollbar_down(direction, event, window, cx);
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| match direction {
+                        ScrollDirection::Time => ScrollGeometry::new(
+                            bounds.left(),
+                            bounds.size.width,
+                            view.span,
+                            extent,
+                            view.start,
+                        ),
+                        ScrollDirection::Tracks => ScrollGeometry::new(
+                            bounds.top(),
+                            bounds.size.height,
+                            f64::from(f32::from(bounds.size.height)),
+                            f64::from(f32::from(timeline_height(
+                                bounds.size.height,
+                                selected,
+                                lane,
+                            ))),
+                            f64::from(f32::from(offset_y)),
+                        ),
+                    },
+                    move |bounds, metric, window, _| {
+                        let along = metric.start + metric.before;
+                        let thumb = match direction {
+                            ScrollDirection::Time => Bounds::new(
+                                point(along, bounds.top() + px(3.0)),
+                                size(metric.thumb, px(6.0)),
+                            ),
+                            ScrollDirection::Tracks => Bounds::new(
+                                point(bounds.left() + px(3.0), along),
+                                size(px(6.0), metric.thumb),
+                            ),
+                        };
+                        if thumb.size.width > px(0.0) && thumb.size.height > px(0.0) {
+                            window.paint_quad(quad(
+                                thumb,
+                                px(3.0),
+                                rgb(if active {
+                                    ACCENT
+                                } else if metric.limit > 0.0 {
+                                    0x697887
+                                } else {
+                                    LINE
+                                }),
+                                px(0.0),
+                                rgb(LINE),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    fn scrollbar_down(
+        &mut self,
+        direction: ScrollDirection,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window);
+        self.view_transition = None;
+        let viewport = self.timeline_viewport.get();
+        let axis = Axis::new(self.view, viewport);
+        let geometry = match direction {
+            ScrollDirection::Time => ScrollGeometry::new(
+                axis.start_x(),
+                px(axis.width() as f32),
+                self.view.span,
+                self.time_extent(),
+                self.view.start,
+            ),
+            ScrollDirection::Tracks => ScrollGeometry::new(
+                viewport.top(),
+                viewport.size.height,
+                f64::from(f32::from(viewport.size.height)),
+                f64::from(f32::from(self.track_height(viewport.size.height))),
+                f64::from(f32::from(self.timeline_y)),
+            ),
+        };
+        if geometry.limit > 0.0 {
+            let cursor = direction.coordinate(event.position);
+            let grip = cursor - geometry.start - geometry.before;
+            let grip = if px(0.0) <= grip && grip <= geometry.thumb {
+                grip
+            } else {
+                geometry.thumb * 0.5
+            };
+            self.timeline_drag = Some(TimelineDrag::Scrollbar {
+                direction,
+                geometry,
+                grip,
+            });
+            self.set_scrollbar(direction, geometry.offset(cursor, grip));
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    fn set_scrollbar(&mut self, direction: ScrollDirection, offset: f64) {
+        match direction {
+            ScrollDirection::Time => {
+                self.view.start = offset;
+                self.clamp_time_scroll();
+            }
+            ScrollDirection::Tracks => self.scroll_track(px(offset as f32)),
+        }
+    }
+
+    pub(super) fn begin_timeline_pan(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window);
+        self.view_transition = None;
+        self.timeline_drag = Some(TimelineDrag::Pan {
+            button: event.button,
+            origin: event.position,
+            time: self.view.start,
+            tracks: self.timeline_y,
+        });
+        cx.stop_propagation();
+    }
+
     pub(super) fn time_ruler(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
@@ -582,10 +884,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::ruler_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::ruler_down))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                let axis = Axis {
-                    view: this.view,
-                    bounds: this.ruler_bounds.get(),
-                };
+                let axis = Axis::new(this.view, this.ruler_bounds.get());
                 this.pan_zoom_timeline(axis, event);
                 cx.stop_propagation();
                 cx.notify();
@@ -594,7 +893,7 @@ impl Editor {
                 canvas(
                     move |area, _, _| {
                         bounds.set(area);
-                        Axis { view, bounds: area }
+                        Axis::new(view, area)
                     },
                     move |_, axis, window, cx| {
                         window.with_content_mask(
@@ -647,20 +946,19 @@ impl Editor {
                         false,
                         true,
                         cx.listener(|this, _, window, cx| {
-                            let mut view = View::default();
-                            view.fit(this.duration());
-                            this.animate_view(view, window, cx);
+                            this.toggle_timeline_fit(window, cx);
                         }),
                     )),
             )
     }
 
     fn ruler_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let axis = Axis {
-            view: self.view,
-            bounds: self.ruler_bounds.get(),
-        };
+        let axis = Axis::new(self.view, self.ruler_bounds.get());
         if event.position.x < axis.start_x() {
+            return;
+        }
+        if event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt) {
+            self.begin_timeline_pan(event, window, cx);
             return;
         }
         self.focus.focus(window);
@@ -673,9 +971,13 @@ impl Editor {
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = clips(self.project.sorted(), self.view);
         let state = self.timeline_bounds.clone();
+        let viewport_state = self.timeline_viewport.clone();
+        let scroll = self.timeline_y;
+        let lane = self.track_lane_height();
         let view = self.view;
         let time = self.time;
         let selected = self.cue().cloned();
+        let has_cue = selected.is_some();
         let property = self.property;
         let key = self.key;
         let drag = self.timeline_drag;
@@ -692,10 +994,8 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    let axis = Axis {
-                        view: this.view,
-                        bounds: this.timeline_bounds.get(),
-                    };
+                    let axis = Axis::new(this.view, this.timeline_bounds.get())
+                        .with_lane(this.track_lane_height());
                     this.context_cue = this.cue_at(axis, event.position).map(|clip| clip.id);
                 }),
             )
@@ -703,124 +1003,146 @@ impl Editor {
             .child(
                 canvas(
                     move |bounds, _, _| {
+                        let viewport_height = (bounds.size.height - px(SCROLLBAR)).max(px(0.0));
+                        let viewport =
+                            Bounds::new(bounds.origin, size(bounds.size.width, viewport_height));
+                        let height = timeline_height(viewport_height, has_cue, lane);
+                        let scroll = scroll.clamp(px(0.0), height - viewport_height);
+                        let bounds = Bounds::new(
+                            bounds.origin - point(px(0.0), scroll),
+                            size(bounds.size.width, height),
+                        );
+                        viewport_state.set(viewport);
                         state.set(bounds);
-                        Axis { view, bounds }
+                        (Axis::new(view, bounds).with_lane(lane), viewport)
                     },
-                    move |_, axis, window, cx| {
-                        let left = Bounds::new(
-                            axis.bounds.origin,
-                            size(px(GUTTER), axis.bounds.size.height),
-                        );
-                        fill_rect(window, left, rgb(PANEL));
-                        label(
-                            window,
-                            cx,
-                            offset(axis.bounds.origin, 13.0, 8.0),
-                            "Subtitles",
-                            12.0,
-                            TEXT,
-                            false,
-                        );
-                        label(
-                            window,
-                            cx,
-                            offset(axis.bounds.origin, 13.0, GRAPH_TOP + 4.0),
-                            property.label(),
-                            11.0,
-                            ACCENT,
-                            false,
-                        );
-                        if property.is_color() {
-                            label(
-                                window,
-                                cx,
-                                offset(axis.bounds.origin, 13.0, GRAPH_TOP + 22.0),
-                                "Color easing",
-                                10.0,
-                                MUTED,
-                                false,
-                            );
-                        }
-                        for y in [0.0, GRAPH_TOP] {
-                            line(
-                                window,
-                                point(axis.bounds.left(), axis.y(y)),
-                                point(axis.bounds.right(), axis.y(y)),
-                                LINE,
-                                1.0,
-                            );
-                        }
-                        line(
-                            window,
-                            point(axis.start_x(), axis.bounds.top()),
-                            point(axis.start_x(), axis.bounds.bottom()),
-                            LINE,
-                            1.0,
-                        );
+                    move |_, (axis, viewport), window, cx| {
                         window.with_content_mask(
-                            Some(ContentMask {
-                                bounds: axis.audio_rect(),
-                            }),
+                            Some(ContentMask { bounds: viewport }),
                             |window| {
-                                grid(axis, window);
-                                let selected_id = selected.as_ref().map(|cue| cue.id);
-                                let unselected =
-                                    visible.iter().filter(|clip| Some(clip.id) != selected_id);
-                                if axis.dense_cues(visible.len()) {
-                                    for lane in 0..CUE_LANES {
-                                        paint_cue_overview(
-                                            axis,
-                                            unselected
-                                                .clone()
-                                                .filter(|clip| clip.lane == lane)
-                                                .map(|clip| (clip.start, clip.end)),
-                                            axis.y(6.0 + lane as f32 * LANE),
-                                            px(LANE - 9.0),
-                                            0x496171,
-                                            window,
-                                        );
-                                    }
-                                } else {
-                                    for clip in unselected {
-                                        cue_rect(
-                                            window,
-                                            cx,
-                                            clip_bounds(axis, clip),
-                                            clip,
-                                            false,
-                                            false,
-                                        );
-                                    }
-                                }
-                                if let Some(clip) =
-                                    visible.iter().find(|clip| Some(clip.id) == selected_id)
-                                {
-                                    cue_rect(
+                                let left = Bounds::new(
+                                    axis.bounds.origin,
+                                    size(px(GUTTER), axis.bounds.size.height),
+                                );
+                                fill_rect(window, left, rgb(PANEL));
+                                label(
+                                    window,
+                                    cx,
+                                    offset(axis.bounds.origin, 13.0, 8.0),
+                                    "Subtitles",
+                                    12.0,
+                                    TEXT,
+                                    false,
+                                );
+                                label(
+                                    window,
+                                    cx,
+                                    offset(axis.bounds.origin, 13.0, axis.graph_top() + 4.0),
+                                    property.label(),
+                                    11.0,
+                                    ACCENT,
+                                    false,
+                                );
+                                if property.is_color() {
+                                    label(
                                         window,
                                         cx,
-                                        clip_bounds(axis, clip),
-                                        clip,
-                                        true,
+                                        offset(axis.bounds.origin, 13.0, axis.graph_top() + 22.0),
+                                        "Color easing",
+                                        10.0,
+                                        MUTED,
                                         false,
                                     );
                                 }
-                                if let Some(cue) = &selected {
-                                    let bounds = Bounds::new(
-                                        point(axis.start_x(), axis.y(GRAPH_TOP)),
-                                        size(
-                                            px(axis.width() as f32),
-                                            axis.bounds.bottom() - axis.y(GRAPH_TOP),
-                                        ),
-                                    );
-                                    window.with_content_mask(
-                                        Some(ContentMask { bounds }),
-                                        |window| {
-                                            Graph::new(cue, property, key, drag, graph_range)
-                                                .paint(axis, time, window, cx);
-                                        },
+                                for y in [0.0, axis.graph_top()] {
+                                    line(
+                                        window,
+                                        point(axis.bounds.left(), axis.y(y)),
+                                        point(axis.end_x(), axis.y(y)),
+                                        LINE,
+                                        1.0,
                                     );
                                 }
-                                playhead(axis, time, 2.0, window);
+                                line(
+                                    window,
+                                    point(axis.start_x(), axis.bounds.top()),
+                                    point(axis.start_x(), axis.bounds.bottom()),
+                                    LINE,
+                                    1.0,
+                                );
+                                window.with_content_mask(
+                                    Some(ContentMask {
+                                        bounds: axis.audio_rect(),
+                                    }),
+                                    |window| {
+                                        grid(axis, window);
+                                        let selected_id = selected.as_ref().map(|cue| cue.id);
+                                        let unselected = visible
+                                            .iter()
+                                            .filter(|clip| Some(clip.id) != selected_id);
+                                        if axis.dense_cues(visible.len()) {
+                                            for lane in 0..CUE_LANES {
+                                                paint_cue_overview(
+                                                    axis,
+                                                    unselected
+                                                        .clone()
+                                                        .filter(|clip| clip.lane == lane)
+                                                        .map(|clip| (clip.start, clip.end)),
+                                                    axis.y(6.0 + lane as f32 * axis.lane),
+                                                    px((axis.lane - 9.0).max(3.0)),
+                                                    0x496171,
+                                                    window,
+                                                );
+                                            }
+                                        } else {
+                                            for clip in unselected {
+                                                cue_rect(
+                                                    window,
+                                                    cx,
+                                                    clip_bounds(axis, clip),
+                                                    clip,
+                                                    false,
+                                                    false,
+                                                );
+                                            }
+                                        }
+                                        if let Some(clip) =
+                                            visible.iter().find(|clip| Some(clip.id) == selected_id)
+                                        {
+                                            cue_rect(
+                                                window,
+                                                cx,
+                                                clip_bounds(axis, clip),
+                                                clip,
+                                                true,
+                                                false,
+                                            );
+                                        }
+                                        if let Some(cue) = &selected {
+                                            let bounds = Bounds::new(
+                                                point(axis.start_x(), axis.y(axis.graph_top())),
+                                                size(
+                                                    px(axis.width() as f32),
+                                                    axis.bounds.bottom() - axis.y(axis.graph_top()),
+                                                ),
+                                            );
+                                            window.with_content_mask(
+                                                Some(ContentMask { bounds }),
+                                                |window| {
+                                                    Graph::new(
+                                                        cue,
+                                                        property,
+                                                        key,
+                                                        drag,
+                                                        graph_range,
+                                                    )
+                                                    .paint(axis, time, window, cx);
+                                                },
+                                            );
+                                        }
+                                        playhead(axis, time, 2.0, window);
+                                    },
+                                );
                             },
                         );
                     },
@@ -831,7 +1153,7 @@ impl Editor {
                 panel.child(
                     div()
                         .absolute()
-                        .top(px(GRAPH_TOP + 25.0))
+                        .bottom(px(37.0))
                         .left(px(8.0))
                         .child(button(
                             "fit-curve-y",
@@ -871,6 +1193,8 @@ impl Editor {
                             ))
                     }),
             )
+            .child(self.track_scrollbar(ScrollDirection::Time, cx))
+            .child(self.track_scrollbar(ScrollDirection::Tracks, cx))
             .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
     }
 
@@ -882,34 +1206,42 @@ impl Editor {
     ) {
         self.view_transition = None;
         let bounds = self.timeline_bounds.get();
-        let axis = Axis {
-            view: self.view,
-            bounds,
-        };
+        let axis = Axis::new(self.view, bounds).with_lane(self.track_lane_height());
         let delta = event.delta.pixel_delta(px(26.0));
-        if event.position.y >= axis.y(GRAPH_TOP)
-            && (event.modifiers.alt || event.modifiers.shift)
+        // X11 can put a shifted vertical wheel event into the horizontal delta.
+        let wheel = if delta.y == px(0.0) { delta.x } else { delta.y };
+        let horizontal_modifier = event.modifiers.control || event.modifiers.platform;
+        if event.modifiers.shift
+            && horizontal_modifier
+            && !event.modifiers.alt
+            && event.position.y >= axis.y(axis.graph_top())
             && let Some(cue) = self.cue()
         {
             let graph = Graph::new(cue, self.property, self.key, None, self.graph_range);
             let range = graph.range;
-            let delta = f64::from(f32::from(delta.y));
-            self.graph_range = Some(if event.modifiers.alt {
-                let center = range.value(axis, event.position.y);
-                let factor = (-delta * 0.007).exp();
-                Range {
-                    min: center + (range.min - center) * factor,
-                    max: center + (range.max - center) * factor,
-                }
-            } else {
-                let shift = (range.max - range.min) * delta / 300.0;
-                Range {
-                    min: range.min + shift,
-                    max: range.max + shift,
-                }
+            let center = range.value(axis, event.position.y);
+            let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
+            self.graph_range = Some(Range {
+                min: center + (range.min - center) * factor,
+                max: center + (range.max - center) * factor,
             });
         } else {
+            if event.modifiers.shift && !event.modifiers.alt && !horizontal_modifier {
+                let viewport = self.timeline_viewport.get();
+                let relative = event.position.y - viewport.top();
+                let height = self.track_height(viewport.size.height);
+                self.timeline_track_scale =
+                    (self.timeline_track_scale * (f32::from(wheel) * 0.006).exp()).clamp(0.65, 2.5);
+                let new_height = self.track_height(viewport.size.height);
+                self.scroll_track((self.timeline_y + relative) * (new_height / height) - relative);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             self.pan_zoom_timeline(axis, event);
+            if !event.modifiers.alt && !event.modifiers.control && !event.modifiers.platform {
+                self.scroll_track(self.timeline_y - delta.y);
+            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -918,15 +1250,18 @@ impl Editor {
     pub(super) fn pan_zoom_timeline(&mut self, axis: Axis, event: &ScrollWheelEvent) {
         self.view_transition = None;
         let delta = event.delta.pixel_delta(px(26.0));
-        if event.modifiers.control || event.modifiers.platform {
+        if event.modifiers.alt {
             let factor = (-f64::from(f32::from(delta.y)) * 0.007).exp();
             self.view.zoom(factor, axis.time(event.position.x));
         } else {
-            let offset = if delta.x != px(0.0) { delta.x } else { delta.y };
-            self.view.start = (self.view.start
-                - f64::from(f32::from(offset)) / axis.width() * self.view.span)
-                .clamp(0.0, self.duration().max(10.0));
+            let offset = if event.modifiers.control || event.modifiers.platform {
+                if delta.x != px(0.0) { delta.x } else { delta.y }
+            } else {
+                delta.x
+            };
+            self.view.start -= f64::from(f32::from(offset)) / axis.width() * self.view.span;
         }
+        self.clamp_time_scroll();
     }
 
     fn cue_at(&self, axis: Axis, at: Point<Pixels>) -> Option<Clip> {
@@ -949,6 +1284,12 @@ impl Editor {
                 self.seek(self.time, window, cx);
             }
             Some(TimelineDrag::Scrub(_)) => {}
+            Some(TimelineDrag::Pan { button: active, .. }) => {
+                if active == button {
+                    self.timeline_drag = None;
+                    cx.notify();
+                }
+            }
             _ if button == MouseButton::Left => self.timeline_drag = None,
             _ => {}
         }
@@ -960,10 +1301,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let axis = Axis {
-            view: self.view,
-            bounds: self.timeline_bounds.get(),
-        };
+        let axis =
+            Axis::new(self.view, self.timeline_bounds.get()).with_lane(self.track_lane_height());
         let at = event.position;
         if at.x < axis.start_x() {
             return;
@@ -972,13 +1311,11 @@ impl Editor {
         self.view_transition = None;
         let unsnapped = axis.time(at.x);
         let time = self.project.snap(unsnapped);
-        if event.button == MouseButton::Middle {
-            self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
-            self.start_scrub(time, window, cx);
-            cx.stop_propagation();
+        if event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt) {
+            self.begin_timeline_pan(event, window, cx);
             return;
         }
-        if at.y >= axis.y(GRAPH_TOP) {
+        if at.y >= axis.y(axis.graph_top()) {
             if let Some(cue) = self.cue() {
                 let graph = Graph::new(
                     cue,
@@ -1043,7 +1380,7 @@ impl Editor {
             });
             return;
         }
-        if at.y < axis.y(GRAPH_TOP) {
+        if at.y < axis.y(axis.graph_top()) {
             self.deselect(cx);
         } else {
             self.key = None;
@@ -1066,16 +1403,37 @@ impl Editor {
         } else {
             self.timeline_bounds.get()
         };
-        let axis = Axis {
-            view: self.view,
-            bounds,
-        };
-        let at = axis.time(position.x.clamp(axis.start_x(), bounds.right()));
+        let axis = Axis::new(self.view, bounds).with_lane(self.track_lane_height());
+        let at = axis.time(position.x.clamp(axis.start_x(), axis.end_x()));
         let time = self.project.snap(at);
         let property = self.property;
         let interval = 1.0 / self.project.fps;
         match drag {
             TimelineDrag::Scrub(_) => self.scrub_to(time, window, cx),
+            TimelineDrag::Pan {
+                origin,
+                time,
+                tracks,
+                ..
+            } => {
+                let delta = position - origin;
+                self.view.start =
+                    time - f64::from(f32::from(delta.x)) / axis.width() * self.view.span;
+                self.clamp_time_scroll();
+                self.scroll_track(tracks - delta.y);
+                cx.notify();
+            }
+            TimelineDrag::Scrollbar {
+                direction,
+                geometry,
+                grip,
+            } => {
+                self.set_scrollbar(
+                    direction,
+                    geometry.offset(direction.coordinate(position), grip),
+                );
+                cx.notify();
+            }
             TimelineDrag::Clip {
                 id,
                 start,
@@ -1318,17 +1676,20 @@ mod tests {
 
     #[test]
     fn cue_overview_merges_intervals_into_screen_columns() {
-        let axis = Axis {
-            view: View {
+        let axis = Axis::new(
+            View {
                 start: 0.0,
                 span: 1000.0,
             },
-            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(GUTTER + 100.0), px(90.0))),
-        };
+            Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(GUTTER + super::SCROLLBAR + 100.0), px(90.0)),
+            ),
+        );
         let intervals = (0..500).map(|i| (f64::from(i) * 2.0, f64::from(i) * 2.0 + 1.0));
         assert_eq!(
             cue_columns(axis, intervals),
-            vec![(axis.start_x(), axis.bounds.right())],
+            vec![(axis.start_x(), axis.end_x())],
         );
         let start = axis.start_x();
         assert_eq!(
@@ -1339,7 +1700,7 @@ mod tests {
             vec![
                 (start, start + px(4.0)),
                 (start + px(20.0), start + px(24.0)),
-                (start + px(96.0), axis.bounds.right())
+                (start + px(96.0), axis.end_x())
             ],
         );
     }

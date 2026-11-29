@@ -14,10 +14,13 @@ Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config,
 - Use Text or press T, then click in the preview to place a subtitle. Double-click an existing subtitle to edit it in place. Click outside or press Ctrl+Enter to finish. Escape cancels the edit.
 - Drag a subtitle in the preview to reposition it. With Auto-key off, dragging keeps existing position keys and handles intact. Drag either side handle to change the text wrapping width.
 - Edit text and styling in Properties. Click a property name to show its curve and its diamond to add or remove a key at the playhead. Fill and stroke color each use one RGB track.
-- Select a key to show its Bézier handles. Drag a numeric key to change its time or value. Drag a color key horizontally and use the color picker to change its value. Alt-scroll zooms the curve vertically and Shift-scroll pans it.
+- Select a key to show its Bézier handles. Drag a numeric key to change its time or value. Drag a color key horizontally and use the color picker to change its value. Ctrl+Shift-scroll (Cmd+Shift-scroll on macOS) zooms the curve’s values around the pointer.
 - Enable Auto-key to record edits at the playhead. With it off, editing between keys shifts the existing animation.
 - Drag a cue bar to move the cue and its keys. Drag an end of the bar to trim the cue.
 - Drag the ruler above the waveform to scrub. The ruler’s zoom and Fit controls apply to both panels. Playback resumes from the new position if it was already playing.
+- Drag the divider beside Properties or below the waveform to resize the workspace.
+- Scroll over the video to zoom at the pointer. Middle-drag or use Pan to move the video. The preview’s Fit button centers and resets the framing.
+- Drag the timeline scrollbars or middle-drag to pan. Scroll moves vertically, Ctrl-scroll (Cmd-scroll on macOS) moves through time, Alt-scroll zooms time at the pointer, and Shift-scroll adjusts track height. Shift+Z switches between Fit and the previous time view.
 - Drag across the waveform to create a cue. Drag a selected cue’s blue handles to trim it. Click empty space to clear the selection. The audio mode button switches between waveform and spectrogram.
 - Right-click a cue for Properties, Duplicate, and Delete. Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y redoes it.
 - Switch to Cue list to see timings and frame numbers. Click a cue to seek to its start. Space plays or pauses. Left and Right step by a frame.
