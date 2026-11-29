@@ -226,6 +226,11 @@ pub(super) enum Event {
     Blurred,
 }
 
+struct SelectionDrag {
+    origin: Point<Pixels>,
+    moved: bool,
+}
+
 pub(super) struct InlineInput {
     focus: FocusHandle,
     text: String,
@@ -236,7 +241,7 @@ pub(super) struct InlineInput {
     marked: Option<Range<usize>>,
     layout: TextLayout,
     bounds: Bounds<Pixels>,
-    dragging: bool,
+    drag: Option<SelectionDrag>,
     _blur: Subscription,
 }
 
@@ -256,7 +261,7 @@ impl InlineInput {
             marked: None,
             layout: TextLayout::default(),
             bounds: Bounds::default(),
-            dragging: false,
+            drag: None,
             _blur: blur,
         }
     }
@@ -282,7 +287,7 @@ impl InlineInput {
         self.caret_row = hit.map(|(_, row)| row);
         self.desired_x = None;
         self.marked = None;
-        self.dragging = false;
+        self.drag = None;
         self.focus.focus(window);
         cx.notify();
     }
@@ -300,16 +305,18 @@ impl InlineInput {
         self.layout.selection(self.selected())
     }
 
-    fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !event.dragging() {
-            self.dragging = false;
+    fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if !drag.moved && (position - drag.origin).magnitude() < 2.0 {
+            return;
         }
-        if self.dragging {
-            let (at, row) = self.layout.hit(event.position);
-            if self.head != at || self.caret_row != Some(row) {
-                self.set_head(at, true, cx);
-                self.caret_row = Some(row);
-            }
+        drag.moved = true;
+        let (at, row) = self.layout.hit(position);
+        if self.head != at || self.caret_row != Some(row) {
+            self.set_head(at, true, cx);
+            self.caret_row = Some(row);
         }
     }
 
@@ -492,7 +499,10 @@ impl InlineInput {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
-        self.dragging = true;
+        self.drag = Some(SelectionDrag {
+            origin: event.position,
+            moved: false,
+        });
         let (byte, row) = self.layout.hit(event.position);
         let clicked = self.text.floor_char_boundary(byte);
         if event.click_count >= 3 {
@@ -673,13 +683,22 @@ impl Render for InlineInput {
                         window.handle_input(&handle, ElementInputHandler::new(bounds, input), cx);
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
-                                drag_input.update(cx, |input, cx| input.drag_to(event, cx));
+                                drag_input.update(cx, |input, cx| {
+                                    if event.pressed_button == Some(MouseButton::Left) {
+                                        input.drag_to(event.position, cx);
+                                    } else {
+                                        input.drag = None;
+                                    }
+                                });
                             }
                         });
                         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture && event.button == MouseButton::Left
                             {
-                                release_input.update(cx, |input, _| input.dragging = false);
+                                release_input.update(cx, |input, cx| {
+                                    input.drag_to(event.position, cx);
+                                    input.drag = None;
+                                });
                             }
                         });
                         window.with_content_mask(
