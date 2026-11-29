@@ -193,7 +193,8 @@ impl Renderer {
                 timestamp,
                 &mut change,
             );
-            if resize || changed || change != 0 {
+            // A gap clears our texture without advancing the libass frame cache.
+            if resize || changed || change != 0 || (self.overlay.is_none() && !image.is_null()) {
                 self.overlay = composite(image, dims);
                 return Ok(true);
             }

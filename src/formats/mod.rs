@@ -34,7 +34,7 @@ impl Format {
 }
 
 pub fn write_preview(project: &Project, out: &mut impl Write) -> Result<()> {
-    ass::encode(project, out)?;
+    ass::encode(project, out, true)?;
     Ok(())
 }
 
@@ -81,7 +81,7 @@ fn encode(project: &Project, format: Format, out: &mut impl Write) -> Result<Vec
             writeln!(out)?;
             Ok(Vec::new())
         }
-        Format::Ass => ass::encode(project, out),
+        Format::Ass => ass::encode(project, out, false),
         Format::Srt | Format::Vtt => write_timed_text(project, format, out),
     }
 }
@@ -336,6 +336,28 @@ pub(super) fn note(warnings: &mut Vec<&'static str>, warning: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_keeps_the_first_and_last_millisecond_of_a_cue() {
+        let mut project = Project::default();
+        project.add(1.006, 2.304, "Hello");
+
+        let mut preview = Vec::new();
+        write_preview(&project, &mut preview).unwrap();
+        assert!(
+            String::from_utf8(preview)
+                .unwrap()
+                .contains("Dialogue: 0,00:00:01.00,00:00:02.31,")
+        );
+
+        let mut exported = Vec::new();
+        encode(&project, Format::Ass, &mut exported).unwrap();
+        assert!(
+            String::from_utf8(exported)
+                .unwrap()
+                .contains("Dialogue: 0,00:00:01.01,00:00:02.30,")
+        );
+    }
 
     #[test]
     fn vtt_round_trip_preserves_text_timing_and_supported_placement() {

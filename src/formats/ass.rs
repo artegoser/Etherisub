@@ -502,7 +502,7 @@ fn animate(cue: &mut Cue, value: &str, warnings: &mut Vec<&'static str>) {
     }
 }
 
-pub fn encode(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
+pub fn encode(project: &Project, out: &mut impl Write, preview: bool) -> Result<Vec<&'static str>> {
     writeln!(
         out,
         "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}\nWrapStyle: 1\nScaledBorderAndShadow: yes\n",
@@ -533,8 +533,18 @@ pub fn encode(project: &Project, out: &mut impl Write) -> Result<Vec<&'static st
     }
     for cue in project.sorted() {
         let dynamic = cue.tracks.values().any(|track| track.keys.len() > 1);
-        let start = (cue.start * 100.0).round() as u64;
-        let end = ((cue.end * 100.0).round() as u64).max(start.saturating_add(1));
+        let (start, end) = if preview {
+            // The snapshot already filters exact cue times. Keep its active cues
+            // visible across ASS's coarser timing grid.
+            (
+                (cue.start * 100.0 + 1e-7).floor(),
+                (cue.end * 100.0 - 1e-7).ceil(),
+            )
+        } else {
+            ((cue.start * 100.0).round(), (cue.end * 100.0).round())
+        };
+        let start = start as u64;
+        let end = (end as u64).max(start.saturating_add(1));
         let text = ass_text(cue);
         if cue.text.contains(['{', '}'])
             || ["\\N", "\\n", "\\h"]
@@ -714,7 +724,7 @@ mod tests {
         assert_eq!(cue.sample(Property::ClipBottom, 1.0), 0.8);
         assert_eq!(cue.color(Property::SecondaryColor, 1.0), [0x56, 0x34, 0x12]);
         let mut output = Vec::new();
-        encode(&project, &mut output).unwrap();
+        encode(&project, &mut output, false).unwrap();
         let (restored, _) = decode(std::str::from_utf8(&output).unwrap()).unwrap();
         let cue = &restored.cues[0];
         assert!(cue.layout.inverse_clip);
@@ -731,7 +741,7 @@ mod tests {
         assert_eq!(cue.color(Property::FillColor, 2.0), [0, 0, 255]);
         project.fps = 10.0;
         let mut output = Vec::new();
-        encode(&project, &mut output).unwrap();
+        encode(&project, &mut output, false).unwrap();
         let (samples, _) = decode(std::str::from_utf8(&output).unwrap()).unwrap();
         assert_eq!(samples.cues.len(), 20);
         assert!((samples.cues[10].sample(Property::X, 2.0) - 0.5).abs() < 0.001);
