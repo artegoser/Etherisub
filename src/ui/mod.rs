@@ -313,6 +313,14 @@ impl Editor {
                 editor.report(error, cx);
             }
         }
+        cx.observe_window_activation(window, |editor, window, cx| {
+            if !window.is_window_active() && editor.timeline_drag.is_some() {
+                editor.finish_timeline_drag(MouseButton::Left, window, cx);
+                editor.finish_timeline_drag(MouseButton::Middle, window, cx);
+                editor.finish_history();
+            }
+        })
+        .detach();
         editor
     }
 
@@ -649,26 +657,48 @@ impl Editor {
     fn adjacent_key(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.cue().and_then(|cue| {
             let track = cue.tracks.get(&self.property)?;
-            let keys = track
+            let anchor = self
+                .key
+                .and_then(|index| track.keys.get(index))
+                .map_or(self.time, |key| cue.start + key.at);
+            let mut keys = track
                 .keys
                 .iter()
                 .enumerate()
-                .filter(|(_, key)| key.at <= cue.end - cue.start);
+                .filter(|(_, key)| key.at <= cue.end - cue.start)
+                .map(|(index, key)| (index, cue.start + key.at));
             if forward {
-                keys.filter(|(_, key)| cue.start + key.at > self.time + 0.00001)
-                    .map(|(i, key)| (i, cue.start + key.at))
-                    .next()
+                keys.find(|(_, time)| *time > anchor + 0.00001)
             } else {
-                keys.filter(|(_, key)| cue.start + key.at < self.time - 0.00001)
-                    .map(|(i, key)| (i, cue.start + key.at))
-                    .next_back()
+                keys.rfind(|(_, time)| *time < anchor - 0.00001)
             }
         });
         if let Some((index, time)) = next {
             self.key = Some(index);
             self.seek(time, window, cx);
             self.reveal_time();
+            self.reveal_key(index);
         }
+    }
+
+    fn remove_selected_key(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.key.take() else {
+            return;
+        };
+        if matches!(
+            self.timeline_drag,
+            Some(TimelineDrag::Key { .. } | TimelineDrag::Handle { .. })
+        ) {
+            self.timeline_drag = None;
+        }
+        let property = self.property;
+        if let Some(track) = self.cue_mut().and_then(|cue| cue.tracks.get_mut(&property))
+            && index < track.keys.len()
+        {
+            track.remove_key(index);
+            self.note_change(cx);
+        }
+        cx.notify();
     }
 
     fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1229,6 +1259,16 @@ impl Editor {
                     }
                     cx.notify();
                 }
+                "escape" if self.key.is_some() || self.timeline_drag.is_some() => {
+                    self.finish_timeline_drag(MouseButton::Left, window, cx);
+                    self.finish_timeline_drag(MouseButton::Middle, window, cx);
+                    self.key = None;
+                    self.finish_history();
+                    cx.notify();
+                }
+                "left" | "right" if key.modifiers.alt => {
+                    self.adjacent_key(key.key == "right", window, cx);
+                }
                 "left" => self.seek(
                     self.project.snap(self.time - 1.0 / self.project.fps),
                     window,
@@ -1241,24 +1281,8 @@ impl Editor {
                 ),
                 "up" => self.adjacent_cue(false, window, cx),
                 "down" => self.adjacent_cue(true, window, cx),
-                "delete" => {
-                    let key = self.key.take();
-                    let property = self.property;
-                    if let Some((track, index)) = self
-                        .cue_mut()
-                        .and_then(|cue| {
-                            key.and_then(|index| {
-                                cue.tracks.get_mut(&property).map(|track| (track, index))
-                            })
-                        })
-                        .filter(|(track, index)| *index < track.keys.len())
-                    {
-                        track.remove_key(index);
-                        self.note_change(cx);
-                    } else {
-                        self.delete_cue(window, cx);
-                    }
-                }
+                "delete" | "backspace" if self.key.is_some() => self.remove_selected_key(cx),
+                "delete" => self.delete_cue(window, cx),
                 _ => return,
             }
         }
@@ -1643,6 +1667,12 @@ impl Render for Editor {
             )
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if this.timeline_drag.is_some() {
+                    this.finish_timeline_drag(event.button, window, cx);
+                    if this.timeline_drag.is_none() {
+                        this.finish_history();
+                    }
+                }
                 if this.inline_edit.is_some() && !this.inline_bounds.get().contains(&event.position)
                 {
                     this.finish_inline(false, window, cx);

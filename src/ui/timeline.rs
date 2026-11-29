@@ -355,6 +355,7 @@ pub(super) enum TimelineDrag {
     Key {
         index: usize,
         range: Range,
+        press: Option<Point<Pixels>>,
     },
     Handle {
         index: usize,
@@ -712,6 +713,23 @@ impl Editor {
         self.timeline_y = value.clamp(px(0.0), limit.max(px(0.0)));
     }
 
+    pub(super) fn reveal_key(&mut self, index: usize) {
+        let Some(cue) = self.cue() else {
+            return;
+        };
+        let viewport = self.timeline_viewport.get();
+        if viewport.size.height <= px(0.0) {
+            return;
+        }
+        let axis =
+            Axis::new(self.view, self.timeline_bounds.get()).with_lane(self.track_lane_height());
+        let graph = Graph::new(cue, self.property, self.key, None, self.graph_range);
+        let y = graph.point(axis, index).y;
+        let margin = (viewport.size.height / 2.0).min(px(10.0));
+        let visible = y.clamp(viewport.top() + margin, viewport.bottom() - margin);
+        self.scroll_track(self.timeline_y + y - visible);
+    }
+
     fn track_scrollbar(&self, direction: ScrollDirection, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = self.view;
         let extent = self.time_extent();
@@ -964,6 +982,7 @@ impl Editor {
         }
         self.focus.focus(window);
         self.view_transition = None;
+        self.key = None;
         self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
         self.start_scrub(self.project.snap(axis.time(event.position.x)), window, cx);
         cx.stop_propagation();
@@ -1176,22 +1195,39 @@ impl Editor {
                     .gap(px(3.0))
                     .when(selected_for_buttons(self), |element| {
                         element
-                            .child(button(
+                            .child(icon_button(
                                 "prev-key",
-                                "Prev",
+                                "player-track-prev",
+                                "Previous keyframe (Alt+Left)",
                                 false,
+                                true,
                                 cx.listener(|this, _, window, cx| {
                                     this.adjacent_key(false, window, cx)
                                 }),
                             ))
-                            .child(button(
+                            .child(icon_button(
                                 "next-key",
-                                "Next",
+                                "player-track-next",
+                                "Next keyframe (Alt+Right)",
                                 false,
+                                true,
                                 cx.listener(|this, _, window, cx| {
                                     this.adjacent_key(true, window, cx)
                                 }),
                             ))
+                            .child(
+                                icon_button(
+                                    "delete-key",
+                                    "trash",
+                                    "Delete selected keyframe",
+                                    false,
+                                    true,
+                                    cx.listener(|this, _, _, cx| this.remove_selected_key(cx)),
+                                )
+                                .when(self.key.is_none(), |button| {
+                                    button.opacity(0.45).cursor_default()
+                                }),
+                            )
                     }),
             )
             .child(self.track_scrollbar(ScrollDirection::Time, cx))
@@ -1300,7 +1336,7 @@ impl Editor {
             Axis::new(self.view, self.timeline_bounds.get()).with_lane(self.track_lane_height());
         let at = event.position;
         if at.x < axis.start_x() {
-            if event.button == MouseButton::Left {
+            if event.button == MouseButton::Left && at.y < axis.y(axis.graph_top()) {
                 self.clear_cue_selection(cx);
             }
             return;
@@ -1345,6 +1381,7 @@ impl Editor {
                     self.timeline_drag = Some(TimelineDrag::Key {
                         index,
                         range: graph.range,
+                        press: Some(at),
                     });
                     self.key = Some(index);
                     cx.notify();
@@ -1459,7 +1496,21 @@ impl Editor {
                     self.seek(start, window, cx);
                 }
             }
-            TimelineDrag::Key { index, range } => {
+            TimelineDrag::Key {
+                index,
+                range,
+                press,
+            } => {
+                if let Some(press) = press {
+                    if (position - press).magnitude() < 4.0 {
+                        return;
+                    }
+                    self.timeline_drag = Some(TimelineDrag::Key {
+                        index,
+                        range,
+                        press: None,
+                    });
+                }
                 let Some(cue) = self.cue_mut() else {
                     return;
                 };
