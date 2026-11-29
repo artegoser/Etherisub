@@ -1,5 +1,4 @@
 use gpui::{prelude::*, *};
-use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::{Scrollbar, ScrollbarShow};
 
 use super::drawing::{contains, diamond, fill_rect, label, line, offset, text_run};
@@ -1148,7 +1147,6 @@ impl Editor {
         let key = self.graph_key();
         let drag = self.timeline_drag;
         let graph_range = self.graph_range;
-        let target = cx.entity().downgrade();
         div()
             .flex_1()
             .min_h_0()
@@ -1159,9 +1157,11 @@ impl Editor {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::timeline_down))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     let axis = this.timeline_axis();
-                    this.context_cue = this.cue_at(axis, event.position).map(|clip| clip.id);
+                    if let Some(clip) = this.cue_at(axis, event.position) {
+                        this.open_cue_menu(clip.id, event.position, window, cx);
+                    }
                 }),
             )
             .on_scroll_wheel(cx.listener(Self::scroll_timeline))
@@ -1400,7 +1400,6 @@ impl Editor {
             )
             .child(self.track_scrollbar(ScrollDirection::Time, cx))
             .child(self.track_scrollbar(ScrollDirection::Tracks, cx))
-            .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
     }
 
     fn scroll_timeline(
@@ -1899,7 +1898,7 @@ impl Editor {
                             };
                             let editor = editor.clone();
                             let menu_editor = editor.clone();
-                            let row = div()
+                            div()
                                 .id(("cue", id))
                                 .w_full()
                                 .h(px(CUE_ROW_HEIGHT))
@@ -1914,6 +1913,11 @@ impl Editor {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(FIELD)))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                    let _ = menu_editor.update(cx, |editor, cx| {
+                                        editor.open_cue_menu(id, event.position, window, cx);
+                                    });
+                                })
                                 .on_click(move |_, window, cx| {
                                     let _ = editor.update(cx, |editor, cx| {
                                         editor.focus.focus(window);
@@ -1948,12 +1952,7 @@ impl Editor {
                                         .min_w_0()
                                         .truncate()
                                         .child(text.replace('\n', " ")),
-                                );
-                            div().id(("cue-item", id)).w_full().child(row.context_menu(
-                                move |menu, _, cx| {
-                                    Self::cue_menu(menu, menu_editor.clone(), id, cx)
-                                },
-                            ))
+                                )
                         })
                         .collect()
                 })

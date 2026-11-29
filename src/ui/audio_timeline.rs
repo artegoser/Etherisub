@@ -3,7 +3,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{prelude::*, *};
-use gpui_component::menu::ContextMenuExt;
 
 use crate::media::Waveform;
 
@@ -255,7 +254,6 @@ impl Editor {
         } else {
             "Audio"
         };
-        let target = cx.entity().downgrade();
         div()
             .h(px(HEIGHT))
             .flex_none()
@@ -424,7 +422,6 @@ impl Editor {
                         }),
                     ))),
             )
-            .context_menu(move |menu, _, cx| Self::context_menu(menu, &target, cx))
     }
 
     fn audio_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,18 +481,22 @@ impl Editor {
             .map(|cue| cue.id)
     }
 
-    fn audio_end_here(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn audio_end_here(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let axis = self.audio_timeline.axis(self.view);
-        self.context_cue = None;
         if event.position.x < axis.start_x() {
             return;
         }
         let at = axis.time(event.position.x);
-        if !event.modifiers.shift {
-            self.context_cue = self.audio_cue_at(at);
-            if self.context_cue.is_some() {
-                return;
-            }
+        if !event.modifiers.shift
+            && let Some(id) = self.audio_cue_at(at)
+        {
+            self.open_cue_menu(id, event.position, window, cx);
+            return;
         }
         let time = self.project.snap(at);
         let frame = 1.0 / self.project.fps;

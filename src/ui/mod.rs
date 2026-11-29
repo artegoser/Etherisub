@@ -180,6 +180,12 @@ enum CueAction {
     Delete,
 }
 
+struct CuePopup {
+    position: Point<Pixels>,
+    view: Entity<PopupMenu>,
+    _dismiss: Subscription,
+}
+
 struct Editor {
     focus: FocusHandle,
     project: Project,
@@ -225,7 +231,7 @@ struct Editor {
     inline_edit: Option<preview::InlineEdit>,
     text_tool: bool,
     timeline_drag: Option<TimelineDrag>,
-    context_cue: Option<u64>,
+    cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
     camera: preview::Camera,
@@ -320,7 +326,7 @@ impl Editor {
             inline_edit: None,
             text_tool: false,
             timeline_drag: None,
-            context_cue: None,
+            cue_popup: None,
             graph_range: None,
             preview_drag: None,
             camera: Default::default(),
@@ -588,10 +594,33 @@ impl Editor {
         }
     }
 
-    fn cue_menu(mut menu: PopupMenu, editor: WeakEntity<Self>, id: u64, cx: &App) -> PopupMenu {
-        if let Some(target) = editor.upgrade() {
-            menu = menu.action_context(target.read(cx).focus.clone());
-        }
+    fn open_cue_menu(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = cx.entity().downgrade();
+        let focus = self.focus.clone();
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            Self::cue_menu(menu.action_context(focus), editor, id)
+        });
+        let dismiss = cx.subscribe_in(&menu, window, |editor, _, _: &DismissEvent, _, cx| {
+            editor.cue_popup = None;
+            cx.notify();
+        });
+        menu.focus_handle(cx).focus(window);
+        self.cue_popup = Some(CuePopup {
+            position,
+            view: menu,
+            _dismiss: dismiss,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn cue_menu(mut menu: PopupMenu, editor: WeakEntity<Self>, id: u64) -> PopupMenu {
         for (name, glyph, action) in [
             ("Edit properties", "adjustments", CueAction::Edit),
             ("Auto split", "timeline", CueAction::AutoSplit),
@@ -640,17 +669,6 @@ impl Editor {
                 self.note_change(cx);
             }
             Err(error) => self.report(error, cx),
-        }
-    }
-
-    fn context_menu(menu: PopupMenu, target: &WeakEntity<Self>, cx: &App) -> PopupMenu {
-        if let Some(id) = target
-            .upgrade()
-            .and_then(|editor| editor.read(cx).context_cue)
-        {
-            Self::cue_menu(menu, target.clone(), id, cx)
-        } else {
-            menu
         }
     }
 
@@ -1859,6 +1877,21 @@ impl Render for Editor {
             )
             .when(self.render_settings_open, |editor| {
                 editor.child(self.render_options(cx))
+            })
+            .when_some(self.cue_popup.as_ref(), |editor, popup| {
+                editor.child(
+                    deferred(
+                        anchored().child(
+                            div().size_full().occlude().child(
+                                anchored()
+                                    .position(popup.position)
+                                    .snap_to_window_with_margin(px(8.0))
+                                    .child(popup.view.clone()),
+                            ),
+                        ),
+                    )
+                    .with_priority(1),
+                )
             })
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, cx))
