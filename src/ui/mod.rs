@@ -237,6 +237,7 @@ struct Editor {
     inline_edit: Option<preview::InlineEdit>,
     text_tool: bool,
     timeline_drag: Option<TimelineDrag>,
+    cue_range: Option<timeline::CueRangeDrag>,
     cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
@@ -337,6 +338,7 @@ impl Editor {
             inline_edit: None,
             text_tool: false,
             timeline_drag: None,
+            cue_range: None,
             cue_popup: None,
             graph_range: None,
             preview_drag: None,
@@ -388,6 +390,7 @@ impl Editor {
                 editor.finish_history();
             }
             if !window.is_window_active() {
+                editor.cue_range = None;
                 editor.wheel_scroll.cancel();
                 editor.cue_list_thumb.cancel();
                 editor.timeline_time_thumb.cancel();
@@ -442,6 +445,7 @@ impl Editor {
         window.focus(&self.focus);
         self.preview_drag = None;
         self.timeline_drag = None;
+        self.cue_range = None;
         self.audio_timeline.cancel_drag();
         let Some(previous) = self.history.restore(&self.project, forward) else {
             return;
@@ -1158,6 +1162,7 @@ impl Editor {
         self.finish_preview_pan(button, cx);
         self.finish_timeline_drag(button, window, cx);
         if button == MouseButton::Left {
+            self.finish_cue_range(event.position.x, window, cx);
             self.preview_drag = None;
             self.finish_audio_drag(window, cx);
             if !self.typing_text && self.inline_edit.is_none() {
@@ -1497,6 +1502,11 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
+        if key.key == "escape" && self.cue_range.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if key.modifiers.control || key.modifiers.platform {
             match key.key.as_str() {
                 "s" => self.save(Save::Project, window, cx),
@@ -1798,6 +1808,7 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.wheel_scroll.cancel();
+                this.cue_range = None;
                 debug_log::event(
                     "pointer.down",
                     format_args!(
@@ -1827,6 +1838,7 @@ impl Render for Editor {
                 this.move_preview(event.position, window, cx);
                 this.move_timeline(event, window, cx);
                 this.move_audio_drag(event, window, cx);
+                this.move_cue_range(event, cx);
             }))
             .child(self.window_bar(client_title_bar, cx))
             .child(

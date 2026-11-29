@@ -369,6 +369,50 @@ impl Range {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RangePane {
+    Audio,
+    Timeline,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CueRangeDrag {
+    pub pane: RangePane,
+    axis: Axis,
+    origin: Pixels,
+    start: f64,
+    end: f64,
+}
+
+impl CueRangeDrag {
+    fn update(&mut self, x: Pixels, project: &crate::model::Project) {
+        self.end = if (x - self.origin).abs() >= px(4.0) {
+            project.snap(
+                self.axis
+                    .time(x.clamp(self.axis.start_x(), self.axis.end_x())),
+            )
+        } else {
+            self.start
+        };
+    }
+
+    pub fn paint(self, axis: Axis, top: Pixels, bottom: Pixels, window: &mut Window) {
+        if self.start == self.end {
+            return;
+        }
+        let left = axis.x(self.start.min(self.end));
+        let right = axis.x(self.start.max(self.end));
+        fill_rect(
+            window,
+            Bounds::from_corners(point(left, top), point(right, bottom)),
+            rgba(0xffcb8540),
+        );
+        for x in [left, right] {
+            line(window, point(x, top), point(x, bottom), PLAYHEAD, 1.0);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum TimelineDrag {
     Scrub(MouseButton),
@@ -668,12 +712,15 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
         } else {
             RULER_HEIGHT - 6.0
         });
-        line(
+        let factor = window.scale_factor();
+        let left = (f32::from(x) * factor).round() / factor;
+        fill_rect(
             window,
-            point(x, y),
-            point(x, axis.y(RULER_HEIGHT)),
-            MUTED,
-            if major { 0.9 } else { 0.5 },
+            Bounds::new(
+                point(px(left), y),
+                size(px(factor.recip()), axis.bounds.bottom() - y),
+            ),
+            rgb(if major { MUTED } else { 0x6e7c88 }),
         );
         if major {
             let text = scale.label(time);
@@ -873,6 +920,58 @@ impl Editor {
         [time.into_any_element(), tracks.into_any_element()]
     }
 
+    pub(super) fn begin_cue_range(
+        &mut self,
+        event: &MouseDownEvent,
+        axis: Axis,
+        pane: RangePane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window);
+        self.view_transition = None;
+        let origin = event.position.x.clamp(axis.start_x(), axis.end_x());
+        let start = self.project.snap(axis.time(origin));
+        self.cue_range = Some(CueRangeDrag {
+            pane,
+            axis,
+            origin,
+            start,
+            end: start,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn move_cue_range(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(range) = &mut self.cue_range {
+            if event.pressed_button == Some(MouseButton::Left) {
+                range.update(event.position.x, &self.project);
+            } else {
+                self.cue_range = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_cue_range(
+        &mut self,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut range) = self.cue_range.take() {
+            range.update(x, &self.project);
+            if range.start != range.end {
+                let id =
+                    self.project
+                        .add(range.start.min(range.end), range.start.max(range.end), "");
+                self.select(id, false, window, cx);
+                self.note_change(cx);
+            }
+        }
+    }
+
     pub(super) fn begin_timeline_pan(
         &mut self,
         event: &MouseDownEvent,
@@ -1005,6 +1104,9 @@ impl Editor {
         let property = self.property;
         let key = self.graph_key();
         let drag = self.timeline_drag;
+        let draft = self
+            .cue_range
+            .filter(|range| range.pane == RangePane::Timeline);
         let graph_range = self.graph_range;
         div()
             .flex_1()
@@ -1178,6 +1280,14 @@ impl Editor {
                                                 clip,
                                                 true,
                                                 false,
+                                            );
+                                        }
+                                        if let Some(range) = draft {
+                                            range.paint(
+                                                axis,
+                                                axis.bounds.top(),
+                                                axis.y(axis.key_lane_top(0)),
+                                                window,
                                             );
                                         }
                                         if let Some(cue) = &selected {
@@ -1383,6 +1493,14 @@ impl Editor {
     ) {
         let axis = self.timeline_axis();
         let at = event.position;
+        if event.button == MouseButton::Left
+            && (event.modifiers.control || event.modifiers.platform)
+            && at.x >= axis.start_x()
+            && at.y < axis.y(axis.key_lane_top(0))
+        {
+            self.begin_cue_range(event, axis, RangePane::Timeline, window, cx);
+            return;
+        }
         let hit_lane = axis.key_lane_at(at.y).and_then(|row| {
             let cue = self.cue()?;
             let (property, track) = animated_tracks(cue).nth(row)?;
