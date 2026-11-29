@@ -10,7 +10,7 @@ use gpui_component::menu::DropdownMenu;
 use crate::matroska::{self, SubtitleFormat, Track};
 use crate::video_export;
 
-use super::{Editor, LINE, MUTED, PANEL, TEXT, button, icon};
+use super::{Editor, MUTED, TEXT, button, icon, unsaved};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Embedded {
@@ -112,32 +112,20 @@ impl Editor {
     }
 
     fn confirm_open_track(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .embedded
-            .as_ref()
-            .is_some_and(|embedded| embedded.index == track.index)
+        if self.media_job.is_some()
+            || self
+                .embedded
+                .as_ref()
+                .is_some_and(|embedded| embedded.index == track.index)
         {
             return;
         }
-        if !self.dirty || self.project.cues.is_empty() {
+        self.finish_inline(false, window, cx);
+        if self.dirty {
+            self.confirm_unsaved(unsaved::Target::OpenTrack(track), window, cx);
+        } else {
             self.open_track(track, window, cx);
-            return;
         }
-        let discard = window.prompt(
-            PromptLevel::Warning,
-            "Discard unsaved subtitle changes?",
-            Some("Save your changes before switching tracks."),
-            &["Keep editing", "Discard"],
-            cx,
-        );
-        cx.spawn_in(window, async move |editor, cx| {
-            if discard.await.ok() == Some(1) {
-                let _ = editor.update_in(cx, |editor, window, cx| {
-                    editor.open_track(track, window, cx)
-                });
-            }
-        })
-        .detach();
     }
 
     pub(super) fn open_track(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,7 +211,7 @@ impl Editor {
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
-            let _ = editor.update_in(cx, |editor, _, cx| {
+            let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 match result {
                     Ok(warnings) => {
@@ -258,6 +246,7 @@ impl Editor {
                     }
                     Err(error) => editor.report(format!("{error:#}"), cx),
                 }
+                editor.finish_confirmed_save(window, cx);
             });
         })
         .detach();
@@ -265,137 +254,120 @@ impl Editor {
 
     pub(super) fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.render_prefs;
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(rgba(0x0a1019bb))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(400.0))
-                    .p(px(18.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(13.0))
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded(px(9.0))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.0))
-                            .items_center()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(icon("video").small())
-                            .child("Render subtitles into video"),
-                    )
-                    .child(setting_row(
-                        "Container",
-                        [
-                            button(
-                                "render-mp4",
-                                "MP4",
-                                prefs.mp4,
-                                cx.listener(|this, _, _, cx| {
-                                    this.render_prefs.mp4 = true;
-                                    cx.notify();
-                                }),
-                            ),
-                            button(
-                                "render-mkv",
-                                "MKV",
-                                !prefs.mp4,
-                                cx.listener(|this, _, _, cx| {
-                                    this.render_prefs.mp4 = false;
-                                    cx.notify();
-                                }),
-                            ),
-                        ],
-                    ))
-                    .child(setting_row(
-                        "Height",
-                        [
-                            ("render-height-source", "Source", None),
-                            ("render-height-1080", "1080p", Some(1080)),
-                            ("render-height-720", "720p", Some(720)),
-                            ("render-height-540", "540p", Some(540)),
-                        ]
-                        .map(|(id, label, choice)| {
-                            button(
-                                id,
-                                label,
-                                prefs.settings.height == choice,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.render_prefs.settings.height = choice;
-                                    cx.notify();
-                                }),
-                            )
-                        }),
-                    ))
-                    .child(setting_row(
-                        "Quality",
-                        [
-                            ("render-quality-high", "High", 2),
-                            ("render-quality-std", "Standard", 4),
-                            ("render-quality-small", "Compact", 8),
-                        ]
-                        .map(|(id, label, choice)| {
-                            button(
-                                id,
-                                label,
-                                prefs.settings.quality == choice,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.render_prefs.settings.quality = choice;
-                                    cx.notify();
-                                }),
-                            )
-                        }),
-                    ))
-                    .child(setting_row(
-                        "Audio",
-                        [button(
-                            "render-audio",
-                            if prefs.settings.audio {
-                                "Keep all tracks"
-                            } else {
-                                "Muted"
-                            },
-                            prefs.settings.audio,
+        unsaved::modal_backdrop().child(
+            unsaved::modal_panel(400.0)
+                .gap(px(13.0))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon("video").small())
+                        .child("Render subtitles into video"),
+                )
+                .child(setting_row(
+                    "Container",
+                    [
+                        button(
+                            "render-mp4",
+                            "MP4",
+                            prefs.mp4,
                             cx.listener(|this, _, _, cx| {
-                                this.render_prefs.settings.audio =
-                                    !this.render_prefs.settings.audio;
+                                this.render_prefs.mp4 = true;
                                 cx.notify();
                             }),
-                        )],
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(6.0))
-                            .child(button(
-                                "render-cancel",
-                                "Cancel",
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.render_settings_open = false;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(button(
-                                "render-choose",
-                                "Choose file",
-                                true,
-                                cx.listener(|this, _, window, cx| {
-                                    this.choose_render_file(window, cx);
-                                }),
-                            )),
-                    ),
-            )
+                        ),
+                        button(
+                            "render-mkv",
+                            "MKV",
+                            !prefs.mp4,
+                            cx.listener(|this, _, _, cx| {
+                                this.render_prefs.mp4 = false;
+                                cx.notify();
+                            }),
+                        ),
+                    ],
+                ))
+                .child(setting_row(
+                    "Height",
+                    [
+                        ("render-height-source", "Source", None),
+                        ("render-height-1080", "1080p", Some(1080)),
+                        ("render-height-720", "720p", Some(720)),
+                        ("render-height-540", "540p", Some(540)),
+                    ]
+                    .map(|(id, label, choice)| {
+                        button(
+                            id,
+                            label,
+                            prefs.settings.height == choice,
+                            cx.listener(move |this, _, _, cx| {
+                                this.render_prefs.settings.height = choice;
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                ))
+                .child(setting_row(
+                    "Quality",
+                    [
+                        ("render-quality-high", "High", 2),
+                        ("render-quality-std", "Standard", 4),
+                        ("render-quality-small", "Compact", 8),
+                    ]
+                    .map(|(id, label, choice)| {
+                        button(
+                            id,
+                            label,
+                            prefs.settings.quality == choice,
+                            cx.listener(move |this, _, _, cx| {
+                                this.render_prefs.settings.quality = choice;
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                ))
+                .child(setting_row(
+                    "Audio",
+                    [button(
+                        "render-audio",
+                        if prefs.settings.audio {
+                            "Keep all tracks"
+                        } else {
+                            "Muted"
+                        },
+                        prefs.settings.audio,
+                        cx.listener(|this, _, _, cx| {
+                            this.render_prefs.settings.audio = !this.render_prefs.settings.audio;
+                            cx.notify();
+                        }),
+                    )],
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(button(
+                            "render-cancel",
+                            "Cancel",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.render_settings_open = false;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button(
+                            "render-choose",
+                            "Choose file",
+                            true,
+                            cx.listener(|this, _, window, cx| {
+                                this.choose_render_file(window, cx);
+                            }),
+                        )),
+                ),
+        )
     }
 
     fn choose_render_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {

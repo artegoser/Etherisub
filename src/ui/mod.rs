@@ -7,6 +7,7 @@ mod inspector;
 mod media_workflows;
 mod preview;
 mod timeline;
+mod unsaved;
 mod window_chrome;
 
 use std::cell::{Cell, RefCell};
@@ -147,6 +148,8 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
+    unsaved: Option<unsaved::Confirmation>,
+    unsaved_focus: FocusHandle,
     dirty: bool,
     selected: Option<u64>,
     property: Property,
@@ -224,6 +227,8 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
+            unsaved: None,
+            unsaved_focus: cx.focus_handle(),
             dirty: false,
             selected: None,
             property: Property::X,
@@ -309,6 +314,9 @@ impl Editor {
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unsaved.is_some() {
+            return;
+        }
         self.finish_inline(false, window, cx);
         self.typing_text = false;
         window.focus(&self.focus);
@@ -861,23 +869,16 @@ impl Editor {
     }
 
     fn open_dialog(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
-        let discard = if matches!(kind, Open::Project) && self.dirty {
-            Some(window.prompt(
-                PromptLevel::Warning,
-                "Discard unsaved subtitle changes?",
-                Some("Save the project first to keep your edits."),
-                &["Keep editing", "Discard"],
-                cx,
-            ))
+        self.finish_inline(false, window, cx);
+        if matches!(kind, Open::Project) && self.dirty {
+            self.confirm_unsaved(unsaved::Target::OpenProject, window, cx);
         } else {
-            None
-        };
+            self.choose_open_path(kind, window, cx);
+        }
+    }
+
+    fn choose_open_path(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |editor, cx| {
-            if let Some(discard) = discard
-                && discard.await.ok() != Some(1)
-            {
-                return;
-            }
             let Ok(receiver) = editor.update_in(cx, |_, _, cx| {
                 cx.prompt_for_paths(PathPromptOptions {
                     files: true,
@@ -927,6 +928,7 @@ impl Editor {
             && let Some(path) = self.path.clone()
         {
             self.write_project(path, kind, cx);
+            self.finish_confirmed_save(window, cx);
             return;
         }
         let directory = self
@@ -954,15 +956,20 @@ impl Editor {
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result);
-            let _ = editor.update_in(cx, |editor, _, cx| match result {
-                Ok(Some(mut path)) => {
-                    if path.extension().is_none() {
-                        path.set_extension(extension);
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                match result {
+                    Ok(Some(mut path)) => {
+                        if path.extension().is_none() {
+                            path.set_extension(extension);
+                        }
+                        editor.write_project(path, kind, cx);
                     }
-                    editor.write_project(path, kind, cx);
+                    Ok(None) => {}
+                    Err(error) => editor.report(format!("Save file dialog: {error}"), cx),
                 }
-                Ok(None) => {}
-                Err(error) => editor.report(format!("Save file dialog: {error}"), cx),
+                if matches!(kind, Save::Project) {
+                    editor.finish_confirmed_save(window, cx);
+                }
             });
         })
         .detach();
@@ -1009,6 +1016,10 @@ impl Editor {
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.unsaved.is_some() {
+            self.unsaved_shortcut(key, window, cx);
+            return;
+        }
         if self.render_settings_open {
             if key.key == "escape" {
                 self.render_settings_open = false;
@@ -1139,8 +1150,9 @@ impl Editor {
                     menu = menu.separator().item(
                         PopupMenuItem::new("Render video…")
                             .icon(icon("video"))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let _ = target.update(cx, |editor, cx| {
+                                    editor.focus.focus(window);
                                     editor.render_settings_open = true;
                                     cx.notify();
                                 });
@@ -1571,6 +1583,9 @@ impl Render for Editor {
             )
             .when(self.render_settings_open, |editor| {
                 editor.child(self.render_options(cx))
+            })
+            .when_some(self.unsaved.as_ref(), |editor, confirmation| {
+                editor.child(self.unsaved_dialog(confirmation, cx))
             })
     }
 }
