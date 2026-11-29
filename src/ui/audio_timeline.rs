@@ -477,6 +477,7 @@ impl Editor {
     fn audio_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let axis = self.audio_timeline.axis(self.view);
         if event.position.x < axis.start_x() {
+            self.clear_cue_selection(cx);
             return;
         }
         if event.modifiers.shift && event.modifiers.alt {
@@ -486,16 +487,19 @@ impl Editor {
         self.focus.focus(window);
         let at = self.project.snap(axis.time(event.position.x));
         let signal = signal_bounds(axis);
-        if event.position.y >= signal.bottom()
-            && let Some(id) = self
+        if event.position.y >= signal.bottom() {
+            if let Some(id) = self
                 .project
                 .sorted()
                 .into_iter()
                 .rev()
                 .find(|cue| cue.contains(at))
                 .map(|cue| cue.id)
-        {
-            self.select(id, true, window, cx);
+            {
+                self.select(id, true, window, cx);
+            } else {
+                self.clear_cue_selection(cx);
+            }
             return;
         }
         if signal.contains(&event.position) {
@@ -528,15 +532,9 @@ impl Editor {
             }
             self.audio_timeline.drag = Some(Drag::Mark { start: at, end: at });
         }
-        self.seek(at, window, cx);
     }
 
-    fn audio_end_here(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn audio_end_here(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let axis = self.audio_timeline.axis(self.view);
         self.context_cue = None;
         if event.position.x < axis.start_x() {
@@ -561,7 +559,6 @@ impl Editor {
         if let Some(cue) = self.cue_mut() {
             cue.end = time.max(cue.start + frame);
             self.note_change(cx);
-            self.seek(time, window, cx);
         }
     }
 
@@ -585,17 +582,22 @@ impl Editor {
 
     pub(super) fn move_audio_drag(
         &mut self,
-        point: Point<Pixels>,
+        event: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(drag) = self.audio_timeline.drag else {
             return;
         };
+        if !event.dragging() {
+            self.finish_audio_drag(window, cx);
+            self.finish_history();
+            return;
+        }
         let axis = self.audio_timeline.axis(self.view);
         let at = self
             .project
-            .snap(axis.time(point.x.clamp(axis.start_x(), axis.end_x())));
+            .snap(axis.time(event.position.x.clamp(axis.start_x(), axis.end_x())));
         match drag {
             Drag::Mark { start, .. } => {
                 self.audio_timeline.drag = Some(Drag::Mark { start, end: at });
@@ -610,7 +612,6 @@ impl Editor {
                         cue.end = at.max(cue.start + frame);
                     }
                     self.note_change(cx);
-                    self.seek(at, window, cx);
                 }
             }
         }
@@ -620,7 +621,7 @@ impl Editor {
         match self.audio_timeline.drag.take() {
             Some(Drag::Mark { start, end }) if (end - start).abs() * self.project.fps >= 0.99 => {
                 let id = self.project.add(start.min(end), start.max(end), "");
-                self.select(id, true, window, cx);
+                self.select(id, false, window, cx);
                 self.note_change(cx);
             }
             Some(Drag::Mark { start, .. }) => {
@@ -634,7 +635,7 @@ impl Editor {
                 {
                     self.select(id, false, window, cx);
                 } else {
-                    self.deselect(cx);
+                    self.clear_cue_selection(cx);
                 }
             }
             _ => {}

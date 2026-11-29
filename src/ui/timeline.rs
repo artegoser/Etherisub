@@ -362,6 +362,15 @@ pub(super) enum TimelineDrag {
     },
 }
 
+impl TimelineDrag {
+    fn button(self) -> MouseButton {
+        match self {
+            Self::Scrub(button) | Self::Pan { button, .. } => button,
+            _ => MouseButton::Left,
+        }
+    }
+}
+
 struct Graph<'a> {
     cue: &'a Cue,
     property: Property,
@@ -434,7 +443,7 @@ impl<'a> Graph<'a> {
             .flat_map(|index| [(index, false), (index, true)])
     }
 
-    fn paint(&self, axis: Axis, time: f64, window: &mut Window, cx: &mut App) {
+    fn paint(&self, axis: Axis, time: f64, window: &mut Window) {
         let from = axis.x(self.cue.start).max(axis.start_x());
         let to = axis.x(self.cue.end).min(axis.end_x());
         if to > from {
@@ -475,15 +484,6 @@ impl<'a> Graph<'a> {
             if to > from {
                 line(window, point(from, y), point(to, y), ACCENT, 1.0);
             }
-            label(
-                window,
-                cx,
-                point(axis.start_x() + px(12.0), axis.y(axis.graph_top() + 5.0)),
-                "Add keys to edit the curve",
-                11.0,
-                MUTED,
-                false,
-            );
             return;
         }
         let first = self.point(axis, 0);
@@ -1136,7 +1136,7 @@ impl Editor {
                                                         drag,
                                                         graph_range,
                                                     )
-                                                    .paint(axis, time, window, cx);
+                                                    .paint(axis, time, window);
                                                 },
                                             );
                                         }
@@ -1278,20 +1278,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.timeline_drag {
-            Some(TimelineDrag::Scrub(active)) if active == button => {
-                self.timeline_drag = None;
+        if let Some(drag) = self.timeline_drag
+            && drag.button() == button
+        {
+            self.timeline_drag = None;
+            if matches!(drag, TimelineDrag::Scrub(_)) {
                 self.seek(self.time, window, cx);
             }
-            Some(TimelineDrag::Scrub(_)) => {}
-            Some(TimelineDrag::Pan { button: active, .. }) => {
-                if active == button {
-                    self.timeline_drag = None;
-                    cx.notify();
-                }
-            }
-            _ if button == MouseButton::Left => self.timeline_drag = None,
-            _ => {}
+            cx.notify();
         }
     }
 
@@ -1305,6 +1299,9 @@ impl Editor {
             Axis::new(self.view, self.timeline_bounds.get()).with_lane(self.track_lane_height());
         let at = event.position;
         if at.x < axis.start_x() {
+            if event.button == MouseButton::Left {
+                self.clear_cue_selection(cx);
+            }
             return;
         }
         self.focus.focus(window);
@@ -1338,26 +1335,24 @@ impl Editor {
                     });
                     return;
                 }
-                if let Some((index, key)) = graph
+                if let Some((index, _)) = graph
                     .keys
                     .iter()
                     .enumerate()
                     .find(|(i, _)| near(graph.point(axis, *i)))
                 {
-                    let time = cue.start + key.at;
                     self.timeline_drag = Some(TimelineDrag::Key {
                         index,
                         range: graph.range,
                     });
                     self.key = Some(index);
-                    self.seek(time, window, cx);
+                    cx.notify();
                     return;
                 }
-            }
-            if event.click_count > 1 {
-                self.seek(time, window, cx);
-                self.toggle_key(self.property, cx);
-                return;
+                if event.click_count > 1 {
+                    self.toggle_key_at(self.property, time, cx);
+                    return;
+                }
             }
         } else if let Some(clip) = self.cue_at(axis, at) {
             let from = axis.x(clip.start);
@@ -1369,8 +1364,7 @@ impl Editor {
             } else {
                 0
             };
-            self.select(clip.id, false, window, cx);
-            self.seek(time.clamp(clip.start, clip.end), window, cx);
+            self.select(clip.id, true, window, cx);
             self.timeline_drag = Some(TimelineDrag::Clip {
                 id: clip.id,
                 start: clip.start,
@@ -1381,23 +1375,28 @@ impl Editor {
             return;
         }
         if at.y < axis.y(axis.graph_top()) {
-            self.deselect(cx);
+            self.clear_cue_selection(cx);
         } else {
             self.key = None;
+            cx.notify();
         }
-        self.timeline_drag = Some(TimelineDrag::Scrub(MouseButton::Left));
-        self.start_scrub(time, window, cx);
     }
 
     pub(super) fn move_timeline(
         &mut self,
-        position: Point<Pixels>,
+        event: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(drag) = self.timeline_drag else {
             return;
         };
+        if event.pressed_button != Some(drag.button()) {
+            self.finish_timeline_drag(drag.button(), window, cx);
+            self.finish_history();
+            return;
+        }
+        let position = event.position;
         let bounds = if matches!(drag, TimelineDrag::Scrub(_)) {
             self.ruler_bounds.get()
         } else {
@@ -1482,9 +1481,7 @@ impl Editor {
                 if !property.is_color() {
                     track.set_key_value(index, Value::Scalar(range.value(axis, position.y)));
                 }
-                let seek = start + to;
                 self.note_change(cx);
-                self.seek(seek, window, cx);
             }
             TimelineDrag::Handle {
                 index,
@@ -1559,7 +1556,7 @@ impl Editor {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.focus.focus(window);
-                    this.deselect(cx);
+                    this.clear_cue_selection(cx);
                 }),
             )
             .child(columns(["Cue", "Start / frame", "End / frame", "Subtitle"]))

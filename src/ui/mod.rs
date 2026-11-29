@@ -162,6 +162,7 @@ struct Editor {
     unsaved_focus: FocusHandle,
     dirty: bool,
     selected: Option<u64>,
+    skipped_playback_cue: Option<u64>,
     loop_cue: bool,
     property: Property,
     key: Option<usize>,
@@ -250,6 +251,7 @@ impl Editor {
             unsaved_focus: cx.focus_handle(),
             dirty: false,
             selected: None,
+            skipped_playback_cue: None,
             loop_cue: false,
             property: Property::X,
             key: None,
@@ -387,6 +389,11 @@ impl Editor {
         cx.notify();
     }
 
+    fn clear_cue_selection(&mut self, cx: &mut Context<Self>) {
+        self.skipped_playback_cue = self.clock.and_then(|_| self.playback_cue());
+        self.deselect(cx);
+    }
+
     fn report(&mut self, error: impl std::fmt::Display, cx: &mut Context<Self>) {
         self.status = Some((error.to_string(), true));
         cx.notify();
@@ -467,6 +474,7 @@ impl Editor {
     }
 
     fn select(&mut self, id: u64, seek: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.skipped_playback_cue = None;
         if self.selected != Some(id) {
             self.finish_inline(false, window, cx);
             self.selected = Some(id);
@@ -606,7 +614,10 @@ impl Editor {
     }
 
     fn toggle_key(&mut self, property: Property, cx: &mut Context<Self>) {
-        let time = self.time;
+        self.toggle_key_at(property, self.time, cx);
+    }
+
+    fn toggle_key_at(&mut self, property: Property, time: f64, cx: &mut Context<Self>) {
         if let Some(cue) = self.cue_mut() {
             let local = cue.local(time);
             let value = if property.is_color() {
@@ -694,6 +705,15 @@ impl Editor {
         cx.notify();
     }
 
+    fn playback_cue(&self) -> Option<u64> {
+        self.project
+            .cues
+            .iter()
+            .filter(|cue| cue.contains(self.time))
+            .max_by_key(|cue| (cue.layer, cue.id))
+            .map(|cue| cue.id)
+    }
+
     fn follow_playback_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inspector.has_focus(window, cx)
             || self.inline_edit.is_some()
@@ -704,14 +724,12 @@ impl Editor {
         {
             return;
         }
-        if let Some(id) = self
-            .project
-            .cues
-            .iter()
-            .filter(|cue| cue.contains(self.time))
-            .max_by_key(|cue| (cue.layer, cue.id))
-            .map(|cue| cue.id)
-        {
+        let cue = self.playback_cue();
+        if cue == self.skipped_playback_cue {
+            return;
+        }
+        self.skipped_playback_cue = None;
+        if let Some(id) = cue {
             self.select(id, false, window, cx);
         }
     }
@@ -880,6 +898,25 @@ impl Editor {
     fn clear_picture(&mut self, window: &mut Window) {
         if let Some(picture) = self.picture.take() {
             let _ = window.drop_image(picture);
+        }
+    }
+
+    fn release_pointer(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let button = event.button;
+        self.finish_preview_pan(button, cx);
+        self.finish_timeline_drag(button, window, cx);
+        if button == MouseButton::Left {
+            self.preview_drag = None;
+            self.finish_audio_drag(window, cx);
+            if !self.typing_text && self.inline_edit.is_none() {
+                self.finish_history();
+            }
+            cx.notify();
         }
     }
 
@@ -1612,54 +1649,17 @@ impl Render for Editor {
                     this.focus.focus(window);
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.preview_drag = None;
-                    this.finish_preview_pan(MouseButton::Left, cx);
-                    this.finish_timeline_drag(MouseButton::Left, window, cx);
-                    this.finish_audio_drag(window, cx);
-                    if !this.typing_text && this.inline_edit.is_none() {
-                        this.finish_history();
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.preview_drag = None;
-                    this.finish_preview_pan(MouseButton::Left, cx);
-                    this.finish_timeline_drag(MouseButton::Left, window, cx);
-                    this.finish_audio_drag(window, cx);
-                    if !this.typing_text && this.inline_edit.is_none() {
-                        this.finish_history();
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, _, window, cx| {
-                    this.finish_preview_pan(MouseButton::Middle, cx);
-                    this.finish_timeline_drag(MouseButton::Middle, window, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Middle,
-                cx.listener(|this, _, window, cx| {
-                    this.finish_preview_pan(MouseButton::Middle, cx);
-                    this.finish_timeline_drag(MouseButton::Middle, window, cx);
-                }),
-            )
+            .capture_any_mouse_up(cx.listener(Self::release_pointer))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_pointer))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release_pointer))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.inline_edit.is_some() {
                     this.inline_input
                         .update(cx, |input, cx| input.drag_to(event.position, cx));
                 }
                 this.move_preview(event.position, window, cx);
-                this.move_timeline(event.position, window, cx);
-                this.move_audio_drag(event.position, window, cx);
+                this.move_timeline(event, window, cx);
+                this.move_audio_drag(event, window, cx);
             }))
             .when(client_title_bar, |editor| {
                 editor.child(
