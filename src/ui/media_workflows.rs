@@ -123,6 +123,7 @@ impl Editor {
                         }
                         editor.path = None;
                         editor.project = project;
+                        editor.cue_list_rows.get_mut().take();
                         editor.embedded = Some(Embedded {
                             path: source,
                             index: track.index,

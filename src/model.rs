@@ -465,6 +465,16 @@ pub struct Cue {
     pub layout: Layout,
     #[serde(default)]
     pub tracks: std::collections::BTreeMap<Property, Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_placement: Option<Placement>,
+}
+
+const PLACEMENT_PROPERTIES: [Property; 3] = [Property::X, Property::Y, Property::Width];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Placement {
+    alignment: u8,
+    tracks: std::collections::BTreeMap<Property, Track>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,6 +528,59 @@ impl Cue {
             strike: false,
             layout: Layout::default(),
             tracks: Default::default(),
+            original_placement: None,
+        }
+    }
+
+    pub fn remember_placement(&mut self) {
+        self.original_placement = Some(Placement {
+            alignment: self.layout.alignment,
+            tracks: PLACEMENT_PROPERTIES
+                .into_iter()
+                .filter_map(|property| {
+                    self.tracks
+                        .get(&property)
+                        .cloned()
+                        .map(|track| (property, track))
+                })
+                .collect(),
+        });
+    }
+
+    pub fn reset_placement(&mut self) {
+        self.layout.alignment = self.original_placement.as_ref().map_or_else(
+            || Layout::default().alignment,
+            |placement| placement.alignment,
+        );
+        for property in PLACEMENT_PROPERTIES {
+            if let Some(track) = self
+                .original_placement
+                .as_ref()
+                .and_then(|p| p.tracks.get(&property))
+            {
+                self.tracks.insert(property, track.clone());
+            } else {
+                self.tracks.remove(&property);
+            }
+        }
+    }
+
+    pub fn center_in_frame(&mut self, time: f64, auto_key: bool) {
+        self.layout.alignment = ((self.layout.alignment.clamp(1, 9) - 1) / 3) * 3 + 2;
+        self.move_property(Property::X, time, 0.5, auto_key);
+    }
+
+    pub fn wrap_center(&self, time: f64) -> f64 {
+        self.sample(Property::X, time)
+            + self.sample(Property::Width, time) * (0.5 - horizontal_anchor(self.layout.alignment))
+    }
+
+    pub fn resize_wrap(&mut self, time: f64, width: f64, center: f64, auto_key: bool) {
+        let width = Property::Width.clamp(width);
+        self.move_property(Property::Width, time, width, auto_key);
+        let anchor = horizontal_anchor(self.layout.alignment);
+        if anchor != 0.5 {
+            self.move_property(Property::X, time, center + (anchor - 0.5) * width, auto_key);
         }
     }
 
@@ -622,6 +685,14 @@ impl Cue {
     }
 }
 
+pub(crate) fn horizontal_anchor(alignment: u8) -> f64 {
+    match alignment % 3 {
+        1 => 0.0,
+        0 => 1.0,
+        _ => 0.5,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
@@ -696,7 +767,22 @@ impl Project {
                 "Invalid timing for cue {}",
                 cue.id
             );
-            for (&property, track) in &cue.tracks {
+            if let Some(placement) = &cue.original_placement {
+                ensure!(
+                    (1..=9).contains(&placement.alignment)
+                        && placement
+                            .tracks
+                            .keys()
+                            .all(|property| PLACEMENT_PROPERTIES.contains(property)),
+                    "Invalid original placement for cue {}",
+                    cue.id
+                );
+            }
+            for (&property, track) in cue.tracks.iter().chain(
+                cue.original_placement
+                    .iter()
+                    .flat_map(|placement| placement.tracks.iter()),
+            ) {
                 ensure!(
                     property.valid(track.value)
                         && track.offset.is_finite()
@@ -759,6 +845,18 @@ pub fn parse_time(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrap_width_changes_keep_the_center_for_every_horizontal_alignment() {
+        for alignment in [4, 5, 6] {
+            let mut cue = Cue::new(1, 0.0, 2.0, "Centered resizing");
+            cue.layout.alignment = alignment;
+            let center = cue.wrap_center(0.0);
+            cue.resize_wrap(0.0, 0.45, center, false);
+            assert!((cue.wrap_center(0.0) - center).abs() < 1e-10);
+            assert_eq!(cue.sample(Property::Width, 0.0), 0.45);
+        }
+    }
 
     #[test]
     fn evaluates_bezier_by_time_and_retains_value_when_last_key_is_removed() {

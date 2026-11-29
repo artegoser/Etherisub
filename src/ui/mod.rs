@@ -7,6 +7,7 @@ mod inline_text;
 mod inspector;
 mod media_workflows;
 mod preview;
+mod scrolling;
 mod timeline;
 mod unsaved;
 mod window_chrome;
@@ -210,13 +211,18 @@ struct Editor {
     key: Option<usize>,
     auto_key: bool,
     tab: Tab,
+    wheel_scroll: scrolling::WheelScroll,
     cue_list_scroll: UniformListScrollHandle,
+    cue_list_thumb: scrolling::ScrollThumb,
+    cue_list_rows: RefCell<Option<Rc<[timeline::CueRow]>>>,
     cue_list_revealed: Cell<Option<(u64, usize)>>,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
     timeline_viewport: Rc<Cell<Bounds<Pixels>>>,
     timeline_y: Pixels,
+    timeline_time_thumb: scrolling::ScrollThumb,
+    timeline_tracks_thumb: scrolling::ScrollThumb,
     cue_lanes: Cell<usize>,
     timeline_track_scale: f32,
     timeline_before_fit: Option<View>,
@@ -305,13 +311,18 @@ impl Editor {
             key: None,
             auto_key: false,
             tab: Tab::Timeline,
+            wheel_scroll: Default::default(),
             cue_list_scroll: UniformListScrollHandle::new(),
+            cue_list_thumb: Default::default(),
+            cue_list_rows: RefCell::default(),
             cue_list_revealed: Cell::default(),
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
             timeline_viewport: Rc::default(),
             timeline_y: px(0.0),
+            timeline_time_thumb: Default::default(),
+            timeline_tracks_thumb: Default::default(),
             cue_lanes: Cell::new(1),
             timeline_track_scale: 1.0,
             timeline_before_fit: None,
@@ -368,6 +379,14 @@ impl Editor {
                 editor.finish_timeline_drag(MouseButton::Middle, window, cx);
                 editor.finish_history();
             }
+            if !window.is_window_active() {
+                editor.wheel_scroll.cancel();
+                editor.cue_list_thumb.cancel();
+                editor.timeline_time_thumb.cancel();
+                editor.timeline_tracks_thumb.cancel();
+                editor.inspector.cancel_scroll_drag();
+                cx.notify();
+            }
         })
         .detach();
         editor
@@ -388,6 +407,7 @@ impl Editor {
     }
 
     fn note_change(&mut self, cx: &mut Context<Self>) {
+        self.cue_list_rows.get_mut().take();
         self.dirty = true;
         if self.preview_drag.is_none()
             && self.timeline_drag.is_none()
@@ -420,6 +440,7 @@ impl Editor {
         };
         let media_changed = previous.media != self.project.media;
         self.project = previous;
+        self.cue_list_rows.get_mut().take();
         self.dirty = self.history.dirty(&self.project);
         if media_changed {
             if let Some(media) = self.project.media.clone() {
@@ -712,7 +733,11 @@ impl Editor {
         if let Some(cue) = self.cue_mut()
             && ((cue.sample(property, time) - value).abs() > f64::EPSILON || auto_key)
         {
-            cue.set_value(property, time, value, auto_key);
+            if property == Property::Width {
+                cue.resize_wrap(time, value, cue.wrap_center(time), auto_key);
+            } else {
+                cue.set_value(property, time, value, auto_key);
+            }
             self.note_change(cx);
         }
     }
@@ -985,10 +1010,10 @@ impl Editor {
                     self.follow_playback_selection(window, cx);
                 }
             }
-            if !matches!(
-                self.timeline_drag,
-                Some(TimelineDrag::Pan { .. } | TimelineDrag::Scrollbar { .. })
-            ) {
+            if !matches!(self.timeline_drag, Some(TimelineDrag::Pan { .. }))
+                && !self.timeline_time_thumb.dragging()
+                && !self.timeline_tracks_thumb.dragging()
+            {
                 self.reveal_time();
             }
         }
@@ -1193,6 +1218,7 @@ impl Editor {
         } else {
             project
         };
+        self.cue_list_rows.get_mut().take();
         self.path = (!importing).then_some(path);
         self.embedded = None;
         self.dirty = importing;
@@ -1763,6 +1789,7 @@ impl Render for Editor {
             )
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.wheel_scroll.cancel();
                 debug_log::event(
                     "pointer.down",
                     format_args!(

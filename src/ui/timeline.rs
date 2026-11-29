@@ -1,10 +1,9 @@
 use gpui::{prelude::*, *};
-use gpui_component::scroll::{Scrollbar, ScrollbarShow};
 
 use super::drawing::{contains, diamond, fill_rect, label, line, offset, text_run};
+use super::scrolling::THUMB_TARGET;
 use super::{
-    ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, SCROLL_THUMB, TEXT,
-    icon_button,
+    ACCENT, ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, icon_button,
 };
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 use crate::model::{Cue, Keyframe, Property, Track, Value, timecode};
@@ -12,7 +11,7 @@ use crate::model::{Cue, Keyframe, Property, Track, Value, timecode};
 pub(super) const GUTTER: f32 = 126.0;
 pub(super) const RULER_HEIGHT: f32 = 30.0;
 const RULER_LABEL_HEIGHT: f32 = 16.0;
-const SCROLLBAR: f32 = 12.0;
+const SCROLLBAR: f32 = THUMB_TARGET;
 const MIN_GRAPH_HEIGHT: f32 = 250.0;
 const CURVE_GAP: f32 = 8.0;
 const CURVE_LABEL_HEIGHT: f32 = 24.0;
@@ -138,7 +137,13 @@ impl TickScale {
 }
 
 const CUE_ROW_HEIGHT: f32 = 31.0;
-const CUE_SCROLLBAR_WIDTH: f32 = 16.0;
+
+pub(super) struct CueRow {
+    id: u64,
+    start: f64,
+    end: f64,
+    text: SharedString,
+}
 
 impl Axis {
     pub(super) fn new(view: View, bounds: Bounds<Pixels>) -> Self {
@@ -364,60 +369,6 @@ impl Range {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ScrollDirection {
-    Time,
-    Tracks,
-}
-
-impl ScrollDirection {
-    fn coordinate(self, point: Point<Pixels>) -> Pixels {
-        match self {
-            Self::Time => point.x,
-            Self::Tracks => point.y,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ScrollGeometry {
-    start: Pixels,
-    travel: Pixels,
-    thumb: Pixels,
-    before: Pixels,
-    limit: f64,
-}
-
-impl ScrollGeometry {
-    fn new(start: Pixels, length: Pixels, view: f64, extent: f64, offset: f64) -> Self {
-        let limit = (extent - view).max(0.0);
-        let thumb = (length * (view / extent.max(view).max(1.0)) as f32)
-            .max(px(26.0))
-            .min(length);
-        let travel = length - thumb;
-        let before = if limit > 0.0 {
-            travel * (offset.clamp(0.0, limit) / limit) as f32
-        } else {
-            px(0.0)
-        };
-        Self {
-            start,
-            travel,
-            thumb,
-            before,
-            limit,
-        }
-    }
-
-    fn offset(self, cursor: Pixels, grip: Pixels) -> f64 {
-        if self.travel > px(0.0) {
-            self.limit * f64::from(((cursor - self.start - grip) / self.travel).clamp(0.0, 1.0))
-        } else {
-            0.0
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum TimelineDrag {
     Scrub(MouseButton),
@@ -426,11 +377,6 @@ pub(super) enum TimelineDrag {
         origin: Point<Pixels>,
         time: f64,
         tracks: Pixels,
-    },
-    Scrollbar {
-        direction: ScrollDirection,
-        geometry: ScrollGeometry,
-        grip: Pixels,
     },
     Clip {
         id: u64,
@@ -869,7 +815,7 @@ impl Editor {
         self.scroll_track(self.timeline_y + y - visible);
     }
 
-    fn track_scrollbar(&self, direction: ScrollDirection, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn track_scrollbars(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let view = self.view;
         let extent = self.time_extent();
         let offset_y = self.timeline_y;
@@ -877,138 +823,54 @@ impl Editor {
         let key_lanes = self.key_lane_count();
         let cue_lanes = self.cue_lanes.get();
         let lane = self.track_lane_height();
-        let active = matches!(self.timeline_drag, Some(TimelineDrag::Scrollbar { direction: active, .. }) if active == direction);
-        div()
-            .id(match direction {
-                ScrollDirection::Time => "timeline-scroll-x",
-                ScrollDirection::Tracks => "timeline-scroll-y",
-            })
-            .absolute()
+        let time_target = cx.entity().downgrade();
+        let tracks_target = time_target.clone();
+        let time = self
+            .timeline_time_thumb
+            .overlay(
+                gpui::Axis::Horizontal,
+                cx.entity_id(),
+                move |_| (view.span, extent, view.start),
+                move |offset, window, cx| {
+                    let _ = time_target.update(cx, |editor, _| {
+                        editor.focus.focus(window);
+                        editor.view_transition = None;
+                        editor.view.start = offset;
+                        editor.clamp_time_scroll();
+                    });
+                },
+            )
+            .left(px(GUTTER))
+            .right(px(SCROLLBAR))
+            .bottom_0()
+            .h(px(SCROLLBAR));
+        let tracks = self
+            .timeline_tracks_thumb
+            .overlay(
+                gpui::Axis::Vertical,
+                cx.entity_id(),
+                move |bounds| {
+                    let height = bounds.size.height;
+                    let extent = timeline_height(height, selected, lane, cue_lanes, key_lanes);
+                    (
+                        f64::from(f32::from(height)),
+                        f64::from(f32::from(extent)),
+                        f64::from(f32::from(offset_y)),
+                    )
+                },
+                move |offset, window, cx| {
+                    let _ = tracks_target.update(cx, |editor, _| {
+                        editor.focus.focus(window);
+                        editor.scroll_track(px(offset as f32));
+                    });
+                },
+            )
+            .top_0()
+            .bottom_0()
             .right_0()
-            .cursor_pointer()
-            .map(|bar| match direction {
-                ScrollDirection::Time => bar
-                    .left(px(GUTTER))
-                    .right(px(SCROLLBAR))
-                    .bottom_0()
-                    .h(px(SCROLLBAR)),
-                ScrollDirection::Tracks => bar.top_0().bottom(px(SCROLLBAR)).w(px(SCROLLBAR)),
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| {
-                    this.scrollbar_down(direction, event, window, cx);
-                }),
-            )
-            .child(
-                canvas(
-                    move |bounds, _, _| match direction {
-                        ScrollDirection::Time => ScrollGeometry::new(
-                            bounds.left(),
-                            bounds.size.width,
-                            view.span,
-                            extent,
-                            view.start,
-                        ),
-                        ScrollDirection::Tracks => ScrollGeometry::new(
-                            bounds.top(),
-                            bounds.size.height,
-                            f64::from(f32::from(bounds.size.height)),
-                            f64::from(f32::from(timeline_height(
-                                bounds.size.height,
-                                selected,
-                                lane,
-                                cue_lanes,
-                                key_lanes,
-                            ))),
-                            f64::from(f32::from(offset_y)),
-                        ),
-                    },
-                    move |bounds, metric, window, _| {
-                        let along = metric.start + metric.before;
-                        let thumb = match direction {
-                            ScrollDirection::Time => Bounds::new(
-                                point(along, bounds.top() + px(3.0)),
-                                size(metric.thumb, px(6.0)),
-                            ),
-                            ScrollDirection::Tracks => Bounds::new(
-                                point(bounds.left() + px(3.0), along),
-                                size(px(6.0), metric.thumb),
-                            ),
-                        };
-                        if metric.limit > 0.0
-                            && thumb.size.width > px(0.0)
-                            && thumb.size.height > px(0.0)
-                        {
-                            window.paint_quad(quad(
-                                thumb,
-                                px(3.0),
-                                rgb(if active { ACCENT } else { SCROLL_THUMB }),
-                                px(0.0),
-                                rgb(LINE),
-                                BorderStyle::Solid,
-                            ));
-                        }
-                    },
-                )
-                .size_full(),
-            )
-    }
-
-    fn scrollbar_down(
-        &mut self,
-        direction: ScrollDirection,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus.focus(window);
-        self.view_transition = None;
-        let viewport = self.timeline_viewport.get();
-        let axis = Axis::new(self.view, viewport);
-        let geometry = match direction {
-            ScrollDirection::Time => ScrollGeometry::new(
-                axis.start_x(),
-                px(axis.width() as f32),
-                self.view.span,
-                self.time_extent(),
-                self.view.start,
-            ),
-            ScrollDirection::Tracks => ScrollGeometry::new(
-                viewport.top(),
-                viewport.size.height,
-                f64::from(f32::from(viewport.size.height)),
-                f64::from(f32::from(self.track_height(viewport.size.height))),
-                f64::from(f32::from(self.timeline_y)),
-            ),
-        };
-        if geometry.limit > 0.0 {
-            let cursor = direction.coordinate(event.position);
-            let grip = cursor - geometry.start - geometry.before;
-            let grip = if px(0.0) <= grip && grip <= geometry.thumb {
-                grip
-            } else {
-                geometry.thumb * 0.5
-            };
-            self.timeline_drag = Some(TimelineDrag::Scrollbar {
-                direction,
-                geometry,
-                grip,
-            });
-            self.set_scrollbar(direction, geometry.offset(cursor, grip));
-            cx.notify();
-        }
-        cx.stop_propagation();
-    }
-
-    fn set_scrollbar(&mut self, direction: ScrollDirection, offset: f64) {
-        match direction {
-            ScrollDirection::Time => {
-                self.view.start = offset;
-                self.clamp_time_scroll();
-            }
-            ScrollDirection::Tracks => self.scroll_track(px(offset as f32)),
-        }
+            .h_full()
+            .w(px(SCROLLBAR));
+        [time.into_any_element(), tracks.into_any_element()]
     }
 
     pub(super) fn begin_timeline_pan(
@@ -1042,10 +904,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::ruler_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::ruler_down))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                let axis = Axis::new(this.view, this.ruler_bounds.get());
-                this.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
-                cx.stop_propagation();
-                cx.notify();
+                this.wheel(event, window, cx, window.line_height(), Self::scroll_ruler);
             }))
             .child(
                 canvas(
@@ -1164,13 +1023,20 @@ impl Editor {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(Self::scroll_timeline))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                this.wheel(
+                    event,
+                    window,
+                    cx,
+                    window.line_height(),
+                    Self::scroll_timeline,
+                );
+            }))
             .child(
                 canvas(
                     move |bounds, _, _| {
-                        let viewport_height = (bounds.size.height - px(SCROLLBAR)).max(px(0.0));
-                        let viewport =
-                            Bounds::new(bounds.origin, size(bounds.size.width, viewport_height));
+                        let viewport = bounds;
+                        let viewport_height = bounds.size.height;
                         let height =
                             timeline_height(viewport_height, has_cue, lane, cue_lanes, key_lanes);
                         let scroll = scroll.clamp(px(0.0), height - viewport_height);
@@ -1398,8 +1264,19 @@ impl Editor {
                 )
                 .size_full(),
             )
-            .child(self.track_scrollbar(ScrollDirection::Time, cx))
-            .child(self.track_scrollbar(ScrollDirection::Tracks, cx))
+            .children(self.track_scrollbars(cx))
+    }
+
+    fn scroll_ruler(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let axis = Axis::new(self.view, self.ruler_bounds.get());
+        self.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn scroll_timeline(
@@ -1689,17 +1566,6 @@ impl Editor {
                 self.scroll_track(tracks - delta.y);
                 cx.notify();
             }
-            TimelineDrag::Scrollbar {
-                direction,
-                geometry,
-                grip,
-            } => {
-                self.set_scrollbar(
-                    direction,
-                    geometry.offset(direction.coordinate(position), grip),
-                );
-                cx.notify();
-            }
             TimelineDrag::Clip {
                 id,
                 start,
@@ -1804,10 +1670,25 @@ impl Editor {
     }
 
     pub(super) fn cue_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cues = self.project.sorted();
+        let rows = self
+            .cue_list_rows
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                self.project
+                    .sorted()
+                    .into_iter()
+                    .map(|cue| CueRow {
+                        id: cue.id,
+                        start: cue.start,
+                        end: cue.end,
+                        text: cue.text.replace('\n', " ").into(),
+                    })
+                    .collect()
+            })
+            .clone();
         let selected = self.selected;
         let selected_row = selected.and_then(|id| {
-            cues.iter()
+            rows.iter()
                 .position(|cue| cue.id == id)
                 .map(|index| (id, index))
         });
@@ -1829,7 +1710,7 @@ impl Editor {
                 .items_center()
                 .h(px(28.0))
                 .pl(px(12.0))
-                .pr(px(CUE_SCROLLBAR_WIDTH + 2.0))
+                .pr(px(THUMB_TARGET + 4.0))
                 .gap(px(8.0))
                 .bg(rgb(PANEL))
                 .border_b_1()
@@ -1843,10 +1724,6 @@ impl Editor {
                 .child(div().flex_1().child(labels[4].to_owned()))
         };
         let fps = self.project.fps;
-        let rows: Vec<_> = cues
-            .into_iter()
-            .map(|cue| (cue.id, cue.start, cue.end, cue.text.clone()))
-            .collect();
         div()
             .flex_1()
             .min_h_0()
@@ -1880,9 +1757,15 @@ impl Editor {
                 let list = uniform_list("cues", rows.len(), move |range, _, _| {
                     range
                         .map(|i| {
-                            let (id, start, end, text) = &rows[i];
+                            let CueRow {
+                                id,
+                                start,
+                                end,
+                                text,
+                            } = &rows[i];
                             let id = *id;
-                            let color = if Some(id) == selected {
+                            let selected = Some(id) == selected;
+                            let color = if selected {
                                 ACCENT_BG
                             } else if i % 2 == 0 {
                                 BASE
@@ -1906,12 +1789,12 @@ impl Editor {
                                 .items_center()
                                 .gap(px(8.0))
                                 .pl(px(12.0))
-                                .pr(px(CUE_SCROLLBAR_WIDTH + 2.0))
+                                .pr(px(THUMB_TARGET + 4.0))
                                 .border_b_1()
                                 .border_color(rgb(LINE))
                                 .bg(rgb(color))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(FIELD)))
+                                .hover(move |s| s.bg(rgb(if selected { 0x304c63 } else { FIELD })))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                                     let _ = menu_editor.update(cx, |editor, cx| {
@@ -1946,13 +1829,7 @@ impl Editor {
                                         .child(label(*end)),
                                 )
                                 .child(reading_speed_cell(id, text, end - start))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(text.replace('\n', " ")),
-                                )
+                                .child(div().flex_1().min_w_0().truncate().child(text.clone()))
                         })
                         .collect()
                 })
@@ -1968,20 +1845,15 @@ impl Editor {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
+                        .child(self.wheel_scroll.scrollable(
+                            self.cue_list_scroll.0.borrow().base_handle.clone(),
+                            cx.entity_id(),
+                        ))
                         .child(list)
-                        .child(
-                            div()
-                                .absolute()
-                                .right_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(CUE_SCROLLBAR_WIDTH))
-                                .block_mouse_except_scroll()
-                                .child(
-                                    Scrollbar::vertical(&self.cue_list_scroll)
-                                        .scrollbar_show(ScrollbarShow::Always),
-                                ),
-                        ),
+                        .child(self.cue_list_thumb.vertical(
+                            self.cue_list_scroll.0.borrow().base_handle.clone(),
+                            cx.entity_id(),
+                        )),
                 )
             })
     }

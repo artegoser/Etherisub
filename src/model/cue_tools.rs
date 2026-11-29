@@ -101,6 +101,22 @@ impl Project {
             left.tracks.insert(property, a);
             right.tracks.insert(property, b);
         }
+        if let Some(placement) = &cue.original_placement {
+            for (&property, track) in &placement.tracks {
+                let (a, b) = split_track(track, time - cue.start, property)?;
+                left.original_placement
+                    .as_mut()
+                    .unwrap()
+                    .tracks
+                    .insert(property, a);
+                right
+                    .original_placement
+                    .as_mut()
+                    .unwrap()
+                    .tracks
+                    .insert(property, b);
+            }
+        }
         let new_id = right.id;
         self.cues[index] = left;
         self.cues.push(right);

@@ -320,6 +320,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             cue.set_value(Property::X, start, x / width, false);
             cue.set_value(Property::Y, start, y / height, false);
         }
+        cue.remember_placement();
     }
     Ok((project, warnings))
 }
@@ -706,6 +707,32 @@ fn ass_text(cue: &Cue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restores_imported_placement_without_warning_about_preserved_tags() {
+        let source = r"[Script Info]
+PlayResX: 640
+PlayResY: 480
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:02.00,Default,,20,30,40,,{\an7\move(50,60,110,120)\k20}Text
+";
+        let (mut project, warnings) = decode(source).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cue = &mut project.cues[0];
+        assert!(!cue.layout.ass_overrides.is_empty());
+        let original = cue.tracks.clone();
+        let original_alignment = cue.layout.alignment;
+        cue.center_in_frame(0.0, false);
+        assert_eq!(cue.sample(Property::X, 0.0), 0.5);
+        let mut reopened: Project =
+            serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+        let cue = &mut reopened.cues[0];
+        cue.reset_placement();
+        assert_eq!(cue.tracks, original);
+        assert_eq!(cue.layout.alignment, original_alignment);
+        assert!(!cue.layout.ass_overrides.is_empty());
+    }
 
     #[test]
     fn keeps_clip_origin_and_whole_colors_through_ass() {

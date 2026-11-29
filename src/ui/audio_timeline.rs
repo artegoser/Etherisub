@@ -263,7 +263,14 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::audio_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_timeline_pan))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::audio_end_here))
-            .on_scroll_wheel(cx.listener(Self::audio_scroll))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                let line_height = if event.modifiers.shift && !event.modifiers.alt {
+                    px(28.0)
+                } else {
+                    window.line_height()
+                };
+                this.wheel(event, window, cx, line_height, Self::audio_scroll);
+            }))
             .child(
                 canvas(
                     move |bounds, window, _| {

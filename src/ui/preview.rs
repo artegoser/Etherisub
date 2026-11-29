@@ -3,7 +3,7 @@ use gpui::{prelude::*, *};
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
 use super::{ACCENT, Editor, LINE, MONO, MUTED, Open, PANEL, Property, icon_button, rgb};
-use crate::model::Cue;
+use crate::model::{Cue, horizontal_anchor};
 
 const BLACK: u32 = 0x090a0d;
 const MIN_ZOOM: f32 = 0.25;
@@ -102,7 +102,7 @@ pub struct Drag {
     y: f64,
     width: f64,
     edge: i32,
-    anchor_x: f64,
+    wrap_center: f64,
 }
 
 #[derive(Clone)]
@@ -319,14 +319,6 @@ impl Shaped {
     }
 }
 
-fn horizontal_anchor(alignment: u8) -> f64 {
-    match alignment % 3 {
-        1 => 0.0,
-        0 => 1.0,
-        _ => 0.5,
-    }
-}
-
 fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
     let w = (f32::from(bounds.size.width) - 12.0).max(1.0);
     let h = (f32::from(bounds.size.height) - 12.0).max(1.0);
@@ -400,15 +392,18 @@ impl Editor {
             })
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_preview_pan))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
-            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
-                if !empty && !loading {
-                    let amount = f32::from(event.delta.pixel_delta(px(34.0)).y);
-                    let limit = ZOOM_STEP.ln();
-                    let factor = (amount * WHEEL_ZOOM_PER_PIXEL).clamp(-limit, limit).exp();
-                    this.zoom_preview(factor, event.position, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_scroll_wheel(
+                cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
+                    if !empty && !loading {
+                        let mut event = event.clone();
+                        if let ScrollDelta::Lines(delta) = &mut event.delta {
+                            let step = ZOOM_STEP.ln() / (34.0 * WHEEL_ZOOM_PER_PIXEL);
+                            delta.y = delta.y.clamp(-step, step);
+                        }
+                        this.wheel(&event, window, cx, px(34.0), Self::scroll_preview);
+                    }
+                }),
+            )
             .child(
                 canvas(
                     move |bounds, window, _| {
@@ -582,6 +577,14 @@ impl Editor {
                     )
                 },
             )
+    }
+
+    fn scroll_preview(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let amount = f32::from(event.delta.pixel_delta(px(34.0)).y);
+        let limit = ZOOM_STEP.ln();
+        let factor = (amount * WHEEL_ZOOM_PER_PIXEL).clamp(-limit, limit).exp();
+        self.zoom_preview(factor, event.position, cx);
+        cx.stop_propagation();
     }
 
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -771,6 +774,9 @@ impl Editor {
         let Some(edit) = self.inline_edit.take() else {
             return;
         };
+        if cancel || edit.created {
+            self.cue_list_rows.get_mut().take();
+        }
         if edit.created
             && (cancel
                 || self
@@ -895,7 +901,8 @@ impl Editor {
                 y: caption.y,
                 width: caption.width,
                 edge,
-                anchor_x: horizontal_anchor(caption.alignment),
+                wrap_center: caption.x
+                    + caption.width * (0.5 - horizontal_anchor(caption.alignment)),
             });
             cx.stop_propagation();
         } else {
@@ -934,17 +941,10 @@ impl Editor {
             cue.move_property(Property::X, time, drag.x + dx, auto_key);
             cue.move_property(Property::Y, time, drag.y + dy, auto_key);
         } else {
-            let width = Property::Width.clamp(drag.width + dx * f64::from(drag.edge));
-            cue.move_property(Property::Width, time, width, auto_key);
-            let factor = if drag.edge < 0 {
-                drag.anchor_x - 1.0
-            } else {
-                drag.anchor_x
-            };
-            cue.move_property(
-                Property::X,
+            cue.resize_wrap(
                 time,
-                drag.x + (width - drag.width) * factor,
+                drag.width + 2.0 * dx * f64::from(drag.edge),
+                drag.wrap_center,
                 auto_key,
             );
         }
