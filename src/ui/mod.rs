@@ -51,8 +51,9 @@ const HEADER_HEIGHT: f32 = 46.0;
 const STATUS_HEIGHT: f32 = 25.0;
 const MIN_EDITOR_WIDTH: f32 = 510.0;
 const MIN_PROPERTIES_WIDTH: f32 = 236.0;
-const MIN_TIMELINE_HEIGHT: f32 = 128.0;
-const MIN_PLAYER_HEIGHT: f32 = 285.0;
+const TIMELINE_HEADER_HEIGHT: f32 = timeline::RULER_HEIGHT + audio_timeline::HEIGHT;
+const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 128.0;
+const MIN_PLAYER_HEIGHT: f32 = 165.0;
 
 pub fn run(path: Option<PathBuf>) {
     Application::new()
@@ -1565,7 +1566,7 @@ impl Render for Editor {
             MIN_PROPERTIES_WIDTH,
             (width - MIN_EDITOR_WIDTH).max(MIN_PROPERTIES_WIDTH),
         );
-        let player_height = (workspace_height * 0.81).clamp(
+        let player_height = (workspace_height * 0.81 - TIMELINE_HEADER_HEIGHT).clamp(
             MIN_PLAYER_HEIGHT,
             (workspace_height - MIN_TIMELINE_HEIGHT).max(MIN_PLAYER_HEIGHT),
         );
@@ -1695,9 +1696,7 @@ impl Render for Editor {
                                                                 .min_h_0()
                                                                 .child(self.preview(window, cx)),
                                                         )
-                                                        .child(self.transport(compact, cx))
-                                                        .child(self.time_ruler(cx))
-                                                        .child(self.waveform_view(cx)),
+                                                        .child(self.transport(compact, cx)),
                                                 ),
                                         )
                                         .child(
@@ -1709,6 +1708,8 @@ impl Render for Editor {
                                                         .size_full()
                                                         .flex()
                                                         .flex_col()
+                                                        .child(self.time_ruler(cx))
+                                                        .child(self.waveform_view(cx))
                                                         .child(self.workspace_tabs(cx))
                                                         .child(
                                                             div()

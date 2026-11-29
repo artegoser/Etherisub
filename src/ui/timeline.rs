@@ -9,7 +9,7 @@ use super::{
 use crate::model::{Cue, Keyframe, Property, Value, timecode};
 
 pub(super) const GUTTER: f32 = 126.0;
-const RULER_HEIGHT: f32 = 30.0;
+pub(super) const RULER_HEIGHT: f32 = 30.0;
 const SCROLLBAR: f32 = 12.0;
 const MIN_GRAPH_HEIGHT: f32 = 250.0;
 const LANE: f32 = 21.0;

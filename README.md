@@ -18,7 +18,7 @@ Develop with a Rust toolchain, FFmpeg development headers, libclang, pkg-config,
 - Enable Auto-key to record edits at the playhead. With it off, editing between keys shifts the existing animation.
 - Drag a cue bar to move the cue and its keys. Drag an end of the bar to trim the cue.
 - Drag the ruler above the waveform to scrub. The ruler’s zoom and Fit controls apply to both panels. Playback resumes from the new position if it was already playing.
-- Drag the divider beside Properties or below the waveform to resize the workspace.
+- Drag the divider beside Properties or above the timeline ruler to resize the workspace.
 - Scroll over the video to zoom at the pointer. Middle-drag or use Pan to move the video. The preview’s Fit button centers and resets the framing.
 - Drag the timeline scrollbars or middle-drag to pan. Scroll moves vertically, Ctrl-scroll (Cmd-scroll on macOS) moves through time, Alt-scroll zooms time at the pointer, and Shift-scroll adjusts track height. Shift+Z switches between Fit and the previous time view.
 - Drag across the waveform to create a cue. Drag a selected cue’s blue handles to trim it. Click empty space to clear the selection. The audio mode button switches between waveform and spectrogram.

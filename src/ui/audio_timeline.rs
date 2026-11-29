@@ -11,7 +11,7 @@ use super::drawing::{fill_rect, label, line, offset};
 use super::timeline::{Axis, GUTTER, View, paint_cue_overview};
 use super::{ACCENT, ACCENT_BG, Editor, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WAVE, button};
 
-const HEIGHT: f32 = 90.0;
+pub(super) const HEIGHT: f32 = 90.0;
 const BOTTOM: f32 = 19.0;
 
 #[derive(Clone, Copy)]

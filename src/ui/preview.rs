@@ -8,6 +8,8 @@ use crate::model::Cue;
 const BLACK: u32 = 0x090a0d;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
+const ZOOM_STEP: f32 = 1.10;
+const WHEEL_ZOOM_PER_PIXEL: f32 = 0.0025;
 
 #[derive(Clone, Copy)]
 pub(super) struct Camera {
@@ -381,7 +383,9 @@ impl Editor {
             .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
                 if !empty && !loading {
                     let amount = f32::from(event.delta.pixel_delta(px(34.0)).y);
-                    this.zoom_preview((amount * 0.006).exp(), event.position, cx);
+                    let limit = ZOOM_STEP.ln();
+                    let factor = (amount * WHEEL_ZOOM_PER_PIXEL).clamp(-limit, limit).exp();
+                    this.zoom_preview(factor, event.position, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -576,7 +580,7 @@ impl Editor {
                 false,
                 true,
                 cx.listener(|this, _, _, cx| {
-                    this.zoom_preview(0.8, this.preview_area.get().center(), cx);
+                    this.zoom_preview(ZOOM_STEP.recip(), this.preview_area.get().center(), cx);
                 }),
             ))
             .child(
@@ -595,7 +599,7 @@ impl Editor {
                 false,
                 true,
                 cx.listener(|this, _, _, cx| {
-                    this.zoom_preview(1.25, this.preview_area.get().center(), cx);
+                    this.zoom_preview(ZOOM_STEP, this.preview_area.get().center(), cx);
                 }),
             ))
             .child(icon_button(
