@@ -159,7 +159,7 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
-    file_picker_open: bool,
+    file_picker: Option<Task<()>>,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     dirty: bool,
@@ -250,7 +250,7 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
-            file_picker_open: false,
+            file_picker: None,
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             dirty: false,
@@ -1201,6 +1201,10 @@ impl Editor {
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if key.key == "escape" && self.cancel_file_picker(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.unsaved.is_some() {
             self.unsaved_shortcut(key, window, cx);
             return;
@@ -1401,6 +1405,7 @@ impl Editor {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
+            .children(self.tracks_menu(cx))
             .child(
                 toolbar_button("media", "folder-open", "Open media", cx).on_click(cx.listener(
                     |this, _, window, cx| {
@@ -1426,11 +1431,11 @@ impl Editor {
                     },
                     cx,
                 )
+                .w(px(122.0))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.save(Save::Project, window, cx);
                 })),
             )
-            .children(self.tracks_menu(cx))
             .child(export)
     }
 
@@ -1640,8 +1645,9 @@ impl Render for Editor {
             .as_ref()
             .map(media_workflows::MediaJob::caption);
         let chooser_caption = self
-            .file_picker_open
-            .then(|| "Waiting for the system file chooser…".into());
+            .file_picker
+            .as_ref()
+            .map(|_| "Waiting for the system file chooser…".into());
         let media = self
             .project
             .media
@@ -1799,8 +1805,8 @@ impl Render for Editor {
                                 MUTED
                             }))
                             .child(
-                                job_caption
-                                    .or(chooser_caption)
+                                chooser_caption
+                                    .or(job_caption)
                                     .or_else(|| {
                                         status.map(|(message, _)| message.clone()).or(media)
                                     })

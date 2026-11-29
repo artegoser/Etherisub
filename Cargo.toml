@@ -23,4 +23,6 @@ unicode-segmentation = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["async-std", "raw_handle", "wayland"] }
+async-channel = "2"
+futures-lite = "2"
 raw-window-handle = "0.6"

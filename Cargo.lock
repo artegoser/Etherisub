@@ -1805,9 +1805,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd 0.11.1",
+ "async-channel 2.5.0",
  "clap",
  "cpal",
  "ffmpeg-next",
+ "futures-lite 2.6.1",
  "gpui",
  "gpui-component",
  "image",
