@@ -149,8 +149,7 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
-    #[cfg(target_os = "linux")]
-    file_picker: Option<Entity<file_picker::Picker>>,
+    file_picker_open: bool,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     dirty: bool,
@@ -231,8 +230,7 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
-            #[cfg(target_os = "linux")]
-            file_picker: None,
+            file_picker_open: false,
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             dirty: false,
@@ -321,7 +319,7 @@ impl Editor {
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking_file() || self.unsaved.is_some() {
+        if self.unsaved.is_some() {
             return;
         }
         self.finish_inline(false, window, cx);
@@ -941,11 +939,7 @@ impl Editor {
 
     fn open_dialog(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_inline(false, window, cx);
-        if matches!(kind, Open::Project) && self.history.subtitles_dirty(&self.project) {
-            self.confirm_unsaved(unsaved::Target::OpenProject, window, cx);
-        } else {
-            self.choose_open_path(kind, window, cx);
-        }
+        self.choose_open_path(kind, window, cx);
     }
 
     fn choose_open_path(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -967,8 +961,15 @@ impl Editor {
                 if let Some(path) = path {
                     match kind {
                         Open::Project => {
-                            if let Err(error) = editor.load_project(path, window, cx) {
-                                editor.report(format!("{error:#}"), cx);
+                            editor.finish_inline(false, window, cx);
+                            if editor.history.subtitles_dirty(&editor.project) {
+                                editor.confirm_unsaved(
+                                    unsaved::Target::OpenProject(path),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                editor.open_subtitle_path(path, window, cx);
                             }
                         }
                         Open::Media => editor.load_media(path, true, window, cx),
@@ -976,6 +977,12 @@ impl Editor {
                 }
             },
         );
+    }
+
+    fn open_subtitle_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.load_project(path, window, cx) {
+            self.report(format!("{error:#}"), cx);
+        }
     }
 
     fn file_directory(&self, prefer_media: bool) -> PathBuf {
@@ -1086,13 +1093,6 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking_file() {
-            if event.keystroke.key == "escape" {
-                self.cancel_file_picker(cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
         let key = &event.keystroke;
         if self.unsaved.is_some() {
             self.unsaved_shortcut(key, window, cx);
@@ -1682,7 +1682,6 @@ impl Render for Editor {
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, cx))
             })
-            .children(self.file_picker_element())
     }
 }
 

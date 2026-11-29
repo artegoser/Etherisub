@@ -1,13 +1,15 @@
+use std::path::PathBuf;
+
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{Disableable, Sizable};
 
 use crate::matroska::Track;
 
-use super::{Editor, LINE, MUTED, Open, PANEL, Save, TEXT, icon};
+use super::{Editor, LINE, MUTED, PANEL, Save, TEXT, icon};
 
 pub(super) enum Target {
-    OpenProject,
+    OpenProject(PathBuf),
     OpenTrack(Track),
 }
 
@@ -81,7 +83,7 @@ impl Editor {
         cx.notify();
         if proceed {
             match confirmation.target {
-                Target::OpenProject => self.choose_open_path(Open::Project, window, cx),
+                Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
             }
         }
@@ -107,7 +109,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let description = match confirmation.target {
-            Target::OpenProject => "Save your changes before opening another subtitle file.",
+            Target::OpenProject(_) => "Save your changes before opening another subtitle file.",
             Target::OpenTrack(_) => "Save your changes before switching subtitle tracks.",
         };
         let saving = confirmation.saving;

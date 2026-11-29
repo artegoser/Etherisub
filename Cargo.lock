@@ -243,6 +243,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "rand 0.9.5",
+ "raw-window-handle",
  "serde",
  "serde_repr",
  "url",
@@ -1803,6 +1804,7 @@ name = "etherisub"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.11.1",
  "clap",
  "cpal",
  "ffmpeg-next",
@@ -1810,6 +1812,7 @@ dependencies = [
  "gpui-component",
  "image",
  "libloading",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
