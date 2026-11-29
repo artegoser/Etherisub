@@ -51,7 +51,7 @@ const KEY_CONTEXT: &str = "Etherisub";
 const TRANSPORT_HEIGHT: f32 = 42.0;
 const STATUS_HEIGHT: f32 = 25.0;
 const MIN_EDITOR_WIDTH: f32 = 510.0;
-const MIN_PROPERTIES_WIDTH: f32 = 236.0;
+const MIN_PROPERTIES_WIDTH: f32 = 260.0;
 const TIMELINE_HEADER_HEIGHT: f32 =
     TRANSPORT_HEIGHT + timeline::RULER_HEIGHT + audio_timeline::HEIGHT;
 const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 128.0;
@@ -1693,7 +1693,7 @@ impl Editor {
             .px(px(10.0))
             .gap(px(6.0))
             .bg(rgb(PANEL))
-            .border_y_1()
+            .border_t_1()
             .border_color(rgb(LINE))
             .child(icon_button(
                 "tab-timeline",
@@ -1848,7 +1848,6 @@ impl Render for Editor {
                                                         .child(self.transport(compact, cx))
                                                         .child(self.time_ruler(cx))
                                                         .child(self.waveform_view(cx))
-                                                        .child(self.workspace_tabs(cx))
                                                         .child(match self.tab {
                                                             Tab::Timeline => {
                                                                 self.timeline(cx).into_any_element()
@@ -1856,7 +1855,8 @@ impl Render for Editor {
                                                             Tab::Cues => {
                                                                 self.cue_list(cx).into_any_element()
                                                             }
-                                                        }),
+                                                        })
+                                                        .child(self.workspace_tabs(cx)),
                                                 ),
                                         ),
                                 ),
