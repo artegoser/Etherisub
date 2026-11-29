@@ -1337,34 +1337,40 @@ impl Editor {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
-            .child(icon_button(
-                "media",
-                "folder-open",
-                "Open media",
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.open_dialog(Open::Media, window, cx)),
-            ))
-            .child(icon_button(
-                "open",
-                "file-text",
-                "Open subtitles",
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.open_dialog(Open::Project, window, cx)),
-            ))
-            .child(icon_button(
-                "save",
-                "device-floppy",
-                if embedded {
-                    "Save track"
-                } else {
-                    "Save project"
-                },
-                false,
-                false,
-                cx.listener(|this, _, window, cx| this.save(Save::Project, window, cx)),
-            ))
+            .child(
+                Button::new("media")
+                    .icon(icon("folder-open"))
+                    .label("Open media")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_dialog(Open::Media, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("open")
+                    .icon(icon("file-text"))
+                    .label("Open subtitles")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_dialog(Open::Project, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("save")
+                    .icon(icon("device-floppy"))
+                    .label(if embedded {
+                        "Save track"
+                    } else {
+                        "Save project"
+                    })
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save(Save::Project, window, cx);
+                    })),
+            )
             .children(self.tracks_menu(cx))
             .child(export)
     }
@@ -1571,6 +1577,9 @@ impl Render for Editor {
             .media_job
             .as_ref()
             .map(media_workflows::MediaJob::caption);
+        let chooser_caption = self
+            .file_picker_open
+            .then(|| "Waiting for the system file chooser…".into());
         let media = self
             .project
             .media
@@ -1771,6 +1780,7 @@ impl Render for Editor {
                             }))
                             .child(
                                 job_caption
+                                    .or(chooser_caption)
                                     .or_else(|| {
                                         status.map(|(message, _)| message.clone()).or(media)
                                     })

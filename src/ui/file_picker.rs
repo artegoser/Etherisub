@@ -31,6 +31,7 @@ impl Editor {
             return;
         }
         self.file_picker_open = true;
+        cx.notify();
 
         #[cfg(target_os = "linux")]
         let picker = {
@@ -71,6 +72,7 @@ impl Editor {
             let result: Result<Option<PathBuf>> = picker.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.file_picker_open = false;
+                cx.notify();
                 let path =
                     match result.and_then(|path| apply_extension(path, request.output.as_ref())) {
                         Ok(path) => path,
