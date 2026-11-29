@@ -4,12 +4,12 @@ use gpui::{prelude::*, *};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::ACCENT;
-use super::drawing::{fill_rect, line};
+use super::drawing::line;
 
 #[derive(Clone)]
 struct Row {
     origin: Point<Pixels>,
-    width: Pixels,
+    ink: (Pixels, Pixels),
     stops: Vec<(usize, Pixels)>,
     hard_break: bool,
 }
@@ -59,12 +59,31 @@ impl TextLayout {
                 if end != start {
                     stops.push((offset + end, width));
                 }
+                let ink = line
+                    .text
+                    .get(*start..*end)
+                    .map_or((px(0.0), width), |text| {
+                        let first = offset + start + text.len() - text.trim_start().len();
+                        let last = offset + start + text.trim_end().len();
+                        let stop = |index| {
+                            stops
+                                .iter()
+                                .rev()
+                                .find(|(byte, _)| *byte <= index)
+                                .map_or(px(0.0), |(_, x)| *x)
+                        };
+                        if first < last {
+                            (stop(first), stop(last))
+                        } else {
+                            (px(0.0), px(0.0))
+                        }
+                    });
                 rows.push(Row {
                     origin: point(
                         aligned_x(bounds, align, width),
                         bounds.top() + line_height * rows.len(),
                     ),
-                    width,
+                    ink,
                     stops,
                     hard_break: *end == line.len() && logical + 1 < lines.len(),
                 });
@@ -74,13 +93,17 @@ impl TextLayout {
         if rows.is_empty() {
             rows.push(Row {
                 origin: point(aligned_x(bounds, align, px(0.0)), bounds.top()),
-                width: px(0.0),
+                ink: (px(0.0), px(0.0)),
                 stops: vec![(0, px(0.0))],
                 hard_break: false,
             });
         }
         if let Some(ink) = ink {
-            let measured = rows.iter().map(|row| row.width).max().unwrap_or(px(0.0));
+            let measured = rows
+                .iter()
+                .map(|row| row.ink.1 - row.ink.0)
+                .max()
+                .unwrap_or(px(0.0));
             if measured > px(1.0) {
                 let factor = (ink.size.width / measured).clamp(0.4, 2.5);
                 let center = ink.center();
@@ -89,8 +112,8 @@ impl TextLayout {
                     for (_, x) in &mut row.stops {
                         *x *= factor;
                     }
-                    row.width *= factor;
-                    row.origin.x = aligned_x(ink, align, row.width);
+                    let (left, right) = row.ink;
+                    row.origin.x = aligned_x(ink, align, (right - left) * factor) - left * factor;
                     row.origin.y = center.y - height / 2.0 + line_height * index;
                 }
             }
@@ -199,6 +222,7 @@ fn aligned_x(bounds: Bounds<Pixels>, align: TextAlign, width: Pixels) -> Pixels 
 
 pub(super) enum Event {
     Changed,
+    SelectionChanged,
     Blurred,
 }
 
@@ -272,6 +296,10 @@ impl InlineInput {
         self.selected().start
     }
 
+    pub fn selection_rects(&self) -> Vec<Bounds<Pixels>> {
+        self.layout.selection(self.selected())
+    }
+
     fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !event.dragging() {
             self.dragging = false;
@@ -290,11 +318,15 @@ impl InlineInput {
     }
 
     fn set_head(&mut self, at: usize, extend: bool, cx: &mut Context<Self>) {
+        let before = self.selected();
         self.head = self.text.floor_char_boundary(at);
         self.caret_row = None;
         self.desired_x = None;
         if !extend {
             self.anchor = self.head;
+        }
+        if self.selected() != before {
+            cx.emit(Event::SelectionChanged);
         }
         cx.notify();
     }
@@ -620,7 +652,6 @@ impl Render for InlineInput {
             .then(|| self.layout.position(self.head, self.caret_row))
             .flatten();
         let height = self.layout.line_height;
-        let selected = self.layout.selection(self.selected());
         let marked = self
             .marked
             .clone()
@@ -656,9 +687,6 @@ impl Render for InlineInput {
                                 bounds: paint_bounds,
                             }),
                             |window| {
-                                for rect in selected {
-                                    fill_rect(window, rect, rgba(0x2877c970));
-                                }
                                 for rect in marked {
                                     line(
                                         window,

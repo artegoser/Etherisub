@@ -117,6 +117,8 @@ struct Caption {
     stroke: f64,
     fill: Hsla,
     border: Hsla,
+    underline: bool,
+    strike: bool,
     alignment: u8,
     wrap: u8,
 }
@@ -156,6 +158,8 @@ impl Caption {
             stroke: cue.sample(Property::Outline, time),
             fill: color(Property::FillColor, Property::FillOpacity),
             border: color(Property::StrokeColor, Property::StrokeOpacity),
+            underline: cue.underline,
+            strike: cue.strike,
             alignment: cue.layout.alignment,
             wrap: cue.layout.wrap,
         }
@@ -183,7 +187,17 @@ fn shape(caption: Caption, frame: Bounds<Pixels>, canvas_height: u32, window: &W
             frame.size.height * caption.y as f32,
         );
     let shape = |color| {
-        let run = text_run(caption.text.len(), caption.font.clone(), color);
+        let mut run = text_run(caption.text.len(), caption.font.clone(), color);
+        let thickness = px((size / 18.0).max(1.0));
+        run.underline = caption.underline.then_some(UnderlineStyle {
+            thickness,
+            color: Some(color),
+            wavy: false,
+        });
+        run.strikethrough = caption.strike.then_some(StrikethroughStyle {
+            thickness,
+            color: Some(color),
+        });
         window
             .text_system()
             .shape_text(
@@ -344,6 +358,12 @@ impl Editor {
             let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
             Some(self.inline_editor(cue, window, cx))
         });
+        let selection = if inline.is_some() {
+            self.inline_input.read(cx).selection_rects()
+        } else {
+            Vec::new()
+        };
+        let show_selection = !selection.is_empty();
         let renderer = self.ass_preview.clone();
         let ink = self.inline_ink.clone();
         let time = self.time;
@@ -411,6 +431,13 @@ impl Editor {
                                     })
                                 })
                         });
+                        let inverted = if show_selection {
+                            renderer
+                                .as_mut()
+                                .and_then(|renderer| renderer.inverted_image())
+                        } else {
+                            None
+                        };
                         let measurement =
                             renderer
                                 .as_ref()
@@ -430,9 +457,9 @@ impl Editor {
                         if edit_id.is_some() && (ink_changed || frame_changed) {
                             window.request_animation_frame();
                         }
-                        (frame, text, overlay)
+                        (frame, text, overlay, inverted)
                     },
-                    move |stage, (frame, text, overlay), window, cx| {
+                    move |stage, (frame, text, overlay, inverted), window, cx| {
                         let visible = frame.intersect(&stage);
                         fill_rect(window, visible, rgb(BLACK));
                         window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
@@ -454,8 +481,29 @@ impl Editor {
                                         0,
                                         false,
                                     );
+                                    if let Some(inverted) = inverted {
+                                        for selection in &selection {
+                                            let selection = selection.intersect(&visible);
+                                            fill_rect(window, selection, rgb(0xacd4fb));
+                                            window.with_content_mask(
+                                                Some(ContentMask { bounds: selection }),
+                                                |window| {
+                                                    let _ = window.paint_image(
+                                                        bounds,
+                                                        Corners::default(),
+                                                        inverted.clone(),
+                                                        0,
+                                                        false,
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    }
                                 }
                             } else {
+                                for selection in &selection {
+                                    fill_rect(window, *selection, rgb(0x365d8c));
+                                }
                                 for caption in &text {
                                     caption.paint(window, cx);
                                 }

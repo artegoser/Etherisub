@@ -269,6 +269,7 @@ impl Editor {
                         }
                     }
                 }
+                inline_text::Event::SelectionChanged => cx.notify(),
                 inline_text::Event::Blurred => editor.finish_inline(false, window, cx),
             },
         );

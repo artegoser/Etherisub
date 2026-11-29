@@ -10,6 +10,7 @@ pub use crate::libass::snapshot;
 pub struct Renderer {
     ass: libass::Renderer,
     texture: Option<Arc<RenderImage>>,
+    inverted: Option<Arc<RenderImage>>,
 }
 
 impl Renderer {
@@ -17,6 +18,7 @@ impl Renderer {
         Ok(Self {
             ass: libass::Renderer::new(&[])?,
             texture: None,
+            inverted: None,
         })
     }
 
@@ -26,10 +28,36 @@ impl Renderer {
         window: &mut Window,
     ) -> anyhow::Result<()> {
         self.ass = libass::Renderer::new(fonts)?;
+        self.clear_textures(window);
+        Ok(())
+    }
+
+    fn clear_textures(&mut self, window: &mut Window) {
         if let Some(previous) = self.texture.take() {
             let _ = window.drop_image(previous);
         }
-        Ok(())
+        if let Some(previous) = self.inverted.take() {
+            let _ = window.drop_image(previous);
+        }
+    }
+
+    pub fn inverted_image(&mut self) -> Option<Arc<RenderImage>> {
+        let overlay = self.ass.overlay()?;
+        Some(
+            self.inverted
+                .get_or_insert_with(|| {
+                    let mut pixels = overlay.bgra.clone();
+                    for pixel in pixels.as_chunks_mut::<4>().0 {
+                        for channel in &mut pixel[..3] {
+                            *channel = 255 - *channel;
+                        }
+                    }
+                    let frame = image::RgbaImage::from_raw(overlay.width, overlay.height, pixels)
+                        .expect("libass overlay dimensions match its buffer");
+                    Arc::new(RenderImage::new(vec![image::Frame::new(frame)]))
+                })
+                .clone(),
+        )
     }
 
     pub fn ink_bounds(&self, frame: Bounds<Pixels>, factor: f32) -> Option<Bounds<Pixels>> {
@@ -53,9 +81,7 @@ impl Renderer {
             (f32::from(bounds.size.height) * factor).ceil() as u32,
         );
         if self.ass.render(project, time, dims)? {
-            if let Some(previous) = self.texture.take() {
-                let _ = window.drop_image(previous);
-            }
+            self.clear_textures(window);
             if let Some(overlay) = self.ass.overlay() {
                 let frame =
                     image::RgbaImage::from_raw(overlay.width, overlay.height, overlay.bgra.clone())
