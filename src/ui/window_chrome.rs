@@ -1,15 +1,16 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::path::Path;
 
 use gpui::{
     AnyElement, App, AssetSource, BorderStyle, Context, Corners, Decorations, Div, Edges,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Result, SharedString,
-    Styled, WeakEntity, Window, canvas, div, prelude::FluentBuilder, px, quad, rgb,
-    transparent_black,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
+    px, quad, rgb, transparent_black,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_component::{Icon, Sizable, TITLE_BAR_HEIGHT, TitleBar};
+use gpui_component::{ActiveTheme, Icon, IconName, IconNamed, Sizable, TITLE_BAR_HEIGHT};
 
 use super::theme::{palette, radii};
 use super::{Editor, Open, Redo, Save, Tab, Undo, button_label};
@@ -153,11 +154,125 @@ pub(super) fn round_surface<T: Styled>(surface: T, corners: Corners<Pixels>) -> 
         .rounded_br(corners.bottom_right)
 }
 
-pub(super) fn client_title_bar(corners: Corners<Pixels>) -> TitleBar {
-    TitleBar::new()
+pub(super) fn client_title_bar(
+    contents: impl IntoElement,
+    corners: Corners<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let dragging = window.use_state(cx, |_, _| Cell::new(false));
+    let theme = cx.theme();
+    let zoom_icon = if window.is_maximized() {
+        IconName::WindowRestore
+    } else {
+        IconName::WindowMaximize
+    };
+
+    div()
+        .id("title-bar")
+        .h(TITLE_BAR_HEIGHT)
+        .flex_none()
+        .flex()
+        .items_center()
+        .pl(px(12.0))
+        .border_b_1()
+        .border_color(theme.title_bar_border)
+        .bg(theme.title_bar)
         .rounded_tl(corners.top_left)
         .rounded_tr(corners.top_right)
-        .pr(corners.top_right)
+        .on_mouse_down_out({
+            let dragging = dragging.clone();
+            move |_, _, cx| dragging.read(cx).set(false)
+        })
+        .on_mouse_down(MouseButton::Left, {
+            let dragging = dragging.clone();
+            move |_, _, cx| dragging.read(cx).set(true)
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let dragging = dragging.clone();
+            move |_, _, cx| dragging.read(cx).set(false)
+        })
+        .on_mouse_move(move |_, window, cx| {
+            if dragging.read(cx).replace(false) {
+                window.start_window_move();
+            }
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() == 2 {
+                window.zoom_window();
+            }
+        })
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_center()
+                .pl(if window.is_fullscreen() {
+                    px(12.0)
+                } else {
+                    px(0.0)
+                })
+                .on_mouse_down(MouseButton::Right, |event, window, _| {
+                    window.show_window_menu(event.position);
+                })
+                .child(contents),
+        )
+        .child(window_control(
+            IconName::WindowMinimize,
+            px(0.0),
+            cx,
+            |window| window.minimize_window(),
+        ))
+        .child(window_control(zoom_icon, px(0.0), cx, |window| {
+            window.zoom_window()
+        }))
+        .child(window_control(
+            IconName::WindowClose,
+            corners.top_right,
+            cx,
+            Window::remove_window,
+        ))
+}
+
+fn window_control(
+    icon: IconName,
+    corner: Pixels,
+    cx: &App,
+    action: impl Fn(&mut Window) + 'static,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (hover, pressed, foreground) = if matches!(icon, IconName::WindowClose) {
+        (theme.danger, theme.danger_active, theme.danger_foreground)
+    } else {
+        (
+            theme.secondary_hover,
+            theme.secondary_active,
+            theme.secondary_foreground,
+        )
+    };
+    div()
+        .id(icon.clone().path())
+        .w(TITLE_BAR_HEIGHT)
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_tr(corner)
+        .text_color(theme.foreground)
+        .hover(move |style| style.bg(hover).text_color(foreground))
+        .active(move |style| style.bg(pressed).text_color(foreground))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            action(window);
+        })
+        .child(Icon::new(icon).small())
 }
 
 pub(super) fn client_frame(
@@ -199,6 +314,7 @@ impl Editor {
         &self,
         client: bool,
         corners: Corners<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
@@ -412,7 +528,7 @@ impl Editor {
                     ),
             );
         if client {
-            client_title_bar(corners).child(contents).into_any_element()
+            client_title_bar(contents, corners, window, cx).into_any_element()
         } else {
             div()
                 .h(TITLE_BAR_HEIGHT)

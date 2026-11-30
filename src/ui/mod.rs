@@ -2036,7 +2036,7 @@ impl Render for Editor {
                 this.move_audio_drag(event, window, cx);
                 this.move_cue_range(event, cx);
             }))
-            .child(self.window_bar(client_title_bar, corners, cx))
+            .child(self.window_bar(client_title_bar, corners, window, cx))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-columns")

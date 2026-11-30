@@ -212,13 +212,14 @@ impl Render for SettingsView {
                 }),
             )
             .when(show_title_bar, |view| {
-                view.child(
-                    client_title_bar(corners).child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Etherisub Settings"),
-                    ),
-                )
+                view.child(client_title_bar(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Etherisub Settings"),
+                    corners,
+                    window,
+                    cx,
+                ))
             })
             .child(if let Some(draft) = self.draft.as_ref() {
                 self.theme_editor(draft, p, cx).into_any_element()
