@@ -23,12 +23,28 @@ pub(super) struct CueRow {
 
 #[derive(Default)]
 pub(super) struct CueFollow {
+    disabled: bool,
     detached: bool,
     revealed: Option<(u64, usize)>,
     animation: Option<(Instant, Pixels, Pixels)>,
 }
 
 impl CueFollow {
+    pub(super) fn following(&self) -> bool {
+        !self.disabled && !self.detached
+    }
+
+    pub(super) fn toggle(&mut self) {
+        self.disabled = self.following();
+        self.resume();
+    }
+
+    fn resume(&mut self) {
+        self.detached = false;
+        self.revealed = None;
+        self.animation = None;
+    }
+
     pub fn pause(&mut self) {
         self.detached = true;
         self.animation = None;
@@ -43,7 +59,7 @@ pub(super) struct CueListEdit {
 
 impl Editor {
     pub(super) fn resume_cue_follow(&mut self) {
-        self.cue_list_follow = CueFollow::default();
+        self.cue_list_follow.resume();
     }
 
     fn follow_cue_in_list(&mut self, selected: Option<(u64, usize)>, window: &Window) {
@@ -52,7 +68,7 @@ impl Editor {
             follow.revealed = None;
             follow.animation = None;
         }
-        if follow.detached {
+        if !follow.following() {
             return;
         }
         let handle = self.cue_list_scroll.0.borrow().base_handle.clone();
@@ -219,7 +235,12 @@ impl Editor {
                 let editor = cx.entity().downgrade();
                 let scrolling = editor.clone();
                 let manual_scroll = move |cx: &mut App| {
-                    let _ = scrolling.update(cx, |editor, _| editor.cue_list_follow.pause());
+                    let _ = scrolling.update(cx, |editor, cx| {
+                        if editor.cue_list_follow.following() {
+                            editor.cue_list_follow.pause();
+                            cx.notify();
+                        }
+                    });
                 };
                 let list = uniform_list("cues", rows.len(), move |range, _, _| {
                     range
@@ -388,4 +409,25 @@ fn reading_speed_cell(
                 format!("{count} characters in {duration:.2}s. Reading speed excludes whitespace.")
             })).into()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CueFollow;
+
+    #[test]
+    fn manual_scroll_can_be_resumed_without_overriding_explicit_off() {
+        let mut follow = CueFollow::default();
+        follow.pause();
+        assert!(!follow.following());
+        follow.toggle();
+        assert!(follow.following());
+
+        follow.toggle();
+        follow.resume();
+        assert!(!follow.following());
+
+        follow.toggle();
+        assert!(follow.following());
+    }
 }

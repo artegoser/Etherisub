@@ -1775,6 +1775,23 @@ impl Editor {
                 cx,
             ))
             .child(div().flex_1())
+            .when(self.tab == Tab::Cues, |tabs| {
+                tabs.child(
+                    icon_button(
+                        "follow-cue",
+                        "circle-dot",
+                        "Follow cue",
+                        self.cue_list_follow.following(),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.cue_list_follow.toggle();
+                            cx.notify();
+                        }),
+                        cx,
+                    )
+                    .tooltip("Keep the active cue visible. Scrolling pauses follow."),
+                )
+            })
             .child(
                 Button::new("add")
                     .small()
