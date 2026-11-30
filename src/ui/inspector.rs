@@ -1,13 +1,13 @@
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Disableable, Selectable, Sizable};
 
+use super::color_input::{ColorEvent, ColorInput};
 use super::inspector_font::FontPicker;
+use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
-use super::scrub;
-use super::theme::{Palette, palette, radii};
+use super::theme::{Palette, palette};
 use super::{Editor, MONO, button, button_label, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
@@ -18,7 +18,7 @@ pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1
 const VALUE_WIDTH: f32 = 92.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Field {
+pub(super) enum Field {
     Text,
     Start,
     End,
@@ -28,11 +28,46 @@ enum Field {
     Value(Property),
 }
 
-struct ValueDrag {
-    property: Property,
-    cue: u64,
-    value: f64,
-    pointer: scrub::Drag,
+impl Field {
+    fn number_format(self) -> Option<number_input::NumberFormat> {
+        let Self::Value(property) = self else {
+            return (self == Self::Layer).then_some(number_input::NumberFormat {
+                unit: "",
+                scale: 1.0,
+                decimals: 0,
+                step: 0.25,
+                limits: (f64::from(i32::MIN), f64::from(i32::MAX)),
+            });
+        };
+        use Property::*;
+        let (unit, scale, step) = if property.is_percent() {
+            ("%", 100.0, 0.0025)
+        } else {
+            match property {
+                Size | Outline | OutlineX | OutlineY | ShadowX | ShadowY | Spacing | Blur => {
+                    ("px", 1.0, 0.25)
+                }
+                RotationX | RotationY | RotationZ => ("°", 1.0, 0.25),
+                ShearX | ShearY => ("", 1.0, 0.01),
+                _ => ("", 1.0, 0.25),
+            }
+        };
+        Some(number_input::NumberFormat {
+            unit,
+            scale,
+            step,
+            decimals: 2,
+            limits: property.limits(),
+        })
+    }
+
+    fn number(self, cue: &Cue, time: f64) -> f64 {
+        match self {
+            Self::Layer => f64::from(cue.layer),
+            Self::Value(property) => cue.sample(property, time),
+            _ => unreachable!("text field used as a number"),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -45,18 +80,29 @@ enum Details {
 
 pub struct Inspector {
     inputs: Vec<(Field, Entity<InputState>)>,
+    numbers: Vec<(Field, number_input::NumberInput)>,
     pub(super) font: FontPicker,
-    colors: [Entity<ColorPickerState>; 4],
+    colors: [Entity<ColorInput>; 4],
     _subscriptions: Vec<Subscription>,
     expanded: [bool; 4],
     scroll: ScrollHandle,
     thumb: ScrollThumb,
-    value_drag: Option<ValueDrag>,
+    value_drag: Option<number_input::Scrub<(Field, u64)>>,
 }
 
 impl Inspector {
     pub(super) fn scrubbing(&self) -> bool {
         self.value_drag.is_some()
+    }
+
+    pub(super) fn dragging_color(&self, cx: &App) -> bool {
+        self.colors.iter().any(|color| color.read(cx).dragging())
+    }
+
+    pub(super) fn close_colors(&self, window: &mut Window, cx: &mut App) {
+        for color in &self.colors {
+            color.update(cx, |color, cx| color.close(window, cx));
+        }
     }
 
     pub(super) fn cancel_scroll_drag(&self) {
@@ -83,8 +129,15 @@ impl Inspector {
                 .map(Field::Value),
         );
         let mut subscriptions = Vec::new();
-        let inputs = fields
-            .map(|field| {
+        let mut inputs = Vec::new();
+        let mut numbers = Vec::new();
+        for field in fields {
+            let state = if let Some(format) = field.number_format() {
+                let input = number_input::NumberInput::new(format, 0.0, window, cx);
+                let state = input.state.clone();
+                numbers.push((field, input));
+                state
+            } else {
                 let state = cx.new(|cx| {
                     let state = InputState::new(window, cx);
                     if field == Field::Text {
@@ -93,63 +146,66 @@ impl Inspector {
                         state
                     }
                 });
-                subscriptions.push(cx.subscribe_in(
-                    &state,
-                    window,
-                    move |editor, state, event, window, cx| match event {
-                        InputEvent::Focus if field == Field::Text => editor.typing_text = true,
-                        InputEvent::Blur if field == Field::Text => {
-                            editor.typing_text = false;
-                            editor.finish_history();
-                        }
-                        InputEvent::Change if field == Field::Text => {
-                            let value = state.read(cx).value();
-                            if let Some(cue) = editor.cue_mut()
-                                && cue.text != value.as_str()
-                            {
-                                cue.text = value.to_string();
-                                editor.note_change(cx);
-                            }
-                        }
-                        InputEvent::PressEnter { .. } | InputEvent::Blur
-                            if field != Field::Text =>
-                        {
-                            editor.commit_field(field, &state.read(cx).value(), window, cx);
-                        }
-                        _ => {}
-                    },
-                ));
-                (field, state)
-            })
-            .collect();
-        let font = FontPicker::new(window, cx);
-        let colors = Property::COLORS.map(|property| {
-            let state = cx.new(|cx| ColorPickerState::new(window, cx));
+                inputs.push((field, state.clone()));
+                state
+            };
             subscriptions.push(cx.subscribe_in(
                 &state,
                 window,
-                move |editor, _, event, _window, cx| {
-                    if let ColorPickerEvent::Change(Some(color)) = event {
-                        let Rgba { r, g, b, .. } = Rgba::from(*color);
+                move |editor, state, event, window, cx| match event {
+                    InputEvent::Focus if field == Field::Text => editor.typing_text = true,
+                    InputEvent::Blur if field == Field::Text => {
+                        editor.typing_text = false;
+                        editor.finish_history();
+                    }
+                    InputEvent::Change if field == Field::Text => {
+                        let value = state.read(cx).value();
+                        if let Some(cue) = editor.cue_mut()
+                            && cue.text != value.as_str()
+                        {
+                            cue.text = value.to_string();
+                            editor.note_change(cx);
+                        }
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur if field != Field::Text => {
+                        editor.commit_field(field, &state.read(cx).value(), window, cx);
+                    }
+                    _ => {}
+                },
+            ));
+        }
+        let font = FontPicker::new(window, cx);
+        let colors = Property::COLORS.map(|property| {
+            let input = cx.new(|cx| ColorInput::new(window, cx));
+            subscriptions.push(cx.subscribe_in(
+                &input,
+                window,
+                move |editor, _, event, window, cx| match *event {
+                    ColorEvent::Opened if editor.clock.is_some() => editor.toggle_play(window, cx),
+                    ColorEvent::Opened => {}
+                    ColorEvent::Changed(color) => {
+                        let [_, r, g, b] = color.to_be_bytes();
                         let time = editor.time;
                         let auto_key = editor.auto_key;
                         if let Some(cue) = editor.cue_mut() {
                             cue.set(
                                 property,
                                 time,
-                                Value::Rgb([r, g, b].map(|v| (f64::from(v) * 255.0).round())),
+                                Value::Rgb([r, g, b].map(f64::from)),
                                 auto_key,
                             );
                             editor.choose_property(property, cx);
                             editor.note_change(cx);
                         }
                     }
+                    ColorEvent::Released => editor.finish_history(),
                 },
             ));
-            state
+            input
         });
         Self {
             inputs,
+            numbers,
             font,
             colors,
             _subscriptions: subscriptions,
@@ -169,12 +225,27 @@ impl Inspector {
             .1
     }
 
+    fn number(&self, field: Field) -> &number_input::NumberInput {
+        &self
+            .numbers
+            .iter()
+            .find(|(key, _)| *key == field)
+            .expect("numeric input")
+            .1
+    }
+
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.font.has_focus(window, cx)
             || self
+                .colors
+                .iter()
+                .any(|color| color.read(cx).editing(window, cx))
+            || self
                 .inputs
                 .iter()
-                .any(|(_, state)| state.read(cx).focus_handle(cx).is_focused(window))
+                .map(|(_, input)| input)
+                .chain(self.numbers.iter().map(|(_, number)| &number.state))
+                .any(|state| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn focus_text(&self, window: &mut Window, cx: &mut App) {
@@ -202,20 +273,24 @@ impl Inspector {
                 Field::Text => cue.text.clone(),
                 Field::Start => timecode(cue.start, '.', 3),
                 Field::End => timecode(cue.end, '.', 3),
-                Field::Layer => cue.layer.to_string(),
                 Field::Actor => cue.layout.actor.clone(),
                 Field::Effect => cue.layout.effect.clone(),
-                Field::Value(property) => format_value(property, cue.sample(property, time)),
+                Field::Layer | Field::Value(_) => unreachable!("number field used as text"),
             };
             if input.read(cx).value().as_str() != value {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
             }
         }
+        for (field, input) in &self.numbers {
+            if force || !input.state.read(cx).focus_handle(cx).is_focused(window) {
+                input.sync(field.number(cue, time), window, cx);
+            }
+        }
         for (state, fields) in self.colors.iter().zip(Property::COLORS) {
             let [r, g, b] = cue.color(fields, time);
-            let color = Hsla::from(rgb(u32::from_be_bytes([0, r, g, b])));
-            if state.read(cx).value() != Some(color) {
-                state.update(cx, |state, cx| state.set_value(color, window, cx));
+            let color = u32::from_be_bytes([0, r, g, b]);
+            if state.read(cx).value() != color {
+                state.update(cx, |state, cx| state.sync(color, window, cx));
             }
         }
     }
@@ -228,7 +303,7 @@ impl Inspector {
 impl Editor {
     fn begin_property_scrub(
         &mut self,
-        property: Property,
+        field: Field,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -240,40 +315,25 @@ impl Editor {
             self.toggle_play(window, cx);
         }
         let cue = self.cue().unwrap();
-        self.inspector.value_drag = Some(ValueDrag {
-            property,
-            cue: cue.id,
-            value: cue.sample(property, self.time),
-            pointer: scrub::Drag::new(event.position.x),
-        });
-        self.focus.focus(window);
-        self.choose_property(property, cx);
-        cx.stop_propagation();
-        window.prevent_default();
-    }
-
-    pub(super) fn move_property_scrub(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(drag) = self.inspector.value_drag.as_mut() else {
-            return false;
-        };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_property_scrub(cx);
-            return false;
+        self.inspector.value_drag = Some(self.inspector.number(field).begin(
+            (field, cue.id),
+            field.number(cue, self.time),
+            &self.focus,
+            event,
+            window,
+            cx,
+        ));
+        if let Field::Value(property) = field {
+            self.choose_property(property, cx);
         }
-
-        let delta = drag
-            .pointer
-            .update(event, window, cx, Self::apply_property_scrub);
-        self.apply_property_scrub(delta, window, cx);
-        true
+        cx.notify();
     }
 
-    fn apply_property_scrub(
+    pub(super) fn property_drag(&mut self) -> Option<&mut number_input::Scrub<(Field, u64)>> {
+        self.inspector.value_drag.as_mut()
+    }
+
+    pub(super) fn apply_property_scrub(
         &mut self,
         delta: f64,
         window: &mut Window,
@@ -282,35 +342,54 @@ impl Editor {
         let Some(drag) = self.inspector.value_drag.as_mut() else {
             return false;
         };
-        if delta == 0.0 || self.selected != Some(drag.cue) {
+        if self.selected != Some(drag.target.1) {
             return false;
         }
-        let property = drag.property;
-        let step = if property.is_percent() {
-            0.0025
-        } else if matches!(property, Property::ShearX | Property::ShearY) {
-            0.01
-        } else {
-            0.25
+        let Some(((field, _), value)) = drag.advance(delta) else {
+            return false;
         };
-        let next = property.clamp(drag.value + delta * step);
-        if next == drag.value {
-            return false;
+        match field {
+            Field::Value(property) => self.set_value(property, value, cx),
+            Field::Layer => self.set_layer(value.round() as i32, cx),
+            _ => unreachable!("text field used as a number"),
         }
-        drag.value = next;
-        self.set_value(property, next, cx);
         if let Some(cue) = self.cue() {
-            for edited in std::iter::once(property)
-                .chain((property == Property::Width).then_some(Property::X))
-            {
-                let value = format_value(edited, cue.sample(edited, self.time));
-                let input = self.inspector.field(Field::Value(edited));
-                if input.read(cx).value().as_str() != value {
-                    input.update(cx, |state, cx| state.set_value(value, window, cx));
-                }
+            self.inspector
+                .number(field)
+                .sync(field.number(cue, self.time), window, cx);
+            if field == Field::Value(Property::Width) {
+                self.inspector.number(Field::Value(Property::X)).sync(
+                    cue.sample(Property::X, self.time),
+                    window,
+                    cx,
+                );
             }
         }
         true
+    }
+
+    fn set_layer(&mut self, layer: i32, cx: &mut Context<Self>) {
+        if let Some(cue) = self.cue_mut()
+            && cue.layer != layer
+        {
+            cue.layer = layer;
+            self.note_change(cx);
+        }
+    }
+
+    fn numeric_field(
+        &self,
+        field: Field,
+        id: impl Into<ElementId>,
+        cx: &mut Context<Self>,
+    ) -> Input {
+        self.inspector.number(field).view(
+            id,
+            cx.listener(move |editor, event, window, cx| {
+                editor.begin_property_scrub(field, event, window, cx);
+            }),
+            cx,
+        )
     }
 
     pub(super) fn finish_property_scrub(&mut self, cx: &mut Context<Self>) {
@@ -371,40 +450,28 @@ impl Editor {
                 }
                 false
             }
-            Field::Layer => {
-                if let Ok(layer) = value.trim().parse::<i32>() {
-                    if let Some(cue) = self.cue_mut()
-                        && cue.layer != layer
-                    {
-                        cue.layer = layer;
-                        self.note_change(cx);
-                    }
-                    false
-                } else {
-                    true
-                }
-            }
-            Field::Value(property) => {
-                let display = value.trim().trim_end_matches('%').replace(',', ".");
-                if let Ok(value) = display.parse::<f64>()
-                    && value.is_finite()
-                {
-                    let value = if property.is_percent() {
-                        value / 100.0
-                    } else {
-                        value
-                    };
-                    let value = property.clamp(value);
-                    let precision = if property.is_percent() {
-                        0.00005
-                    } else {
-                        0.005
-                    };
-                    if self.cue().is_some_and(|cue| {
-                        (cue.sample(property, self.time) - value).abs() >= precision
-                    }) {
-                        self.choose_property(property, cx);
-                        self.set_value(property, value, cx);
+            Field::Layer | Field::Value(_) => {
+                let format = self.inspector.number(field).format;
+                if let Some(value) = format.parse(value) {
+                    match field {
+                        Field::Layer if value == format.clamp(value) => {
+                            self.set_layer(value as i32, cx)
+                        }
+                        Field::Layer => {
+                            self.report("Enter a whole number in the layer range", cx);
+                            return;
+                        }
+                        Field::Value(property) => {
+                            let value = format.clamp(value);
+                            if self.cue().is_some_and(|cue| {
+                                (field.number(cue, self.time) - value).abs()
+                                    >= format.half_display_unit()
+                            }) {
+                                self.choose_property(property, cx);
+                                self.set_value(property, value, cx);
+                            }
+                        }
+                        _ => unreachable!(),
                     }
                     false
                 } else {
@@ -494,14 +561,14 @@ impl Editor {
                             Details::Cue,
                             "Cue details",
                             cx,
-                            |_| {
+                            |cx| {
                                 div()
                                     .flex()
                                     .flex_col()
                                     .gap(px(7.0))
                                     .child(time_field(
                                         "Layer",
-                                        self.inspector.input(Field::Layer),
+                                        self.numeric_field(Field::Layer, "scrub-layer", cx),
                                         p,
                                     ))
                                     .child(time_field(
@@ -869,61 +936,33 @@ impl Editor {
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = palette(cx);
-        let corners = radii(cx);
         let active = self.property == property;
-        let key_here = self.key_at_frame(property, self.time).is_some();
-        let show_key = key_here && self.show_playhead_keys();
-        let toggle_enabled = key_here || (cue.start..=cue.end).contains(&self.time);
+        let playing = !self.show_playhead_keys();
+        let key_here = !playing && self.key_at_frame(property, self.time).is_some();
+        let toggle_enabled = playing || key_here || (cue.start..=cue.end).contains(&self.time);
         let key_button = |action, glyph, label, enabled: bool| {
             Button::new((action, property as usize))
                 .small()
                 .ghost()
                 .w(px(18.0))
                 .px(px(0.0))
-                .icon(icon(glyph))
+                .icon(if playing {
+                    icon(glyph).text_color(rgb(p.muted))
+                } else {
+                    icon(glyph)
+                })
                 .disabled(!enabled)
                 .tooltip(label)
         };
-        let unit = if property.is_percent() {
-            "%"
-        } else if matches!(
-            property,
-            Property::Size
-                | Property::Outline
-                | Property::OutlineX
-                | Property::OutlineY
-                | Property::ShadowX
-                | Property::ShadowY
-                | Property::Spacing
-                | Property::Blur
-        ) {
-            "px"
-        } else if matches!(
-            property,
-            Property::RotationX | Property::RotationY | Property::RotationZ
-        ) {
-            "°"
-        } else {
-            ""
-        };
         let input = if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
-            ColorPicker::new(&self.inspector.colors[index])
-                .anchor(Corner::TopRight)
-                .small()
-                .rounded(corners.containing(px(5.0)))
-                .border_1()
-                .border_color(rgb(p.line))
-                .into_any_element()
+            self.inspector.colors[index].clone().into_any_element()
         } else {
-            scrub::numeric_input(
-                self.inspector.input(Field::Value(property)).w_full(),
+            self.numeric_field(
+                Field::Value(property),
                 ("scrub-value", property as usize),
-                unit,
-                cx.listener(move |this, event, window, cx| {
-                    this.begin_property_scrub(property, event, window, cx);
-                }),
                 cx,
             )
+            .w_full()
             .into_any_element()
         };
         div()
@@ -962,10 +1001,13 @@ impl Editor {
                             "previous-key",
                             "player-track-prev",
                             "Previous keyframe",
-                            self.adjacent_key_target(property, false).is_some(),
+                            playing || self.adjacent_key_target(property, false).is_some(),
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
+                                if this.adjacent_key_target(property, false).is_none() {
+                                    return;
+                                }
                                 this.focus.focus(window);
                                 if this.property != property {
                                     this.choose_property(property, cx);
@@ -977,12 +1019,14 @@ impl Editor {
                     .child(
                         key_button(
                             "toggle-key",
-                            if show_key {
+                            if key_here {
                                 "keyframe-filled"
                             } else {
                                 "keyframe"
                             },
-                            if key_here {
+                            if playing {
+                                "Add or remove keyframe at playhead"
+                            } else if key_here {
                                 "Remove keyframe at playhead"
                             } else {
                                 "Add keyframe at playhead"
@@ -1001,10 +1045,13 @@ impl Editor {
                             "next-key",
                             "player-track-next",
                             "Next keyframe",
-                            self.adjacent_key_target(property, true).is_some(),
+                            playing || self.adjacent_key_target(property, true).is_some(),
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
+                                if this.adjacent_key_target(property, true).is_none() {
+                                    return;
+                                }
                                 this.focus.focus(window);
                                 if this.property != property {
                                     this.choose_property(property, cx);
@@ -1111,13 +1158,4 @@ fn time_field(title: &'static str, input: Input, p: Palette) -> Div {
                 .child(title),
         )
         .child(input.small())
-}
-
-fn format_value(property: Property, value: f64) -> String {
-    let value = if property.is_percent() {
-        value * 100.0
-    } else {
-        value
-    };
-    format!("{value:.2}")
 }

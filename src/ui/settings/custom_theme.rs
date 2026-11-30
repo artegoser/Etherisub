@@ -5,7 +5,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 
 use super::{Appearance, CustomTheme, Settings, SettingsView, ThemeSelection, button_label, icon};
 use crate::ui::theme::{MAX_RADIUS, Palette, Radii, ThemeStyle, radii};
-use crate::ui::{MONO, scrub};
+use crate::ui::{MONO, color_input::parse_hex, number_input};
 
 type ColorRole = (&'static str, fn(&mut Palette) -> &mut u32);
 
@@ -23,17 +23,20 @@ const COLORS: [ColorRole; 11] = [
     ("Errors", |p| &mut p.danger),
 ];
 
-struct RadiusDrag {
-    value: f64,
-    pointer: scrub::Drag,
-}
+const RADIUS_FORMAT: number_input::NumberFormat = number_input::NumberFormat {
+    unit: "px",
+    scale: 1.0,
+    decimals: 0,
+    step: 0.125,
+    limits: (0.0, MAX_RADIUS as f64),
+};
 
 pub(super) struct ThemeDraft {
     id: Option<u64>,
     style: ThemeStyle,
     name: Entity<InputState>,
-    radius: Entity<InputState>,
-    radius_drag: Option<RadiusDrag>,
+    radius: number_input::NumberInput,
+    radius_drag: Option<number_input::Scrub<()>>,
     colors: Vec<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
     confirm_delete: bool,
@@ -78,8 +81,8 @@ impl SettingsView {
 
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let radius =
-            cx.new(|cx| InputState::new(window, cx).default_value(style.radius.to_string()));
-        let mut subscriptions = vec![cx.subscribe(&radius, |_, _, event, cx| {
+            number_input::NumberInput::new(RADIUS_FORMAT, f64::from(style.radius), window, cx);
+        let mut subscriptions = vec![cx.subscribe(&radius.state, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
@@ -138,42 +141,21 @@ impl SettingsView {
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
-        let value = radius_value(&draft.radius.read(cx).value()).unwrap_or(draft.style.radius);
-        draft.radius_drag = Some(RadiusDrag {
-            value: f64::from(value),
-            pointer: scrub::Drag::new(event.position.x),
-        });
-        self.focus.focus(window);
-        cx.stop_propagation();
-        window.prevent_default();
+        let value = draft.radius(cx).unwrap_or(draft.style.radius);
+        draft.radius_drag =
+            Some(
+                draft
+                    .radius
+                    .begin((), f64::from(value), &self.focus, event, window, cx),
+            );
         cx.notify();
     }
 
-    pub(super) fn move_radius_scrub(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_radius_scrub(cx);
-            return false;
-        }
-        let Some(drag) = self
-            .draft
-            .as_mut()
-            .and_then(|draft| draft.radius_drag.as_mut())
-        else {
-            return false;
-        };
-        let delta = drag
-            .pointer
-            .update(event, window, cx, Self::apply_radius_scrub);
-        self.apply_radius_scrub(delta, window, cx);
-        true
+    pub(super) fn radius_drag(&mut self) -> Option<&mut number_input::Scrub<()>> {
+        self.draft.as_mut()?.radius_drag.as_mut()
     }
 
-    fn apply_radius_scrub(
+    pub(super) fn apply_radius_scrub(
         &mut self,
         delta: f64,
         window: &mut Window,
@@ -182,21 +164,17 @@ impl SettingsView {
         let Some(draft) = self.draft.as_mut() else {
             return false;
         };
-        let Some(drag) = draft.radius_drag.as_mut() else {
-            return false;
-        };
-        let next = (drag.value + delta / 8.0).clamp(0.0, f64::from(MAX_RADIUS));
-        if next == drag.value {
-            return false;
+        if let Some(((), value)) = draft
+            .radius_drag
+            .as_mut()
+            .and_then(|drag| drag.advance(delta))
+        {
+            draft.radius.sync(value, window, cx);
+            cx.notify();
+            true
+        } else {
+            false
         }
-        drag.value = next;
-        let value = (next.round() as u8).to_string();
-        if draft.radius.read(cx).value().as_str() != value {
-            draft
-                .radius
-                .update(cx, |state, cx| state.set_value(value, window, cx));
-        }
-        true
     }
 
     pub(super) fn finish_radius_scrub(&mut self, cx: &mut Context<Self>) {
@@ -222,7 +200,7 @@ impl SettingsView {
             self.set_error("Enter a theme name.", cx);
             return;
         }
-        let Some(radius) = radius_value(&draft.radius.read(cx).value()) else {
+        let Some(radius) = draft.radius(cx) else {
             self.set_error(
                 format!("Enter a whole number from 0 to {MAX_RADIUS} for rounding."),
                 cx,
@@ -305,7 +283,7 @@ impl SettingsView {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let radius = radius_value(&draft.radius.read(cx).value()).unwrap_or(draft.style.radius);
+        let radius = draft.radius(cx).unwrap_or(draft.style.radius);
         let (mut sample, _) = draft.colors(cx);
         let theme_corners = radii(cx);
         let content =
@@ -368,13 +346,12 @@ impl SettingsView {
                         .items_center()
                         .gap(px(8.0))
                         .child("Corner radius")
-                        .child(scrub::numeric_input(
-                            Input::new(&draft.radius).tab_index(0).w(px(85.0)),
-                            "scrub-radius",
-                            "px",
-                            cx.listener(Self::begin_radius_scrub),
-                            cx,
-                        )),
+                        .child(
+                            draft
+                                .radius
+                                .view("scrub-radius", cx.listener(Self::begin_radius_scrub), cx)
+                                .w(px(85.0)),
+                        ),
                 )
                 .child(theme_preview(sample, radius))
                 .child(
@@ -508,11 +485,15 @@ impl SettingsView {
 }
 
 impl ThemeDraft {
+    fn radius(&self, cx: &App) -> Option<u8> {
+        self.radius.value(cx).and_then(checked_radius)
+    }
+
     fn colors(&self, cx: &App) -> (Palette, Option<&'static str>) {
         let mut palette = self.style.palette;
         let mut invalid = None;
         for (&(label, field), input) in COLORS.iter().zip(&self.colors) {
-            match hex_color(&input.read(cx).value()) {
+            match parse_hex(&input.read(cx).value()) {
                 Some(color) => *field(&mut palette) = color,
                 None => {
                     invalid.get_or_insert(label);
@@ -523,21 +504,8 @@ impl ThemeDraft {
     }
 }
 
-fn hex_color(value: &str) -> Option<u32> {
-    let value = value.trim();
-    let digits = value.strip_prefix('#').unwrap_or(value);
-    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(digits, 16).ok()
-}
-
-fn radius_value(value: &str) -> Option<u8> {
-    value
-        .trim()
-        .parse::<u8>()
-        .ok()
-        .filter(|radius| *radius <= MAX_RADIUS)
+fn checked_radius(value: f64) -> Option<u8> {
+    (value == RADIUS_FORMAT.clamp(value)).then_some(value as u8)
 }
 
 fn theme_preview(p: Palette, radius: u8) -> Div {
@@ -585,15 +553,16 @@ fn theme_preview(p: Palette, radius: u8) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex_color, radius_value};
+    use super::{RADIUS_FORMAT, checked_radius, parse_hex};
 
     #[test]
     fn theme_fields_reject_invalid_values_without_panicking() {
-        assert_eq!(hex_color(" #Ab12E9 "), Some(0xab12e9));
-        assert_eq!(hex_color("1c1c1c"), Some(0x1c1c1c));
+        assert_eq!(parse_hex(" #Ab12E9 "), Some(0xab12e9));
+        assert_eq!(parse_hex("1c1c1c"), Some(0x1c1c1c));
         for value in ["", "#123", "12345678", "あxyz", "+01234"] {
-            assert_eq!(hex_color(value), None);
+            assert_eq!(parse_hex(value), None);
         }
+        let radius_value = |text| RADIUS_FORMAT.parse(text).and_then(checked_radius);
         assert_eq!(radius_value("0"), Some(0));
         assert_eq!(radius_value("12"), Some(12));
         assert_eq!(radius_value("13"), None);

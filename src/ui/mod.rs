@@ -1,5 +1,6 @@
 mod ass_render;
 mod audio_timeline;
+mod color_input;
 mod cue_list;
 mod drawing;
 mod file_picker;
@@ -8,10 +9,10 @@ mod inline_text;
 mod inspector;
 mod inspector_font;
 mod media_workflows;
+mod number_input;
 mod pane_cursor;
 mod preview;
 mod scrolling;
-mod scrub;
 mod settings;
 mod theme;
 mod timeline;
@@ -391,6 +392,7 @@ impl Editor {
             }
             if !window.is_window_active() {
                 editor.finish_property_scrub(cx);
+                editor.inspector.close_colors(window, cx);
                 editor.cue_range = None;
                 editor.wheel_scroll.cancel();
                 editor.cue_list_thumb.cancel();
@@ -425,6 +427,7 @@ impl Editor {
             && self.timeline_drag.is_none()
             && !self.audio_timeline.editing()
             && !self.inspector.scrubbing()
+            && !self.inspector.dragging_color(cx)
             && self.inline_edit.is_none()
             && !self.typing_text
         {
@@ -576,6 +579,8 @@ impl Editor {
     fn select(&mut self, id: u64, seek: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.skipped_playback_cue = None;
         if self.selected != Some(id) {
+            self.finish_property_scrub(cx);
+            self.inspector.close_colors(window, cx);
             self.finish_inline(false, window, cx);
             self.selected = Some(id);
             self.set_font_picker_open(false, window, cx);
@@ -2020,11 +2025,12 @@ impl Render for Editor {
                 size(px(width), px(workspace_height)),
             ))
             .children(client_frame(window, corners, cx))
-            .child(scrub::capture(
+            .child(number_input::capture(
                 cx.entity().downgrade(),
                 self.inspector.scrubbing(),
-                |editor| editor.inspector.scrubbing(),
-                Self::move_property_scrub,
+                Self::property_drag,
+                Self::apply_property_scrub,
+                Self::finish_property_scrub,
             ))
     }
 }

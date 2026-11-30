@@ -226,11 +226,12 @@ impl Render for SettingsView {
                 self.theme_list(p, cx).into_any_element()
             })
             .children(client_frame(window, corners, cx))
-            .child(super::scrub::capture(
+            .child(super::number_input::capture(
                 cx.entity().downgrade(),
                 self.scrubbing_radius(),
-                Self::scrubbing_radius,
-                Self::move_radius_scrub,
+                Self::radius_drag,
+                Self::apply_radius_scrub,
+                Self::finish_radius_scrub,
             ))
     }
 }
