@@ -245,6 +245,7 @@ struct Editor {
     inline_edit: Option<preview::InlineEdit>,
     preview_tool: vector_preview::Tool,
     timeline_drag: Option<TimelineDrag>,
+    timeline_motion: timeline::DragMotion,
     cue_range: Option<timeline::CueRangeDrag>,
     cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
@@ -363,6 +364,7 @@ impl Editor {
             inline_edit: None,
             preview_tool: Default::default(),
             timeline_drag: None,
+            timeline_motion: Default::default(),
             cue_range: None,
             cue_popup: None,
             graph_range: None,
@@ -479,6 +481,7 @@ impl Editor {
         self.preview_drag = None;
         self.vector_gesture = None;
         self.timeline_drag = None;
+        self.timeline_motion = Default::default();
         self.cue_range = None;
         self.audio_timeline.cancel_drag();
         let Some(previous) = self.history.restore(&self.project, forward) else {
@@ -1319,6 +1322,8 @@ impl Editor {
         } else {
             project
         };
+        self.timeline_drag = None;
+        self.timeline_motion = Default::default();
         self.project.separate_layer_overlaps();
         self.timeline_y = px(0.0);
         self.cue_list_rows.get_mut().take();
@@ -1705,7 +1710,7 @@ impl Editor {
                         self.timeline_drag,
                         Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
                     ) {
-                        self.timeline_drag = None;
+                        self.cancel_placement_drag();
                     } else {
                         self.finish_timeline_drag(MouseButton::Left, window, cx);
                         self.finish_timeline_drag(MouseButton::Middle, window, cx);
@@ -1727,7 +1732,6 @@ impl Editor {
                     window,
                     cx,
                 ),
-                "l" if key.modifiers.alt => self.add_timeline_layer(window, cx),
                 "up" | "down" if key.modifiers.alt => {
                     self.nudge_layer(key.key == "down", key.modifiers.shift, window, cx);
                 }

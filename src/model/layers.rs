@@ -32,15 +32,13 @@ impl Project {
         !self.cues.iter().any(|cue| cue.layer == layer)
     }
 
-    pub fn add_layer(&mut self) -> i32 {
-        let layers = self.layer_ids();
-        let occupied = layers.iter().copied().collect();
-        if self.layers.is_empty() && self.cues.is_empty() {
-            self.layers.insert(0, String::new());
+    pub fn next_outer_layer(&self, above: bool) -> Option<i32> {
+        let ids = self.layer_ids();
+        if above {
+            ids.first()?.checked_add(1)
+        } else {
+            ids.last()?.checked_sub(1)
         }
-        let layer = first_free(layers[0].saturating_add(1), &occupied);
-        self.layers.entry(layer).or_default();
-        layer
     }
 
     pub fn add_layer_cue(

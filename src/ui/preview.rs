@@ -389,8 +389,8 @@ impl Editor {
     }
 
     fn preview_stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut captions: Vec<_> = self
-            .project
+        let project = self.timeline_preview_project();
+        let mut captions: Vec<_> = project
             .cues
             .iter()
             .filter(|cue| cue.contains(self.time))
@@ -402,7 +402,7 @@ impl Editor {
             .map(|cue| Caption::new(cue, self.time))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
-        let snapshot = super::ass_render::snapshot(&self.project, self.time);
+        let snapshot = super::ass_render::snapshot(project, self.time);
         let area = self.preview_area.clone();
         let renderer = self.ass_preview.clone();
         let ink = self.inline_ink.clone();
@@ -423,8 +423,10 @@ impl Editor {
             && self.preview_tool.hint().is_none();
         let loading = self.loading;
         let camera = self.camera;
-        let vector = self
-            .cue()
+        let vector = project
+            .cues
+            .iter()
+            .find(|cue| Some(cue.id) == selected)
             .filter(|cue| Some(cue.id) == selected && cue.contains(time))
             .cloned();
         let script = [f64::from(self.project.width), f64::from(height)];

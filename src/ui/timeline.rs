@@ -1,3 +1,9 @@
+mod motion;
+
+use std::time::Instant;
+
+pub(super) use motion::DragMotion;
+
 use gpui::{prelude::*, *};
 
 use super::drawing::{
@@ -301,9 +307,13 @@ fn clips(project: &Project, layers: &[i32], view: View) -> Vec<Clip> {
 }
 
 fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
+    clip_bounds_at(axis, clip, clip.lane as f32)
+}
+
+fn clip_bounds_at(axis: Axis, clip: &Clip, row: f32) -> Bounds<Pixels> {
     let x = axis.x(clip.start).max(axis.start_x());
     let end = axis.x(clip.end).min(axis.end_x());
-    let y = axis.y(3.0 + clip.lane as f32 * axis.lane);
+    let y = axis.y(3.0 + row * axis.lane);
     Bounds::new(
         point(x, y),
         size((end - x).max(px(2.0)), px(axis.lane - 3.0)),
@@ -422,12 +432,19 @@ impl CueRangeDrag {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewLayer {
+    Above,
+    Below,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct ClipPlacement {
     start: f64,
     end: f64,
     layer: i32,
     allowed: bool,
+    new_layer: Option<NewLayer>,
 }
 
 #[derive(Clone, Copy)]
@@ -446,6 +463,7 @@ pub(super) enum TimelineDrag {
         mouse_at: f64,
         edge: i8,
         layer: i32,
+        press_y: Pixels,
         draft: Option<ClipPlacement>,
     },
     Layer {
@@ -768,28 +786,18 @@ fn paint_layer_header(
     bounds: Bounds<Pixels>,
     name: &str,
     active: bool,
-    target: bool,
     p: Palette,
 ) {
-    if active || target {
-        fill_rect(
-            window,
-            bounds,
-            rgb(if target {
-                p.selected_hover()
-            } else {
-                p.selected()
-            }),
-        );
+    if active {
+        fill_rect(window, bounds, rgb(p.selected()));
     }
     let at = point(bounds.right() - px(13.0), bounds.center().y);
-    let color = if active || target {
-        p.accent_text()
-    } else {
-        p.muted
-    };
+    let color = if active { p.accent_text() } else { p.muted };
     for y in [-3.0, 0.0, 3.0] {
         pixel_line(window, offset(at, -4.0, y), offset(at, 4.0, y), color, 1.0);
+    }
+    if name.is_empty() {
+        return;
     }
     let title = Bounds::new(
         bounds.origin,
@@ -1199,15 +1207,6 @@ impl Editor {
                             this.toggle_timeline_fit(window, cx);
                         }),
                         cx,
-                    ))
-                    .child(icon_button(
-                        "ruler-add-layer",
-                        "plus",
-                        "Add layer (Alt+L)",
-                        false,
-                        true,
-                        cx.listener(|this, _, window, cx| this.add_timeline_layer(window, cx)),
-                        cx,
                     )),
             )
     }
@@ -1237,39 +1236,50 @@ impl Editor {
         self.cue_lanes.set(cue_lanes);
         let names: Vec<_> = layers
             .iter()
-            .map(|&id| self.project.layer_label(id))
+            .map(|id| self.project.layers.get(id).cloned().unwrap_or_default())
             .collect();
         let active_layer = self.selected_layer;
-        let drop_layer = match self.timeline_drag {
-            Some(TimelineDrag::Layer { from, to, .. }) if from != to => Some(to),
-            Some(TimelineDrag::Clip {
-                draft: Some(draft), ..
-            }) if draft.allowed => Some(draft.layer),
-            _ => None,
-        };
-        let clip_draft = match self.timeline_drag {
+        let (rows, sliding_clip, moving) = self.timeline_motion.frame(cue_lanes, Instant::now());
+        let dragging_clip = matches!(self.timeline_drag, Some(TimelineDrag::Clip { edge: 0, .. }));
+        let (clip_draft, new_layer) = match self.timeline_drag {
             Some(TimelineDrag::Clip {
                 id,
                 draft: Some(draft),
                 ..
-            }) => self
-                .project
-                .cues
-                .iter()
-                .find(|cue| cue.id == id)
-                .and_then(|cue| {
-                    layers
-                        .iter()
-                        .position(|&layer| layer == draft.layer)
-                        .map(|row| {
-                            let mut clip = Clip::new(cue, row);
-                            clip.start = draft.start;
-                            clip.end = draft.end;
-                            (clip, draft.allowed)
-                        })
-                }),
+            }) => {
+                let row = match draft.new_layer {
+                    Some(NewLayer::Above) => Some(0),
+                    Some(NewLayer::Below) => Some(cue_lanes),
+                    None => layers.iter().position(|&layer| layer == draft.layer),
+                };
+                let clip = row
+                    .zip(self.project.cues.iter().find(|cue| cue.id == id))
+                    .map(|(row, cue)| {
+                        let mut clip = Clip::new(cue, row);
+                        clip.start = draft.start;
+                        clip.end = draft.end;
+                        (clip, draft.allowed)
+                    });
+                (clip, draft.new_layer)
+            }
+            _ => (None, None),
+        };
+        let layer_drop = match self.timeline_drag {
+            Some(TimelineDrag::Layer { from, to, .. }) if from != to => {
+                layers.iter().position(|&layer| layer == to)
+            }
             _ => None,
         };
+        let drop_row = layer_drop.map(|row| (row, true)).or_else(|| {
+            clip_draft
+                .as_ref()
+                .map(|(clip, allowed)| (clip.lane, *allowed))
+        });
+        let layout_rows = cue_lanes + usize::from(new_layer.is_some());
+        let outer_slots = (
+            dragging_clip && self.project.next_outer_layer(true).is_some(),
+            dragging_clip && self.project.next_outer_layer(false).is_some(),
+        );
         let state = self.timeline_bounds.clone();
         let viewport_state = self.timeline_viewport.clone();
         let scroll = self.timeline_y;
@@ -1288,6 +1298,7 @@ impl Editor {
         let property = self.property;
         let key = self.graph_key(show_playhead_keys);
         let drag = self.timeline_drag;
+        let editor = cx.entity().downgrade();
         let draft = self
             .cue_range
             .filter(|range| range.pane == RangePane::Timeline);
@@ -1324,11 +1335,14 @@ impl Editor {
             }))
             .child(
                 canvas(
-                    move |bounds, _, _| {
+                    move |bounds, window, _| {
+                        if moving {
+                            window.request_animation_frame();
+                        }
                         let viewport = bounds;
                         let viewport_height = bounds.size.height;
                         let height =
-                            timeline_height(viewport_height, has_cue, lane, cue_lanes, key_lanes);
+                            timeline_height(viewport_height, has_cue, lane, layout_rows, key_lanes);
                         let scroll = scroll.clamp(px(0.0), height - viewport_height);
                         let bounds = Bounds::new(
                             bounds.origin - point(px(0.0), scroll),
@@ -1337,11 +1351,35 @@ impl Editor {
                         viewport_state.set(viewport);
                         state.set(bounds);
                         (
-                            Axis::new(view, bounds).with_lanes(lane, cue_lanes, key_lanes),
+                            Axis::new(view, bounds).with_lanes(lane, layout_rows, key_lanes),
                             viewport,
                         )
                     },
                     move |_, (axis, viewport), window, cx| {
+                        if matches!(
+                            drag,
+                            Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
+                        ) {
+                            // Drop zones can extend over another pane's hitbox.
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        let _ = editor.update(cx, |editor, cx| {
+                                            if matches!(
+                                                editor.timeline_drag,
+                                                Some(
+                                                    TimelineDrag::Clip { .. }
+                                                        | TimelineDrag::Layer { .. }
+                                                )
+                                            ) {
+                                                editor.move_timeline(event, window, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                        }
                         let graph = selected
                             .as_ref()
                             .map(|cue| Graph::new(cue, property, key, drag, graph_range));
@@ -1360,29 +1398,61 @@ impl Editor {
                                 let last_row =
                                     ((f32::from(viewport.bottom() - axis.bounds.top()) / lane)
                                         .ceil() as usize)
-                                        .min(layers.len());
-                                for row in first_row..last_row {
-                                    let y = axis.y(row as f32 * lane);
+                                        .min(layout_rows);
+                                let row_visible = |row: f32| {
+                                    axis.y((row + 1.0) * lane) > viewport.top()
+                                        && axis.y(row * lane) < viewport.bottom()
+                                };
+                                let position_of = |clip: &Clip| {
+                                    sliding_clip
+                                        .filter(|(id, _)| *id == clip.id)
+                                        .map_or(rows[clip.lane], |(_, row)| row)
+                                };
+                                if let Some((row, allowed)) = drop_row {
                                     let bounds = Bounds::new(
-                                        point(axis.bounds.left(), y),
+                                        point(axis.bounds.left(), axis.y(row as f32 * lane)),
+                                        size(axis.end_x() - axis.bounds.left(), px(lane)),
+                                    );
+                                    fill_rect(
+                                        window,
+                                        bounds,
+                                        rgb(if allowed { p.selected() } else { p.danger_bg() }),
+                                    );
+                                }
+                                for row in first_row..last_row {
+                                    let y = axis.y((row + 1) as f32 * lane);
+                                    pixel_line(
+                                        window,
+                                        point(left.left(), y),
+                                        point(left.right(), y),
+                                        p.line,
+                                        1.0,
+                                    );
+                                }
+                                for (index, &row) in rows
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, row)| row_visible(**row))
+                                {
+                                    let bounds = Bounds::new(
+                                        point(axis.bounds.left(), axis.y(row * lane)),
                                         size(px(GUTTER), px(lane)),
                                     );
                                     paint_layer_header(
                                         window,
                                         cx,
                                         bounds,
-                                        &names[row],
-                                        active_layer == Some(layers[row]),
-                                        drop_layer == Some(layers[row]),
+                                        &names[index],
+                                        active_layer == Some(layers[index]),
                                         p,
                                     );
-                                    pixel_line(
-                                        window,
-                                        point(bounds.left(), bounds.bottom()),
-                                        point(bounds.right(), bounds.bottom()),
-                                        p.line,
-                                        1.0,
+                                }
+                                if let Some((row, _)) = drop_row.filter(|_| new_layer.is_some()) {
+                                    let bounds = Bounds::new(
+                                        point(axis.bounds.left(), axis.y(row as f32 * lane)),
+                                        size(px(GUTTER), px(lane)),
                                     );
+                                    paint_layer_header(window, cx, bounds, "New layer", true, p);
                                 }
                                 if let Some(cue) = &selected {
                                     for (row, (track, _)) in animated_tracks(cue).enumerate() {
@@ -1464,26 +1534,30 @@ impl Editor {
                                             );
                                         }
                                         let selected_id = selected.as_ref().map(|cue| cue.id);
-                                        let normal = visible.iter().filter(|clip| {
-                                            (first_row..last_row).contains(&clip.lane)
-                                        });
+                                        let normal = visible
+                                            .iter()
+                                            .filter(|clip| row_visible(position_of(clip)));
                                         let unselected = normal
                                             .clone()
                                             .filter(|clip| Some(clip.id) != selected_id);
                                         if axis.dense_cues(normal.clone().count()) {
-                                            for row in first_row..last_row {
+                                            for (index, &row) in rows
+                                                .iter()
+                                                .enumerate()
+                                                .filter(|(_, row)| row_visible(**row))
+                                            {
                                                 for vector in [false, true] {
                                                     paint_cue_overview(
                                                         axis,
                                                         unselected
                                                             .clone()
                                                             .filter(|clip| {
-                                                                clip.lane == row
+                                                                clip.lane == index
                                                                     && clip.vector == vector
                                                             })
                                                             .map(|clip| (clip.start, clip.end)),
-                                                        axis.y(6.0 + row as f32 * axis.lane),
-                                                        px((axis.lane - 9.0).max(3.0)),
+                                                        axis.y(6.0 + row * lane),
+                                                        px((lane - 9.0).max(3.0)),
                                                         rgb(if vector {
                                                             vector_color(p, false)
                                                         } else {
@@ -1498,30 +1572,40 @@ impl Editor {
                                                 cue_rect(
                                                     window,
                                                     cx,
-                                                    clip_bounds(axis, clip),
+                                                    clip_bounds_at(axis, clip, position_of(clip)),
                                                     clip,
                                                     false,
                                                 );
                                             }
                                         }
                                         if !clip_draft.as_ref().is_some_and(|(_, allowed)| *allowed)
-                                            && let Some(clip) = normal
-                                                .clone()
+                                            && let Some(clip) = visible
+                                                .iter()
                                                 .find(|clip| Some(clip.id) == selected_id)
                                         {
-                                            cue_rect(
-                                                window,
-                                                cx,
-                                                clip_bounds(axis, clip),
-                                                clip,
-                                                true,
-                                            );
+                                            let row = if clip_draft.is_some() {
+                                                rows[clip.lane]
+                                            } else {
+                                                position_of(clip)
+                                            };
+                                            if row_visible(row) {
+                                                cue_rect(
+                                                    window,
+                                                    cx,
+                                                    clip_bounds_at(axis, clip, row),
+                                                    clip,
+                                                    true,
+                                                );
+                                            }
                                         }
                                         if let Some((clip, allowed)) = &clip_draft
                                             && clip.end > view.start
                                             && clip.start < view.end()
                                         {
-                                            let bounds = clip_bounds(axis, clip);
+                                            let row = sliding_clip
+                                                .filter(|(id, _)| *id == clip.id)
+                                                .map_or(clip.lane as f32, |(_, row)| row);
+                                            let bounds = clip_bounds_at(axis, clip, row);
                                             if *allowed {
                                                 cue_rect(window, cx, bounds, clip, true);
                                             } else {
@@ -1593,6 +1677,36 @@ impl Editor {
                                                     }
                                                 }
                                             }
+                                        }
+                                        for (enabled, y) in [
+                                            (
+                                                outer_slots.0 && new_layer != Some(NewLayer::Above),
+                                                axis.bounds.top(),
+                                            ),
+                                            (
+                                                outer_slots.1 && new_layer != Some(NewLayer::Below),
+                                                axis.y(layout_rows as f32 * lane),
+                                            ),
+                                        ] {
+                                            if enabled {
+                                                pixel_line(
+                                                    window,
+                                                    point(axis.bounds.left(), y),
+                                                    point(axis.end_x(), y),
+                                                    p.cue_outline(),
+                                                    1.0,
+                                                );
+                                            }
+                                        }
+                                        if let Some((row, allowed)) = drop_row {
+                                            let y = axis.y(row as f32 * lane);
+                                            pixel_line(
+                                                window,
+                                                point(axis.bounds.left(), y),
+                                                point(axis.end_x(), y),
+                                                if allowed { p.accent } else { p.danger },
+                                                2.0,
+                                            );
                                         }
                                         if let Some(graph) = &graph {
                                             let bounds = Bounds::new(
@@ -1724,6 +1838,64 @@ impl Editor {
         self.project.layer_ids().get(row).copied()
     }
 
+    fn clip_target(
+        &self,
+        axis: Axis,
+        y: Pixels,
+        layers: &[i32],
+        origin: i32,
+        previous: Option<NewLayer>,
+    ) -> (i32, Option<NewLayer>) {
+        let viewport = self.timeline_viewport.get();
+        let top = axis.bounds.top();
+        let bottom = axis.y(axis.lane * layers.len() as f32);
+        let edge = px(axis.lane * 0.22);
+        let above = if previous == Some(NewLayer::Above) {
+            px(axis.lane) - edge
+        } else {
+            edge
+        };
+        if top + edge >= viewport.top()
+            && (top - px(16.0)..=top + above).contains(&y)
+            && let Some(layer) = self.project.next_outer_layer(true)
+        {
+            return (layer, Some(NewLayer::Above));
+        }
+        if bottom - edge <= viewport.bottom()
+            && (bottom - edge..=bottom + px(22.0)).contains(&y)
+            && let Some(layer) = self.project.next_outer_layer(false)
+        {
+            return (layer, Some(NewLayer::Below));
+        }
+        let y = if previous == Some(NewLayer::Above) {
+            y - px(axis.lane)
+        } else {
+            y
+        };
+        let row = axis.cue_lane_at(y);
+        (
+            row.and_then(|row| layers.get(row).copied())
+                .unwrap_or(origin),
+            None,
+        )
+    }
+
+    pub(super) fn timeline_preview_project(&self) -> &Project {
+        self.timeline_motion.scene.as_ref().unwrap_or(&self.project)
+    }
+
+    pub(super) fn cancel_placement_drag(&mut self) {
+        let now = Instant::now();
+        if let Some(TimelineDrag::Clip { id, layer, .. }) = self.timeline_drag
+            && let Some(row) = self.project.layer_ids().iter().position(|&id| id == layer)
+        {
+            self.timeline_motion.preview_clip(id, row, row, now);
+        }
+        self.timeline_motion.restore_rows(now);
+        self.timeline_motion.scene = None;
+        self.timeline_drag = None;
+    }
+
     fn cue_at(&self, axis: Axis, at: Point<Pixels>) -> Option<Clip> {
         let row = axis.cue_lane_at(at.y)?;
         let layer = self.project.layer_ids().get(row).copied()?;
@@ -1749,19 +1921,37 @@ impl Editor {
             && drag.button() == button
         {
             self.timeline_drag = None;
+            self.timeline_motion.scene = None;
             match drag {
                 TimelineDrag::Scrub(_) => self.seek(self.time, window, cx),
                 TimelineDrag::Layer { from, to, .. } => {
-                    self.reorder_timeline_layer(from, to, window, cx)
+                    let layers = self.project.layer_ids();
+                    if let (Some(a), Some(b)) = (
+                        layers.iter().position(|&layer| layer == from),
+                        layers.iter().position(|&layer| layer == to),
+                    ) {
+                        self.timeline_motion.commit_rows(a, b);
+                    }
+                    self.reorder_timeline_layer(from, to, window, cx);
                 }
                 TimelineDrag::Clip {
                     id,
+                    layer,
                     draft: Some(draft),
                     ..
                 } if self.selected == Some(id) => {
                     self.place_selected_cue(draft.layer, draft.start, draft.end, cx);
                     if draft.allowed {
+                        if let Some(new_layer) = draft.new_layer {
+                            self.timeline_motion
+                                .commit_new_row(new_layer == NewLayer::Above, Instant::now());
+                        }
                         self.seek(draft.start, window, cx);
+                    } else if let Some(row) =
+                        self.project.layer_ids().iter().position(|&id| id == layer)
+                    {
+                        self.timeline_motion
+                            .preview_clip(id, row, row, Instant::now());
                     }
                 }
                 _ => {}
@@ -1931,6 +2121,7 @@ impl Editor {
                 mouse_at: unsnapped,
                 edge,
                 layer: self.cue().map_or(0, |cue| cue.layer),
+                press_y: at.y,
                 draft: None,
             });
             return;
@@ -1988,10 +2179,23 @@ impl Editor {
                 cx.notify();
             }
             TimelineDrag::Layer { from, to, press } => {
-                if (position.y - press).abs() >= px(4.0)
-                    && let Some(target) = self.layer_at(axis, position.y)
+                let layers = self.project.layer_ids();
+                let row = axis.cue_lane_at(position.y);
+                if (from != to || (position.y - press).abs() >= px(4.0))
+                    && let Some(row) = row
+                    && let Some(&target) = layers.get(row)
                     && target != to
+                    && let Some(original) = layers.iter().position(|&id| id == from)
                 {
+                    self.timeline_motion
+                        .preview_rows(layers.len(), original, row, Instant::now());
+                    self.timeline_motion.scene = if from == target {
+                        None
+                    } else {
+                        let mut scene = self.project.clone();
+                        scene.move_layer(from, target);
+                        Some(scene)
+                    };
                     self.timeline_drag = Some(TimelineDrag::Layer {
                         from,
                         to: target,
@@ -2007,7 +2211,8 @@ impl Editor {
                 mouse_at,
                 edge,
                 layer,
-                ..
+                press_y,
+                draft: previous,
             } => {
                 let delta = ((at - mouse_at) / interval).round() * interval;
                 let (next_start, next_end) = match edge {
@@ -2018,10 +2223,19 @@ impl Editor {
                         (next_start, end + (next_start - start))
                     }
                 };
-                let target = if edge == 0 {
-                    self.layer_at(axis, position.y).unwrap_or(layer)
+                let layers = self.project.layer_ids();
+                let (target, new_layer) = if edge == 0
+                    && (previous.is_some() || (position.y - press_y).abs() >= px(4.0))
+                {
+                    self.clip_target(
+                        axis,
+                        position.y,
+                        &layers,
+                        layer,
+                        previous.and_then(|draft| draft.new_layer),
+                    )
                 } else {
-                    layer
+                    (layer, None)
                 };
                 let draft = ((layer, start, end) != (target, next_start, next_end)).then(|| {
                     ClipPlacement {
@@ -2029,18 +2243,49 @@ impl Editor {
                         start: next_start,
                         end: next_end,
                         allowed: self.project.can_place_cue(id, target, next_start, next_end),
+                        new_layer,
                     }
                 });
-                self.timeline_drag = Some(TimelineDrag::Clip {
-                    id,
-                    start,
-                    end,
-                    mouse_at,
-                    edge,
-                    layer,
-                    draft,
-                });
-                cx.notify();
+                if draft != previous {
+                    let now = Instant::now();
+                    if let Some(new_layer) = new_layer {
+                        self.timeline_motion.open_row(
+                            layers.len(),
+                            new_layer == NewLayer::Above,
+                            now,
+                        );
+                    } else if previous.is_some_and(|draft| draft.new_layer.is_some()) {
+                        self.timeline_motion.restore_rows(now);
+                    }
+                    if let Some(from) = layers.iter().position(|&id| id == layer) {
+                        let to = match new_layer {
+                            Some(NewLayer::Above) => 0,
+                            Some(NewLayer::Below) => layers.len(),
+                            None => layers.iter().position(|&id| id == target).unwrap_or(from),
+                        };
+                        self.timeline_motion.preview_clip(id, from, to, now);
+                    }
+                    self.timeline_motion.scene = draft
+                        .filter(|draft| draft.allowed && edge == 0)
+                        .and_then(|draft| {
+                            let mut scene = self.project.clone();
+                            scene
+                                .place_cue(id, draft.layer, draft.start, draft.end)
+                                .ok()?;
+                            Some(scene)
+                        });
+                    self.timeline_drag = Some(TimelineDrag::Clip {
+                        id,
+                        start,
+                        end,
+                        mouse_at,
+                        edge,
+                        layer,
+                        press_y,
+                        draft,
+                    });
+                    cx.notify();
+                }
             }
             TimelineDrag::Key {
                 index,

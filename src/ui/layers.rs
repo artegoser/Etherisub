@@ -23,14 +23,6 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn add_timeline_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let layer = self.project.add_layer();
-        self.tab = Tab::Timeline;
-        self.select_layer(layer, window, cx);
-        self.reveal_layer(layer);
-        self.note_change(cx);
-    }
-
     pub(super) fn place_selected_cue(
         &mut self,
         layer: i32,
