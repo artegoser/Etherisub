@@ -8,7 +8,8 @@ use super::FONT;
 #[serde(rename_all = "snake_case")]
 pub(super) enum Appearance {
     #[default]
-    Dark,
+    #[serde(alias = "dark")]
+    DarkModern,
     Light,
     Nord,
     CatppuccinLatte,
@@ -48,6 +49,10 @@ impl Palette {
         mix(self.panel, self.accent, 20)
     }
 
+    pub(super) fn selection(self) -> u32 {
+        mix(self.panel, self.accent, 28)
+    }
+
     pub(super) fn canvas(self) -> u32 {
         mix(self.base, self.text, 3)
     }
@@ -73,7 +78,7 @@ impl Palette {
     }
 }
 
-fn mix(from: u32, to: u32, percent: u32) -> u32 {
+pub(super) fn mix(from: u32, to: u32, percent: u32) -> u32 {
     let channel = |shift: u32| {
         (((from >> shift) & 0xff) * (100 - percent) + ((to >> shift) & 0xff) * percent) / 100
     };
@@ -82,7 +87,7 @@ fn mix(from: u32, to: u32, percent: u32) -> u32 {
 
 impl Appearance {
     pub(super) const ALL: [Self; 8] = [
-        Self::Dark,
+        Self::DarkModern,
         Self::CatppuccinMocha,
         Self::Dracula,
         Self::Nord,
@@ -101,7 +106,7 @@ impl Appearance {
 
     pub(super) fn name(self) -> &'static str {
         match self {
-            Self::Dark => "Dark",
+            Self::DarkModern => "Dark Modern",
             Self::Light => "Light",
             Self::Nord => "Nord",
             Self::CatppuccinLatte => "Catppuccin Latte",
@@ -114,7 +119,7 @@ impl Appearance {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Dark => "Near-black and blue",
+            Self::DarkModern => "Charcoal and blue · Default",
             Self::Light => "Soft gray and blue",
             Self::Nord => "Cool slate and frost",
             Self::CatppuccinLatte => "Lilac gray and mauve",
@@ -127,15 +132,16 @@ impl Appearance {
 
     pub(super) fn palette(self) -> Palette {
         match self {
-            Self::Dark => Palette {
-                base: 0x09090b,
-                panel: 0x111114,
-                field: 0x1b1b20,
-                line: 0x303037,
-                text: 0xecf1f7,
-                muted: 0xa9abb5,
-                accent: 0x91c8ff,
-                on_accent: 0x142334,
+            // https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/dark_modern.json
+            Self::DarkModern => Palette {
+                base: 0x1f1f1f,
+                panel: 0x181818,
+                field: 0x313131,
+                line: 0x363636,
+                text: 0xcccccc,
+                muted: 0xa8a8a8,
+                accent: 0x0078d4,
+                on_accent: 0xffffff,
                 playhead: 0xffcd92,
                 wave: 0x80c6d4,
                 danger: 0xffaab5,
@@ -270,11 +276,11 @@ impl Appearance {
         theme.colors.secondary_active = rgb(mix(p.field, p.text, 15)).into();
         theme.colors.primary = rgb(p.accent).into();
         theme.colors.primary_foreground = rgb(p.on_accent).into();
-        theme.colors.primary_hover = rgb(mix(p.accent, p.on_accent, 8)).into();
-        theme.colors.primary_active = rgb(mix(p.accent, p.on_accent, 14)).into();
+        theme.colors.primary_hover = rgb(mix(p.accent, p.panel, 8)).into();
+        theme.colors.primary_active = rgb(mix(p.accent, p.panel, 14)).into();
         theme.colors.ring = rgb(p.accent).into();
         theme.colors.caret = rgb(p.accent).into();
-        theme.colors.selection = rgb(mix(p.panel, p.accent, 28)).into();
+        theme.colors.selection = rgb(p.selection()).into();
         theme.colors.drag_border = rgb(p.accent).into();
         theme.colors.popover = rgb(p.panel).into();
         theme.colors.popover_foreground = rgb(p.text).into();
@@ -320,14 +326,18 @@ mod tests {
             let pairs = [
                 (p.text, p.base),
                 (p.text, p.panel),
+                (p.text, p.canvas()),
                 (p.text, p.cue()),
                 (p.text, p.selected_hover()),
                 (p.muted, p.panel),
+                (p.muted, p.canvas()),
                 (p.muted, p.selected_hover()),
                 (p.accent_text(), p.selected_hover()),
                 (p.playhead, p.warning_bg()),
                 (p.danger, p.danger_bg()),
-                (p.on_accent, mix(p.accent, p.on_accent, 14)),
+                (p.on_accent, p.accent),
+                (p.on_accent, mix(p.accent, p.panel, 8)),
+                (p.on_accent, mix(p.accent, p.panel, 14)),
             ];
             for (foreground, background) in pairs {
                 let a = luminance(foreground);

@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::drawing::line;
-use super::preview::GUIDE;
+use super::theme::palette;
 
 #[derive(Clone)]
 struct Row {
@@ -769,6 +769,7 @@ impl Render for InlineInput {
             .map(|range| self.layout.selection(range))
             .unwrap_or_default();
         let paint_bounds = self.bounds;
+        let p = palette(cx);
         div()
             .size_full()
             .id("subtitle-text")
@@ -812,14 +813,14 @@ impl Render for InlineInput {
                                         window,
                                         point(rect.left(), rect.bottom()),
                                         point(rect.right(), rect.bottom()),
-                                        GUIDE,
+                                        p.accent_text(),
                                         1.0,
                                     );
                                 }
                                 if let Some((caret, height)) = caret {
                                     let bottom = caret + point(px(0.0), height);
-                                    line(window, caret, bottom, 0x182633, 2.0);
-                                    line(window, caret, bottom, 0xe4f3ff, 1.0);
+                                    line(window, caret, bottom, p.on_accent, 3.0);
+                                    line(window, caret, bottom, p.accent_text(), 1.5);
                                 }
                             },
                         );

@@ -2,13 +2,10 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
-use super::theme::palette;
+use super::theme::{mix, palette};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
 use crate::model::{Cue, horizontal_anchor};
 
-// Canvas guides use stable colors against both bright footage and the black frame.
-const BLACK: u32 = 0x090a0d;
-pub(super) const GUIDE: u32 = 0x91c8ff;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
 const ZOOM_STEP: f32 = 1.10;
@@ -319,7 +316,7 @@ impl Shaped {
         paint_lines(&self.fill, point(px(0.0), px(0.0)), window, cx);
     }
 
-    fn controls(bounds: Bounds<Pixels>, editing: bool, window: &mut Window) {
+    fn controls(bounds: Bounds<Pixels>, editing: bool, color: u32, window: &mut Window) {
         let x: f32 = bounds.origin.x.into();
         let y: f32 = bounds.origin.y.into();
         let w: f32 = bounds.size.width.into();
@@ -330,7 +327,7 @@ impl Shaped {
             rect(x, y, 1.0, h),
             rect(x + w, y, 1.0, h),
         ] {
-            fill_rect(window, bounds, rgb(GUIDE));
+            fill_rect(window, bounds, rgb(color));
         }
         if editing {
             return;
@@ -339,21 +336,21 @@ impl Shaped {
             fill_rect(
                 window,
                 rect(x - 3.0, y + h * 0.5 - 6.0, 7.0, 12.0),
-                rgb(GUIDE),
+                rgb(color),
             );
         }
         line(
             window,
             offset(bounds.center(), -4.0, 0.0),
             offset(bounds.center(), 4.0, 0.0),
-            GUIDE,
+            color,
             1.0,
         );
         line(
             window,
             offset(bounds.center(), 0.0, -4.0),
             offset(bounds.center(), 0.0, 4.0),
-            GUIDE,
+            color,
             1.0,
         );
     }
@@ -441,7 +438,7 @@ impl Editor {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x0e1115))
+            .bg(rgb(p.base))
             .when(self.text_tool, |element| element.cursor_text())
             .when(self.pan_tool || self.preview_pan.is_some(), |element| {
                 element.cursor(if self.preview_pan.is_some() {
@@ -522,7 +519,9 @@ impl Editor {
                     },
                     move |stage, (frame, text, overlay, inverted, controls), window, cx| {
                         let visible = frame.intersect(&stage);
-                        fill_rect(window, visible, rgb(BLACK));
+                        if picture.is_none() && !empty && !loading {
+                            fill_rect(window, visible, rgb(p.canvas()));
+                        }
                         window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
                             if let Some(picture) = picture {
                                 let _ = window.paint_image(
@@ -543,9 +542,10 @@ impl Editor {
                                         false,
                                     );
                                     if let Some(inverted) = inverted {
+                                        let highlight = mix(p.accent, 0xffffff, 75);
                                         for selection in &selection {
                                             let selection = selection.intersect(&visible);
-                                            fill_rect(window, selection, rgb(0xacd4fb));
+                                            fill_rect(window, selection, rgb(highlight));
                                             window.with_content_mask(
                                                 Some(ContentMask { bounds: selection }),
                                                 |window| {
@@ -563,14 +563,19 @@ impl Editor {
                                 }
                             } else {
                                 for selection in &selection {
-                                    fill_rect(window, *selection, rgb(0x365d8c));
+                                    fill_rect(window, *selection, rgb(p.selection()));
                                 }
                                 for caption in &text {
                                     caption.paint(window, cx);
                                 }
                             }
                             if let Some(controls) = controls {
-                                Shaped::controls(controls, selected == edit_id, window);
+                                Shaped::controls(
+                                    controls,
+                                    selected == edit_id,
+                                    p.accent_text(),
+                                    window,
+                                );
                             }
                         });
                     },
@@ -603,6 +608,7 @@ impl Editor {
                         .top_0()
                         .left_0()
                         .size_full()
+                        .bg(rgb(p.canvas()))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -614,7 +620,7 @@ impl Editor {
                             div()
                                 .text_size(px(20.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xecf1f7))
+                                .text_color(rgb(p.text))
                                 .child(if loading {
                                     "Opening media…"
                                 } else {
@@ -623,7 +629,7 @@ impl Editor {
                         )
                         .when(empty && !loading, |element| {
                             element
-                                .child(div().text_color(rgb(0xb4bfcd)).child(
+                                .child(div().text_color(rgb(p.muted)).child(
                                     "Open media to time cues, or open an existing subtitle file.",
                                 ))
                                 .child(

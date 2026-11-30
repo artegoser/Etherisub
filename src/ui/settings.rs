@@ -323,16 +323,21 @@ mod tests {
     fn theme_preference_survives_replacing_the_settings_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("etherisub/settings.json");
-        assert_eq!(read_theme(&path), Appearance::Dark);
+        assert_eq!(read_theme(&path), Appearance::DarkModern);
 
         for theme in Appearance::ALL {
             save_theme(&path, theme).unwrap();
             assert_eq!(read_theme(&path), theme);
         }
 
+        fs::write(&path, br#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(read_theme(&path), Appearance::DarkModern);
+        fs::write(&path, br#"{"theme":"solarized_light"}"#).unwrap();
+        assert_eq!(read_theme(&path), Appearance::SolarizedLight);
+
         fs::write(&path, br#"{"theme":"unknown"}"#).unwrap();
-        assert_eq!(read_theme(&path), Appearance::Dark);
+        assert_eq!(read_theme(&path), Appearance::DarkModern);
         fs::write(&path, b"{").unwrap();
-        assert_eq!(read_theme(&path), Appearance::Dark);
+        assert_eq!(read_theme(&path), Appearance::DarkModern);
     }
 }

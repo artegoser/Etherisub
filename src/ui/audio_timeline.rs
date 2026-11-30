@@ -8,7 +8,7 @@ use crate::media::Waveform;
 
 use super::Editor;
 use super::drawing::{fill_rect, label, line, offset};
-use super::theme::{Appearance, Palette, palette};
+use super::theme::{Palette, mix, palette};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
 
 pub(super) const HEIGHT: f32 = 90.0;
@@ -57,6 +57,7 @@ struct SpectrumTexture {
     start: f64,
     span: f64,
     width: u32,
+    colors: (u32, u32),
     image: Arc<RenderImage>,
 }
 
@@ -72,19 +73,26 @@ fn spectrum_texture(
     wave: &Waveform,
     cache: &mut Option<SpectrumTexture>,
     window: &mut Window,
+    p: Palette,
 ) -> Option<Arc<RenderImage>> {
     if wave.spectrum.is_empty() {
         return None;
     }
     let width = axis.width().ceil().clamp(1.0, 1800.0) as u32;
+    let colors = (p.canvas(), p.wave);
     if let Some(texture) = cache.as_ref()
         && Arc::ptr_eq(&texture.source, &wave.spectrum)
         && texture.start == axis.view.start
         && texture.span == axis.view.span
         && texture.width == width
+        && texture.colors == colors
     {
         return Some(texture.image.clone());
     }
+    let ramp: [[u8; 4]; 256] = std::array::from_fn(|strength| {
+        let [_, r, g, b] = mix(colors.0, colors.1, strength as u32 * 100 / 255).to_be_bytes();
+        [b, g, r, 255]
+    });
     let mut bytes = vec![0; width as usize * 32 * 4];
     for x in 0..width {
         let first = (axis.view.start + f64::from(x) / f64::from(width) * axis.view.span)
@@ -101,23 +109,8 @@ fn spectrum_texture(
                 .map(|samples| samples[band])
                 .max()
                 .unwrap_or(0);
-            let strength = f32::from(peak) / 255.0;
-            let colors = [
-                [12.0, 19.0, 25.0],
-                [22.0, 56.0, 84.0],
-                [30.0, 123.0, 149.0],
-                [96.0, 194.0, 172.0],
-                [255.0, 213.0, 120.0],
-            ];
-            let t = strength * 4.0;
-            let low = (t as usize).min(3);
-            let merge = |channel| {
-                let a: f32 = colors[low][channel];
-                let b: f32 = colors[low + 1][channel];
-                (a + (b - a) * (t - low as f32)) as u8
-            };
             let pos = ((31 - band) * width as usize + x as usize) * 4;
-            bytes[pos..pos + 4].copy_from_slice(&[merge(2), merge(1), merge(0), 255]);
+            bytes[pos..pos + 4].copy_from_slice(&ramp[usize::from(peak)]);
         }
     }
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(
@@ -131,6 +124,7 @@ fn spectrum_texture(
         start: axis.view.start,
         span: axis.view.span,
         width,
+        colors,
         image: image.clone(),
     });
     Some(image)
@@ -234,7 +228,7 @@ impl Editor {
                         bounds_cell.set(bounds);
                         let axis = Axis::new(view, bounds);
                         let texture = if show_spectrum {
-                            spectrum_texture(axis, &data, &mut cache.borrow_mut(), window)
+                            spectrum_texture(axis, &data, &mut cache.borrow_mut(), window, p)
                         } else {
                             None
                         };
@@ -270,12 +264,6 @@ impl Editor {
                                 bounds: axis.audio_rect(),
                             }),
                             |window| {
-                                // The spectrogram is a dark raster in every theme.
-                                let p = if texture.is_some() {
-                                    Appearance::Dark.palette()
-                                } else {
-                                    p
-                                };
                                 if let Some(texture) = texture {
                                     let _ = window.paint_image(
                                         signal_bounds(axis),
