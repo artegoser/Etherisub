@@ -2,13 +2,33 @@ use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::PopupMenuItem;
 
-use super::timeline::GUTTER;
+use super::theme::Palette;
 use super::{Editor, Tab, icon};
 
 pub(super) struct LayerEdit {
-    layer: i32,
+    pub(super) layer: i32,
     input: Entity<InputState>,
     _subscription: Subscription,
+}
+
+impl LayerEdit {
+    pub(super) fn field(&self, p: Palette, font_size: Pixels, line_height: Pixels) -> AnyElement {
+        div()
+            .size_full()
+            .overflow_hidden()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(
+                Input::new(&self.input)
+                    .appearance(false)
+                    .size_full()
+                    .p_0()
+                    .font_family(super::FONT)
+                    .text_size(font_size)
+                    .line_height(line_height)
+                    .text_color(rgb(p.accent_text())),
+            )
+            .into_any_element()
+    }
 }
 
 impl Editor {
@@ -163,11 +183,7 @@ impl Editor {
         self.select_layer(layer, window, cx);
         self.reveal_layer(layer);
         let name = self.project.layers.get(&layer).cloned().unwrap_or_default();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(name)
-                .placeholder(format!("Layer {layer}"))
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let subscription = cx.subscribe_in(&input, window, |editor, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 editor.finish_layer_edit(false, window, cx);
@@ -208,19 +224,5 @@ impl Editor {
             self.focus.focus(window);
         }
         cx.notify();
-    }
-
-    pub(super) fn layer_name_input(&self, ids: &[i32], lane: f32) -> Option<Div> {
-        let edit = self.layer_edit.as_ref()?;
-        let row = ids.iter().position(|&layer| layer == edit.layer)?;
-        Some(
-            div()
-                .absolute()
-                .left(px(4.0))
-                .top(px(row as f32 * lane + 1.0) - self.timeline_y)
-                .w(px(GUTTER - 8.0))
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                .child(Input::new(&edit.input).h(px(lane - 2.0))),
-        )
     }
 }

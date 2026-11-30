@@ -1760,61 +1760,65 @@ impl Editor {
             .flex()
             .items_center()
             .h(px(TRANSPORT_HEIGHT))
-            .px(px(12.0))
+            .pr(px(12.0))
             .gap(px(6.0))
             .flex_none()
             .bg(rgb(p.panel))
             .border_y_1()
             .border_color(rgb(p.line))
-            .child(icon_button(
-                "previous",
-                "player-track-prev",
-                "Prev cue",
-                false,
-                true,
-                cx.listener(|this, _, window, cx| this.adjacent_cue(false, window, cx)),
-                cx,
-            ))
-            .child(icon_button(
-                "play",
-                if playing {
-                    "player-pause"
-                } else {
-                    "player-play"
-                },
-                if playing { "Pause" } else { "Play" },
-                true,
-                true,
-                cx.listener(|this, _, window, cx| this.toggle_play(window, cx)),
-                cx,
-            ))
-            .child(icon_button(
-                "next",
-                "player-track-next",
-                "Next cue",
-                false,
-                true,
-                cx.listener(|this, _, window, cx| this.adjacent_cue(true, window, cx)),
-                cx,
-            ))
             .child(
-                icon_button(
-                    "loop-cue",
-                    "repeat",
-                    if self.loop_cue {
-                        "Stop looping cue"
-                    } else {
-                        "Loop selected cue"
-                    },
-                    self.loop_cue,
-                    true,
-                    cx.listener(|this, _, window, cx| this.toggle_cue_loop(window, cx)),
-                    cx,
-                )
-                .disabled(self.cue().is_none())
-                .when(self.cue().is_none(), |button| button.opacity(0.55)),
+                timeline::gutter_controls()
+                    .border_r_1()
+                    .border_color(rgb(p.line))
+                    .child(icon_button(
+                        "previous",
+                        "player-track-prev",
+                        "Prev cue",
+                        false,
+                        true,
+                        cx.listener(|this, _, window, cx| this.adjacent_cue(false, window, cx)),
+                        cx,
+                    ))
+                    .child(icon_button(
+                        "play",
+                        if playing {
+                            "player-pause"
+                        } else {
+                            "player-play"
+                        },
+                        if playing { "Pause" } else { "Play" },
+                        true,
+                        true,
+                        cx.listener(|this, _, window, cx| this.toggle_play(window, cx)),
+                        cx,
+                    ))
+                    .child(icon_button(
+                        "next",
+                        "player-track-next",
+                        "Next cue",
+                        false,
+                        true,
+                        cx.listener(|this, _, window, cx| this.adjacent_cue(true, window, cx)),
+                        cx,
+                    ))
+                    .child(
+                        icon_button(
+                            "loop-cue",
+                            "repeat",
+                            if self.loop_cue {
+                                "Stop looping cue"
+                            } else {
+                                "Loop selected cue"
+                            },
+                            self.loop_cue,
+                            true,
+                            cx.listener(|this, _, window, cx| this.toggle_cue_loop(window, cx)),
+                            cx,
+                        )
+                        .disabled(self.cue().is_none())
+                        .when(self.cue().is_none(), |button| button.opacity(0.55)),
+                    ),
             )
-            .child(div().h(px(19.0)).w(px(1.0)).mx(px(3.0)).bg(rgb(p.line)))
             .child(
                 div()
                     .font_family(MONO)
@@ -1865,6 +1869,7 @@ impl Editor {
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.finish_cue_list_edit(false, window, cx);
+            self.finish_layer_edit(false, window, cx);
             self.resume_cue_follow();
             self.tab = tab;
             cx.notify();

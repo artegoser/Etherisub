@@ -24,6 +24,20 @@ const CURVE_GAP: f32 = 8.0;
 const CURVE_LABEL_HEIGHT: f32 = 24.0;
 const LANE: f32 = 21.0;
 const KEY_LANE: f32 = 18.0;
+const LAYER_NAME_SIZE: f32 = 11.0;
+const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
+
+pub(super) fn gutter_controls() -> Div {
+    div()
+        .w(px(GUTTER))
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(3.0))
+}
+
 fn key_lanes_top(lane: f32, cue_lanes: usize) -> f32 {
     lane * cue_lanes as f32 + 7.0
 }
@@ -780,6 +794,13 @@ fn cue_rect(
     });
 }
 
+fn layer_name_bounds(header: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(header.left() + px(10.0), header.center().y - px(8.0)),
+        size(header.size.width - px(34.0), px(LAYER_NAME_LINE)),
+    )
+}
+
 fn paint_layer_header(
     window: &mut Window,
     cx: &mut App,
@@ -799,21 +820,23 @@ fn paint_layer_header(
     if name.is_empty() {
         return;
     }
-    let title = Bounds::new(
-        bounds.origin,
-        size(bounds.size.width - px(24.0), bounds.size.height),
+    let title = layer_name_bounds(bounds);
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: title.intersect(&bounds),
+        }),
+        |window| {
+            label(
+                window,
+                cx,
+                title.origin,
+                name.to_owned(),
+                LAYER_NAME_SIZE,
+                if active { p.accent_text() } else { p.text },
+                false,
+            );
+        },
     );
-    window.with_content_mask(Some(ContentMask { bounds: title }), |window| {
-        label(
-            window,
-            cx,
-            point(bounds.left() + px(10.0), bounds.center().y - px(8.0)),
-            name.to_owned(),
-            11.0,
-            if active { p.accent_text() } else { p.text },
-            false,
-        );
-    });
 }
 
 fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
@@ -1173,12 +1196,10 @@ impl Editor {
                 .size_full(),
             )
             .child(
-                div()
+                gutter_controls()
                     .absolute()
-                    .left(px(8.0))
-                    .top(px(1.0))
-                    .flex()
-                    .gap(px(3.0))
+                    .left_0()
+                    .top_0()
                     .child(icon_button(
                         "ruler-zoom-out",
                         "zoom-out",
@@ -1284,7 +1305,15 @@ impl Editor {
         let viewport_state = self.timeline_viewport.clone();
         let scroll = self.timeline_y;
         let lane = self.track_lane_height();
-        let rename = self.layer_name_input(&layers, lane);
+        let rename = self.layer_edit.as_ref().and_then(|edit| {
+            let index = layers.iter().position(|&layer| layer == edit.layer)?;
+            Some((
+                index,
+                rows[index],
+                edit.field(p, px(LAYER_NAME_SIZE), px(LAYER_NAME_LINE)),
+            ))
+        });
+        let editing_row = rename.as_ref().map(|(index, _, _)| *index);
         let view = self.view;
         let time = self.time;
         let selected = self.cue().cloned();
@@ -1335,7 +1364,7 @@ impl Editor {
             }))
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         if moving {
                             window.request_animation_frame();
                         }
@@ -1350,12 +1379,29 @@ impl Editor {
                         );
                         viewport_state.set(viewport);
                         state.set(bounds);
-                        (
-                            Axis::new(view, bounds).with_lanes(lane, layout_rows, key_lanes),
-                            viewport,
-                        )
+                        let axis = Axis::new(view, bounds).with_lanes(lane, layout_rows, key_lanes);
+                        let rename = rename.map(|(_, row, mut field)| {
+                            let header = Bounds::new(
+                                point(bounds.left(), axis.y(row * lane)),
+                                size(px(GUTTER), px(lane)),
+                            );
+                            let name = layer_name_bounds(header);
+                            let mask = ContentMask {
+                                bounds: header.intersect(&viewport),
+                            };
+                            window.with_content_mask(Some(mask.clone()), |window| {
+                                field.prepaint_as_root(
+                                    name.origin,
+                                    name.size.map(AvailableSpace::Definite),
+                                    window,
+                                    cx,
+                                );
+                            });
+                            (field, mask)
+                        });
+                        (axis, viewport, rename)
                     },
-                    move |_, (axis, viewport), window, cx| {
+                    move |_, (axis, viewport, rename), window, cx| {
                         if matches!(
                             drag,
                             Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
@@ -1442,7 +1488,11 @@ impl Editor {
                                         window,
                                         cx,
                                         bounds,
-                                        &names[index],
+                                        if editing_row == Some(index) {
+                                            ""
+                                        } else {
+                                            &names[index]
+                                        },
                                         active_layer == Some(layers[index]),
                                         p,
                                     );
@@ -1740,12 +1790,14 @@ impl Editor {
                                 }
                             },
                         );
+                        if let Some((mut field, mask)) = rename {
+                            window.with_content_mask(Some(mask), |window| field.paint(window, cx));
+                        }
                     },
                 )
                 .size_full(),
             )
             .children(self.track_scrollbars(cx))
-            .children(rename)
     }
 
     fn scroll_ruler(
