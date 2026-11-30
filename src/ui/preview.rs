@@ -807,7 +807,7 @@ impl Editor {
                 }),
                 cx,
             )
-            .with_size(px(34.0))
+            .with_size(px(28.0))
         };
         let tools = div()
             .w_full()
@@ -838,7 +838,7 @@ impl Editor {
                 "Place text (T)",
                 cx,
             ))
-            .child(div().h(px(1.0)).w(px(28.0)).flex_none().bg(rgb(p.line)))
+            .child(div().h(px(1.0)).w(px(22.0)).flex_none().bg(rgb(p.line)))
             .child(button(
                 Tool::Draw(Kind::Rectangle),
                 "preview-rectangle",
@@ -871,7 +871,7 @@ impl Editor {
         div()
             .id("preview-tools")
             .h_full()
-            .w(px(58.0))
+            .w(px(52.0))
             .flex_none()
             .bg(rgb(p.panel))
             .border_r_1()
