@@ -3,9 +3,10 @@ use gpui::{prelude::*, *};
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
 use super::theme::{mix, palette, radii};
-use super::vector_preview::Shape as VectorShape;
+use super::vector_preview::{Shape as VectorShape, Tool};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
 use crate::formats::{ass_drawing, ass_inline::Emphasis};
+use crate::model::vector::Kind;
 use crate::model::{Cue, horizontal_anchor};
 
 const MIN_ZOOM: f32 = 0.25;
@@ -379,6 +380,14 @@ impl Editor {
     }
 
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .child(self.preview_toolbar(cx))
+            .child(self.preview_stage(window, cx))
+    }
+
+    fn preview_stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut captions: Vec<_> = self
             .project
             .cues
@@ -410,8 +419,7 @@ impl Editor {
         let frame_bounds = self.preview_bounds.clone();
         let empty = self.media.is_none()
             && self.project.cues.is_empty()
-            && !self.text_tool
-            && !self.vector_tool;
+            && self.preview_tool.hint().is_none();
         let loading = self.loading;
         let camera = self.camera;
         let vector = self
@@ -450,21 +458,28 @@ impl Editor {
         let show_selection = !selection.is_empty();
 
         div()
-            .size_full()
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .relative()
             .overflow_hidden()
             .bg(rgb(p.base))
-            .when(self.text_tool, |element| element.cursor_text())
-            .when(self.vector_tool, |element| {
+            .when(self.preview_tool == Tool::Text, |element| {
+                element.cursor_text()
+            })
+            .when(self.preview_tool.draws(), |element| {
                 element.cursor(CursorStyle::Crosshair)
             })
-            .when(self.pan_tool || self.preview_pan.is_some(), |element| {
-                element.cursor(if self.preview_pan.is_some() {
-                    CursorStyle::ClosedHand
-                } else {
-                    CursorStyle::OpenHand
-                })
-            })
+            .when(
+                self.preview_tool == Tool::Pan || self.preview_pan.is_some(),
+                |element| {
+                    element.cursor(if self.preview_pan.is_some() {
+                        CursorStyle::ClosedHand
+                    } else {
+                        CursorStyle::OpenHand
+                    })
+                },
+            )
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_preview_pan))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
             .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
@@ -605,15 +620,8 @@ impl Editor {
                                     }
                                 }
                             }
-                            if let Some(draft) = draft {
-                                window.paint_quad(quad(
-                                    draft,
-                                    px(0.0),
-                                    rgba((p.accent << 8) | 0x36),
-                                    px(1.0),
-                                    rgb(p.accent),
-                                    BorderStyle::Solid,
-                                ));
+                            if let Some(draft) = draft.as_ref() {
+                                draft.paint(frame, p.accent_text(), p.panel, window);
                             }
                         });
                     },
@@ -627,25 +635,26 @@ impl Editor {
             .when(!empty && !loading, |preview| {
                 preview.child(self.preview_controls(cx))
             })
-            .when(self.text_tool || self.vector_tool, |preview| {
-                preview.child(
-                    div()
-                        .absolute()
-                        .top(px(20.0))
-                        .left(px(22.0))
-                        .bg(rgb(p.panel))
-                        .rounded(corners.compact)
-                        .px(px(9.0))
-                        .py(px(5.0))
-                        .text_size(px(11.0))
-                        .text_color(rgb(p.accent_text()))
-                        .child(if self.vector_tool {
-                            "Drag to draw a rectangle"
-                        } else {
-                            "Click to place a subtitle"
-                        }),
-                )
-            })
+            .when_some(
+                self.preview_tool.hint().filter(|_| !loading),
+                |preview, hint| {
+                    preview.child(
+                        div()
+                            .absolute()
+                            .bottom(px(10.0))
+                            .left(px(10.0))
+                            .bg(rgb(p.panel))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .rounded(corners.compact)
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(11.0))
+                            .text_color(rgb(p.text))
+                            .child(hint),
+                    )
+                },
+            )
             .when(empty || loading, |preview| {
                 preview.child(
                     div()
@@ -759,6 +768,15 @@ impl Editor {
                     )
                 }),
             )
+            .child(icon_button(
+                "style-selection",
+                "adjustments",
+                "Style selection",
+                self.inspector.text_selection.is_some(),
+                false,
+                cx.listener(|this, _, window, cx| this.style_text_selection(window, cx)),
+                cx,
+            ))
     }
 
     pub(super) fn style_inline_selection(&mut self, style: Emphasis, cx: &mut Context<Self>) {
@@ -772,6 +790,89 @@ impl Editor {
             style.toggle(cue, range);
             self.note_change(cx);
         }
+    }
+
+    fn preview_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let button = |tool, id, icon, title, cx: &mut Context<Self>| {
+            icon_button(
+                id,
+                icon,
+                title,
+                self.preview_tool == tool,
+                true,
+                cx.listener(move |editor, _, window, cx| {
+                    editor.choose_preview_tool(tool, window, cx)
+                }),
+                cx,
+            )
+            .w(px(25.0))
+            .h(px(20.0))
+        };
+        div()
+            .id("preview-tools")
+            .h_full()
+            .w(px(36.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.0))
+            .py(px(4.0))
+            .overflow_y_scroll()
+            .bg(rgb(p.panel))
+            .border_r_1()
+            .border_color(rgb(p.line))
+            .child(button(
+                Tool::Select,
+                "preview-select",
+                "pointer",
+                "Select and edit (V)",
+                cx,
+            ))
+            .child(button(
+                Tool::Pan,
+                "preview-pan",
+                "arrows-move",
+                "Pan (H or middle-drag)",
+                cx,
+            ))
+            .child(button(
+                Tool::Text,
+                "preview-text",
+                "typography",
+                "Place text (T)",
+                cx,
+            ))
+            .child(div().h(px(1.0)).w(px(19.0)).flex_none().bg(rgb(p.line)))
+            .child(button(
+                Tool::Draw(Kind::Rectangle),
+                "preview-rectangle",
+                "square",
+                "Draw rectangle",
+                cx,
+            ))
+            .child(button(
+                Tool::Draw(Kind::Ellipse),
+                "preview-ellipse",
+                "ellipse",
+                "Draw ellipse",
+                cx,
+            ))
+            .child(button(
+                Tool::Draw(Kind::Triangle),
+                "preview-triangle",
+                "triangle",
+                "Draw triangle",
+                cx,
+            ))
+            .child(button(
+                Tool::Draw(Kind::Polygon),
+                "preview-polygon",
+                "polygon",
+                "Draw polygon",
+                cx,
+            ))
     }
 
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -791,32 +892,6 @@ impl Editor {
             .bg(rgb(p.panel))
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(icon_button(
-                "preview-pan",
-                "arrows-move",
-                "Pan video (middle-drag)",
-                self.pan_tool,
-                true,
-                cx.listener(|this, _, window, cx| {
-                    this.finish_inline(false, window, cx);
-                    this.pan_tool = !this.pan_tool;
-                    if this.pan_tool {
-                        this.text_tool = false;
-                        this.vector_tool = false;
-                    }
-                    cx.notify();
-                }),
-                cx,
-            ))
-            .child(icon_button(
-                "preview-draw-rectangle",
-                "square",
-                "Draw rectangle",
-                self.vector_tool,
-                true,
-                cx.listener(|this, _, window, cx| this.toggle_vector_tool(window, cx)),
-                cx,
-            ))
             .child(icon_button(
                 "preview-zoom-out",
                 "zoom-out",
@@ -983,6 +1058,7 @@ impl Editor {
         let Some(edit) = self.inline_edit.take() else {
             return;
         };
+        self.inspector.text_selection = None;
         if self.inline_input.read(cx).is_focused(window) {
             self.focus.focus(window);
         }
@@ -1024,7 +1100,7 @@ impl Editor {
             self.toggle_play(window, cx);
         }
         self.finish_inline(false, window, cx);
-        self.text_tool = false;
+        self.preview_tool = Tool::Select;
         let start = self.project.snap(self.time);
         let id = self.project.add(start, start + 2.0, "");
         let cue = self.project.cues.last_mut().unwrap();
@@ -1045,13 +1121,13 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pan_tool || (event.modifiers.shift && event.modifiers.alt) {
+        if self.preview_tool == Tool::Pan || (event.modifiers.shift && event.modifiers.alt) {
             self.begin_preview_pan(event, window, cx);
             return;
         }
         let frame = self.preview_bounds.get();
         if !contains(frame, event.position) {
-            if !self.text_tool && !self.vector_tool {
+            if self.preview_tool == Tool::Select {
                 self.finish_inline(false, window, cx);
                 self.focus.focus(window);
                 self.deselect(cx);
@@ -1065,7 +1141,7 @@ impl Editor {
             self.finish_inline(false, window, cx);
             self.focus.focus(window);
         }
-        if self.text_tool {
+        if self.preview_tool == Tool::Text {
             self.place_text(frame, event.position, window, cx);
             cx.stop_propagation();
             return;
@@ -1157,9 +1233,6 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.move_vector(point, cx) {
-            return;
-        }
         if let Some(pan) = self.preview_pan {
             let delta = point - pan.origin;
             self.camera.set_center(gpui::point(
@@ -1167,6 +1240,9 @@ impl Editor {
                 pan.center.y - delta.y / pan.frame.height,
             ));
             cx.notify();
+            return;
+        }
+        if self.move_vector(point, cx) {
             return;
         }
         let Some(drag) = self.preview_drag else {

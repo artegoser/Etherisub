@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -9,7 +11,10 @@ use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
 use super::{Editor, MONO, button, button_label, icon};
-use crate::formats::ass_drawing;
+use crate::formats::{
+    ass_drawing,
+    ass_inline::{self, Emphasis},
+};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
@@ -36,13 +41,36 @@ pub(super) enum Field {
     Start,
     End,
     Layer,
+    ShapeWidth,
+    ShapeHeight,
+    ShapeBaseline,
     Actor,
     Effect,
     Value(Property),
 }
 
 impl Field {
+    fn shape_axis(self) -> usize {
+        usize::from(self == Self::ShapeHeight)
+    }
+
     fn number_format(self) -> Option<number_input::NumberFormat> {
+        if matches!(
+            self,
+            Self::ShapeWidth | Self::ShapeHeight | Self::ShapeBaseline
+        ) {
+            return Some(number_input::NumberFormat {
+                unit: "px",
+                scale: 1.0,
+                decimals: 2,
+                step: 0.25,
+                limits: if self == Self::ShapeBaseline {
+                    (-100_000.0, 100_000.0)
+                } else {
+                    (0.01, 100_000.0)
+                },
+            });
+        }
         let Self::Value(property) = self else {
             return (self == Self::Layer).then_some(number_input::NumberFormat {
                 unit: "",
@@ -77,6 +105,11 @@ impl Field {
     fn number(self, cue: &Cue, time: f64) -> f64 {
         match self {
             Self::Layer => f64::from(cue.layer),
+            Self::ShapeWidth | Self::ShapeHeight => cue
+                .shape
+                .as_ref()
+                .map_or(0.0, |shape| shape.dimension(self.shape_axis())),
+            Self::ShapeBaseline => cue.shape.as_ref().map_or(0.0, |shape| shape.baseline),
             Self::Value(property) => cue.sample(property, time),
             _ => unreachable!("text field used as a number"),
         }
@@ -101,8 +134,10 @@ enum InspectorTab {
 impl InspectorTab {
     const ALL: [Self; 3] = [Self::Caption, Self::Style, Self::Layout];
 
-    fn label(self) -> &'static str {
+    fn label(self, vector: bool) -> &'static str {
         match self {
+            Self::Caption if vector => "Shape",
+            Self::Style if vector => "Paint",
             Self::Caption => "Caption",
             Self::Style => "Style",
             Self::Layout => "Layout",
@@ -118,6 +153,7 @@ pub struct Inspector {
     _subscriptions: Vec<Subscription>,
     expanded: [bool; 4],
     tab: InspectorTab,
+    pub(super) text_selection: Option<Range<usize>>,
     scroll: [ScrollHandle; InspectorTab::ALL.len()],
     thumb: ScrollThumb,
     value_drag: Option<number_input::Scrub<(Field, u64)>>,
@@ -152,6 +188,9 @@ impl Inspector {
             Field::Start,
             Field::End,
             Field::Layer,
+            Field::ShapeWidth,
+            Field::ShapeHeight,
+            Field::ShapeBaseline,
             Field::Actor,
             Field::Effect,
         ]
@@ -201,6 +240,7 @@ impl Inspector {
                     InputEvent::Change if field == Field::Text => {
                         let value = state.read(cx).value();
                         if let Some(cue) = editor.cue_mut()
+                            && !ass_drawing::is_drawing(cue)
                             && cue.text != value.as_str()
                         {
                             cue.replace_text(&value);
@@ -227,15 +267,15 @@ impl Inspector {
                         let [_, r, g, b] = color.to_be_bytes();
                         let time = editor.time;
                         let auto_key = editor.auto_key;
-                        if let Some(cue) = editor.cue_mut() {
-                            cue.set(
-                                property,
-                                time,
-                                Value::Rgb([r, g, b].map(f64::from)),
-                                auto_key,
-                            );
-                            editor.choose_property(property, cx);
-                            editor.note_change(cx);
+                        if editor.cue().is_some() {
+                            let value = Value::Rgb([r, g, b].map(f64::from));
+                            if !editor.set_selection_value(property, value, cx) {
+                                if let Some(cue) = editor.cue_mut() {
+                                    cue.set(property, time, value, auto_key);
+                                }
+                                editor.choose_property(property, cx);
+                                editor.note_change(cx);
+                            }
                         }
                     }
                     ColorEvent::Released => editor.finish_history(),
@@ -251,6 +291,7 @@ impl Inspector {
             _subscriptions: subscriptions,
             expanded: [false; 4],
             tab: InspectorTab::Caption,
+            text_selection: None,
             scroll: Default::default(),
             thumb: Default::default(),
             value_drag: None,
@@ -289,11 +330,41 @@ impl Inspector {
                 .any(|state| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    pub fn focus_text(&mut self, window: &mut Window, cx: &mut App) {
+    pub(super) fn show_shape(&mut self, window: &mut Window, cx: &mut App) {
+        self.close_colors(window, cx);
         self.tab = InspectorTab::Caption;
         self.scroll[self.tab as usize].set_offset(point(px(0.0), px(0.0)));
+    }
+
+    pub fn focus_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.show_shape(window, cx);
         self.field(Field::Text)
             .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub(super) fn font_family<'a>(&self, cue: &'a Cue) -> &'a str {
+        self.text_selection
+            .as_ref()
+            .map_or(cue.font.as_str(), |selection| {
+                ass_inline::font_at(cue, selection.start)
+            })
+    }
+
+    fn value_at(&self, cue: &Cue, property: Property, time: f64) -> Value {
+        self.text_selection
+            .as_ref()
+            .filter(|_| ass_inline::supports(property))
+            .map_or_else(
+                || cue.value(property, time),
+                |selection| ass_inline::value_at(cue, selection.start, property, time),
+            )
+    }
+
+    fn number_at(&self, field: Field, cue: &Cue, time: f64) -> f64 {
+        match field {
+            Field::Value(property) => self.value_at(cue, property, time).scalar(),
+            _ => field.number(cue, time),
+        }
     }
 
     pub fn sync(
@@ -318,7 +389,7 @@ impl Inspector {
                 Field::End => timecode(cue.end, '.', 3),
                 Field::Actor => cue.layout.actor.clone(),
                 Field::Effect => cue.layout.effect.clone(),
-                Field::Layer | Field::Value(_) => unreachable!("number field used as text"),
+                _ => unreachable!("number field used as text"),
             };
             if input.read(cx).value().as_str() != value {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -326,11 +397,11 @@ impl Inspector {
         }
         for (field, input) in &self.numbers {
             if force || !input.state.read(cx).focus_handle(cx).is_focused(window) {
-                input.sync(field.number(cue, time), window, cx);
+                input.sync(self.number_at(*field, cue, time), window, cx);
             }
         }
         for (state, fields) in self.colors.iter().zip(Property::COLORS) {
-            let [r, g, b] = cue.color(fields, time);
+            let [r, g, b] = self.value_at(cue, fields, time).rgb();
             let color = u32::from_be_bytes([0, r, g, b]);
             if state.read(cx).value() != color {
                 state.update(cx, |state, cx| state.sync(color, window, cx));
@@ -344,6 +415,59 @@ impl Inspector {
 }
 
 impl Editor {
+    pub(super) fn style_text_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.inline_input.read(cx).selection();
+        if self.inline_edit.is_some() && !selection.is_empty() {
+            self.select_inspector_tab(InspectorTab::Style, window, cx);
+            self.inspector.text_selection = Some(selection);
+            self.inspector.scroll[InspectorTab::Style as usize].set_offset(point(px(0.0), px(0.0)));
+            self.inspector.sync(self.cue(), self.time, true, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn set_selection_value(
+        &mut self,
+        property: Property,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selection) = self.inspector.text_selection.clone() else {
+            return false;
+        };
+        let time = self.time;
+        if let Some(cue) = self.cue_mut()
+            && ass_inline::set_value(cue, selection, property, value, time)
+        {
+            self.note_change(cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_inspector_value(&mut self, property: Property, value: f64, cx: &mut Context<Self>) {
+        if !self.set_selection_value(property, Value::Scalar(value), cx) {
+            self.choose_property(property, cx);
+            self.set_value(property, value, cx);
+        }
+    }
+
+    pub(super) fn set_inspector_font(&mut self, family: &str, cx: &mut Context<Self>) {
+        let selection = self.inspector.text_selection.clone();
+        let Some(cue) = self.cue_mut() else {
+            return;
+        };
+        if let Some(selection) = selection {
+            ass_inline::set_font(cue, selection, family);
+        } else if cue.font != family {
+            cue.font = family.to_owned();
+        } else {
+            return;
+        }
+        self.note_change(cx);
+    }
+
     fn select_inspector_tab(
         &mut self,
         tab: InspectorTab,
@@ -351,6 +475,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.inspector.tab != tab {
+            if self.inspector.text_selection.is_some() {
+                self.finish_inline(false, window, cx);
+            }
             if self.inspector.has_focus(window, cx) {
                 self.focus.focus(window);
             }
@@ -379,13 +506,15 @@ impl Editor {
         let cue = self.cue().unwrap();
         self.inspector.value_drag = Some(self.inspector.number(field).begin(
             (field, cue.id),
-            field.number(cue, self.time),
+            self.inspector.number_at(field, cue, self.time),
             &self.focus,
             event,
             window,
             cx,
         ));
-        if let Field::Value(property) = field {
+        if self.inspector.text_selection.is_none()
+            && let Field::Value(property) = field
+        {
             self.choose_property(property, cx);
         }
         cx.notify();
@@ -411,14 +540,19 @@ impl Editor {
             return false;
         };
         match field {
-            Field::Value(property) => self.set_value(property, value, cx),
+            Field::Value(property) => self.set_inspector_value(property, value, cx),
             Field::Layer => self.set_layer(value.round() as i32, cx),
+            Field::ShapeWidth | Field::ShapeHeight | Field::ShapeBaseline => {
+                self.set_shape_value(field, value, cx)
+            }
             _ => unreachable!("text field used as a number"),
         }
         if let Some(cue) = self.cue() {
-            self.inspector
-                .number(field)
-                .sync(field.number(cue, self.time), window, cx);
+            self.inspector.number(field).sync(
+                self.inspector.number_at(field, cue, self.time),
+                window,
+                cx,
+            );
             if field == Field::Value(Property::Width) {
                 self.inspector.number(Field::Value(Property::X)).sync(
                     cue.sample(Property::X, self.time),
@@ -435,6 +569,22 @@ impl Editor {
             && cue.layer != layer
         {
             cue.layer = layer;
+            self.note_change(cx);
+        }
+    }
+
+    fn set_shape_value(&mut self, field: Field, value: f64, cx: &mut Context<Self>) {
+        let Some(shape) = self.cue_mut().and_then(|cue| cue.shape.as_mut()) else {
+            return;
+        };
+        let changed = if field == Field::ShapeBaseline {
+            let changed = shape.baseline != value;
+            shape.baseline = value;
+            changed
+        } else {
+            shape.resize(field.shape_axis(), value)
+        };
+        if changed {
             self.note_change(cx);
         }
     }
@@ -512,7 +662,11 @@ impl Editor {
                 }
                 false
             }
-            Field::Layer | Field::Value(_) => {
+            Field::Layer
+            | Field::Value(_)
+            | Field::ShapeWidth
+            | Field::ShapeHeight
+            | Field::ShapeBaseline => {
                 let format = self.inspector.number(field).format;
                 if let Some(value) = format.parse(value) {
                     match field {
@@ -523,14 +677,22 @@ impl Editor {
                             self.report("Enter a whole number in the layer range", cx);
                             return;
                         }
-                        Field::Value(property) => {
+                        Field::ShapeWidth | Field::ShapeHeight | Field::ShapeBaseline => {
                             let value = format.clamp(value);
                             if self.cue().is_some_and(|cue| {
                                 (field.number(cue, self.time) - value).abs()
                                     >= format.half_display_unit()
                             }) {
-                                self.choose_property(property, cx);
-                                self.set_value(property, value, cx);
+                                self.set_shape_value(field, value, cx);
+                            }
+                        }
+                        Field::Value(property) => {
+                            let value = format.clamp(value);
+                            if self.cue().is_some_and(|cue| {
+                                (self.inspector.number_at(field, cue, self.time) - value).abs()
+                                    >= format.half_display_unit()
+                            }) {
+                                self.set_inspector_value(property, value, cx);
                             }
                         }
                         _ => unreachable!(),
@@ -560,6 +722,7 @@ impl Editor {
     pub(super) fn inspector_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let selected = self.cue();
+        let vector = selected.is_some_and(ass_drawing::is_drawing);
         let tab = self.inspector.tab;
         let scroll = &self.inspector.scroll[tab as usize];
         let header = div()
@@ -601,8 +764,8 @@ impl Editor {
                         .pb(px(8.0))
                         .children(InspectorTab::ALL.map(|target| {
                             button(
-                                target.label(),
-                                target.label(),
+                                target.label(false),
+                                target.label(vector),
                                 tab == target,
                                 cx.listener(move |this, _, window, cx| {
                                     this.select_inspector_tab(target, window, cx);
@@ -618,7 +781,28 @@ impl Editor {
             let fields = match tab {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
                 InspectorTab::Style => form()
-                    .child(self.typography_controls(cue, cx))
+                    .when(self.inspector.text_selection.is_some(), |form| {
+                        form.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(field_label("Editing selected text", p))
+                                .child(button(
+                                    "finish-text-selection",
+                                    "Done",
+                                    false,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.finish_inline(false, window, cx);
+                                    }),
+                                    cx,
+                                )),
+                        )
+                    })
+                    .when(!vector, |form| {
+                        form.child(self.typography_controls(cue, cx))
+                    })
                     .child(self.appearance_controls(cue, cx)),
                 InspectorTab::Layout => form()
                     .child(self.placement_controls(cue, cx))
@@ -673,21 +857,35 @@ impl Editor {
 
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let title = if ass_drawing::is_drawing(cue) {
-            "Drawing commands"
+        let content = if let Some(shape) = &cue.shape {
+            section(shape.kind.label(), p).child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(labeled_input(
+                        "Width",
+                        self.numeric_field(Field::ShapeWidth, "shape-width", cx),
+                        p,
+                    ))
+                    .child(labeled_input(
+                        "Height",
+                        self.numeric_field(Field::ShapeHeight, "shape-height", cx),
+                        p,
+                    )),
+            )
+        } else if ass_drawing::is_drawing(cue) {
+            section("Vector path", p).child(field_label("Drag path points in the preview.", p))
         } else {
-            "Subtitle text"
+            section("Subtitle text", p).child(
+                div()
+                    .key_context("SubtitleCaption")
+                    .on_action(|_: &FocusNextField, window, _| window.focus_next())
+                    .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
+                    .child(self.inspector.input(Field::Text).h(px(100.0))),
+            )
         };
         form()
-            .child(
-                section(title, p).child(
-                    div()
-                        .key_context("SubtitleCaption")
-                        .on_action(|_: &FocusNextField, window, _| window.focus_next())
-                        .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
-                        .child(self.inspector.input(Field::Text).h(px(100.0))),
-                ),
-            )
+            .child(content)
             .child(
                 section("Timing", p).child(
                     div()
@@ -722,7 +920,7 @@ impl Editor {
                             p,
                         ))
                         .child(labeled_input(
-                            "ASS effect",
+                            "Event effect",
                             self.inspector.input(Field::Effect),
                             p,
                         ))
@@ -767,32 +965,52 @@ impl Editor {
         use Property::{Size, Spacing};
 
         let p = palette(cx);
-        let emphasis =
-            |glyph, label, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
-                choice_button(glyph, label, active, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(cue) = this.cue_mut() {
-                            let value = field(cue);
-                            *value = !*value;
-                            this.note_change(cx);
-                        }
-                    },
-                ))
-            };
+        let emphasis = |style: Emphasis,
+                        label,
+                        active,
+                        field: fn(&mut Cue) -> &mut bool,
+                        cx: &mut Context<Self>| {
+            let active = self
+                .inspector
+                .text_selection
+                .as_ref()
+                .map_or(active, |selection| style.active(cue, selection.start));
+            choice_button(style.name().1, label, active, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if this.inspector.text_selection.is_some() {
+                        this.style_inline_selection(style, cx);
+                    } else if let Some(cue) = this.cue_mut() {
+                        let value = field(cue);
+                        *value = !*value;
+                        this.note_change(cx);
+                    }
+                },
+            ))
+        };
         section("Typography", p)
-            .child(self.inspector.font.view(&cue.font, cx))
+            .child(
+                self.inspector
+                    .font
+                    .view(self.inspector.font_family(cue), cx),
+            )
             .child(div().flex().items_center().gap(px(4.0)).children([
-                emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
-                emphasis("italic", "Italic", cue.italic, |cue| &mut cue.italic, cx),
+                emphasis(Emphasis::Bold, "Bold", cue.bold, |cue| &mut cue.bold, cx),
                 emphasis(
-                    "underline",
+                    Emphasis::Italic,
+                    "Italic",
+                    cue.italic,
+                    |cue| &mut cue.italic,
+                    cx,
+                ),
+                emphasis(
+                    Emphasis::Underline,
                     "Underline",
                     cue.underline,
                     |cue| &mut cue.underline,
                     cx,
                 ),
                 emphasis(
-                    "strikethrough",
+                    Emphasis::Strike,
                     "Strikethrough",
                     cue.strike,
                     |cue| &mut cue.strike,
@@ -806,70 +1024,119 @@ impl Editor {
         use Property::*;
 
         let p = palette(cx);
-        section("Appearance", p)
-            .border_t_1()
-            .border_color(rgb(p.line))
-            .pt(px(12.0))
-            .child(self.properties(cue, &[FillColor, StrokeColor, Outline, Opacity], cx))
-            .child(
-                self.details(Details::Appearance, "Fill, stroke & shadow", cx, |cx| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(self.properties(
-                            cue,
-                            &[FillOpacity, SecondaryColor, SecondaryOpacity],
-                            cx,
-                        ))
-                        .child(
-                            labeled_group("Stroke", p)
-                                .child(self.properties(
-                                    cue,
-                                    &[StrokeOpacity, OutlineX, OutlineY],
-                                    cx,
-                                ))
-                                .child(div().flex().child(button(
-                                    "border-style",
-                                    if cue.layout.border_style == 3 {
-                                        "Border: Box"
-                                    } else {
-                                        "Border: Outline"
-                                    },
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(cue) = this.cue_mut() {
-                                            cue.layout.border_style =
-                                                if cue.layout.border_style == 3 { 1 } else { 3 };
-                                            this.note_change(cx);
-                                        }
-                                    }),
-                                    cx,
-                                ))),
-                        )
-                        .child(labeled_group("Shadow and blur", p).child(self.properties(
-                            cue,
-                            &[ShadowColor, ShadowOpacity, ShadowX, ShadowY, Blur, EdgeBlur],
-                            cx,
-                        )))
-                }),
-            )
+        let vector = ass_drawing::is_drawing(cue);
+        section(
+            if vector {
+                "Fill & stroke"
+            } else {
+                "Appearance"
+            },
+            p,
+        )
+        .when(!vector, |section| {
+            section.border_t_1().border_color(rgb(p.line)).pt(px(12.0))
+        })
+        .child(self.properties(cue, &[FillColor, StrokeColor, Outline, Opacity], cx))
+        .child(
+            self.details(Details::Appearance, "Fill, stroke & shadow", cx, |cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(self.properties(
+                        cue,
+                        if vector {
+                            &[FillOpacity]
+                        } else {
+                            &[FillOpacity, SecondaryColor, SecondaryOpacity]
+                        },
+                        cx,
+                    ))
+                    .child(
+                        labeled_group("Stroke", p)
+                            .child(self.properties(cue, &[StrokeOpacity, OutlineX, OutlineY], cx))
+                            .child(div().flex().child(button(
+                                "border-style",
+                                if cue.layout.border_style == 3 {
+                                    "Border: Box"
+                                } else {
+                                    "Border: Outline"
+                                },
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(cue) = this.cue_mut() {
+                                        cue.layout.border_style =
+                                            if cue.layout.border_style == 3 { 1 } else { 3 };
+                                        this.note_change(cx);
+                                    }
+                                }),
+                                cx,
+                            ))),
+                    )
+                    .child(labeled_group("Shadow and blur", p).child(self.properties(
+                        cue,
+                        &[ShadowColor, ShadowOpacity, ShadowX, ShadowY, Blur, EdgeBlur],
+                        cx,
+                    )))
+            }),
+        )
     }
 
     fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let vector = ass_drawing::is_drawing(cue);
         let alignment = cue.layout.alignment.clamp(1, 9) - 1;
         let horizontal = (alignment / 3) * 3;
         let vertical = alignment % 3;
         section("Placement", p)
-            .child(self.properties(cue, &[Property::X, Property::Y, Property::Width], cx))
+            .child(self.properties(
+                cue,
+                if vector {
+                    &[Property::X, Property::Y]
+                } else {
+                    &[Property::X, Property::Y, Property::Width]
+                },
+                cx,
+            ))
             .child(
-                choice_row("Horizontal alignment", p).child(self.alignment_buttons(
+                choice_row(
+                    if vector {
+                        "Horizontal anchor"
+                    } else {
+                        "Horizontal alignment"
+                    },
+                    p,
+                )
+                .child(self.alignment_buttons(
                     alignment,
                     [
-                        ("align-left", "Align text left", horizontal),
-                        ("align-center", "Center text", horizontal + 1),
-                        ("align-right", "Align text right", horizontal + 2),
+                        (
+                            "align-left",
+                            if vector {
+                                "Anchor at left"
+                            } else {
+                                "Align text left"
+                            },
+                            horizontal,
+                        ),
+                        (
+                            "align-center",
+                            if vector {
+                                "Anchor at center"
+                            } else {
+                                "Center text"
+                            },
+                            horizontal + 1,
+                        ),
+                        (
+                            "align-right",
+                            if vector {
+                                "Anchor at right"
+                            } else {
+                                "Align text right"
+                            },
+                            horizontal + 2,
+                        ),
                     ],
                     cx,
                 )),
@@ -908,31 +1175,47 @@ impl Editor {
                     }),
                 ),
             )
-            .child(
-                self.details(Details::Transform, "Transform & wrapping", cx, |cx| {
+            .child(self.details(
+                Details::Transform,
+                if vector {
+                    "Transform"
+                } else {
+                    "Transform & wrapping"
+                },
+                cx,
+                |cx| {
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
                         .child(self.properties(cue, &Property::TRANSFORM[3..], cx))
-                        .child(div().flex().child(button(
-                            "wrap",
-                            format!(
-                                "Wrap: {}",
-                                ["Smart top", "Word", "Manual", "Smart bottom"]
-                                    [usize::from(cue.layout.wrap.min(3))]
-                            ),
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(cue) = this.cue_mut() {
-                                    cue.layout.wrap = (cue.layout.wrap + 1) % 4;
-                                    this.note_change(cx);
-                                }
-                            }),
-                            cx,
-                        )))
-                }),
-            )
+                        .when(cue.shape.is_some(), |form| {
+                            form.child(labeled_input(
+                                "Baseline offset",
+                                self.numeric_field(Field::ShapeBaseline, "shape-baseline", cx),
+                                p,
+                            ))
+                        })
+                        .when(!vector, |form| {
+                            form.child(div().flex().child(button(
+                                "wrap",
+                                format!(
+                                    "Wrap: {}",
+                                    ["Smart top", "Word", "Manual", "Smart bottom"]
+                                        [usize::from(cue.layout.wrap.min(3))]
+                                ),
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(cue) = this.cue_mut() {
+                                        cue.layout.wrap = (cue.layout.wrap + 1) % 4;
+                                        this.note_change(cx);
+                                    }
+                                }),
+                                cx,
+                            )))
+                        })
+                },
+            ))
     }
 
     fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
@@ -948,6 +1231,26 @@ impl Editor {
                 } else {
                     self.properties(cue, Property::CLIP, cx)
                 })
+                .child(div().flex().child(button(
+                    "draw-mask",
+                    if vector.is_some() {
+                        "Redraw mask"
+                    } else {
+                        "Draw mask"
+                    },
+                    self.preview_tool == super::vector_preview::Tool::Mask,
+                    cx.listener(|this, _, window, cx| {
+                        if let Some(start) = this
+                            .cue()
+                            .filter(|cue| !cue.contains(this.time))
+                            .map(|cue| cue.start)
+                        {
+                            this.seek(start, window, cx);
+                        }
+                        this.choose_preview_tool(super::vector_preview::Tool::Mask, window, cx);
+                    }),
+                    cx,
+                )))
                 .child(
                     div()
                         .flex()
@@ -1058,7 +1361,8 @@ impl Editor {
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = palette(cx);
-        let active = self.property == property;
+        let selection = self.inspector.text_selection.is_some();
+        let active = !selection && self.property == property;
         let playing = !self.show_playhead_keys();
         let key_here = !playing && self.key_at_frame(property, self.time).is_some();
         let toggle_enabled = playing || key_here || (cue.start..=cue.end).contains(&self.time);
@@ -1103,97 +1407,102 @@ impl Editor {
                     .child(property.label()),
             )
             .child(div().w(px(VALUE_WIDTH)).flex_none().child(input))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .w(px(KEY_BUTTON_WIDTH * 4.0))
-                    .child(
-                        key_button(
-                            "previous-key",
-                            "player-track-prev",
-                            "Previous keyframe",
-                            playing || self.adjacent_key_target(property, false).is_some(),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if this.adjacent_key_target(property, false).is_none() {
-                                    return;
-                                }
-                                this.focus.focus(window);
-                                if this.property != property {
-                                    this.choose_property(property, cx);
-                                }
-                                this.adjacent_key(false, window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        key_button(
-                            "toggle-key",
-                            if key_here {
-                                "keyframe-filled"
-                            } else {
-                                "keyframe"
-                            },
-                            if playing {
-                                "Add or remove keyframe at playhead"
-                            } else if key_here {
-                                "Remove keyframe at playhead"
-                            } else {
-                                "Add keyframe at playhead"
-                            },
-                            toggle_enabled,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.focus.focus(window);
-                                this.toggle_key(property, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        key_button(
-                            "next-key",
-                            "player-track-next",
-                            "Next keyframe",
-                            playing || self.adjacent_key_target(property, true).is_some(),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if this.adjacent_key_target(property, true).is_none() {
-                                    return;
-                                }
-                                this.focus.focus(window);
-                                if this.property != property {
-                                    this.choose_property(property, cx);
-                                }
-                                this.adjacent_key(true, window, cx);
-                            },
-                        )),
-                    )
-                    .when(!matches!(property, Property::X | Property::Y), |actions| {
-                        actions.child(
-                            Button::new(("show-curve", property as usize))
-                                .small()
-                                .ghost()
-                                .w(px(KEY_BUTTON_WIDTH))
-                                .px(px(0.0))
-                                .when(active, |button| button.selected(true))
-                                .icon(icon("chart-line").text_color(rgb(if active {
-                                    p.accent_text()
-                                } else {
-                                    p.muted
-                                })))
-                                .tooltip(format!("Show {} curve", property.label().to_lowercase()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+            .when(!selection, |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .w(px(KEY_BUTTON_WIDTH * 4.0))
+                        .child(
+                            key_button(
+                                "previous-key",
+                                "player-track-prev",
+                                "Previous keyframe",
+                                playing || self.adjacent_key_target(property, false).is_some(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if this.adjacent_key_target(property, false).is_none() {
+                                        return;
+                                    }
                                     this.focus.focus(window);
-                                    this.choose_property(property, cx);
-                                })),
+                                    if this.property != property {
+                                        this.choose_property(property, cx);
+                                    }
+                                    this.adjacent_key(false, window, cx);
+                                },
+                            )),
                         )
-                    }),
-            )
+                        .child(
+                            key_button(
+                                "toggle-key",
+                                if key_here {
+                                    "keyframe-filled"
+                                } else {
+                                    "keyframe"
+                                },
+                                if playing {
+                                    "Add or remove keyframe at playhead"
+                                } else if key_here {
+                                    "Remove keyframe at playhead"
+                                } else {
+                                    "Add keyframe at playhead"
+                                },
+                                toggle_enabled,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.focus.focus(window);
+                                    this.toggle_key(property, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            key_button(
+                                "next-key",
+                                "player-track-next",
+                                "Next keyframe",
+                                playing || self.adjacent_key_target(property, true).is_some(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if this.adjacent_key_target(property, true).is_none() {
+                                        return;
+                                    }
+                                    this.focus.focus(window);
+                                    if this.property != property {
+                                        this.choose_property(property, cx);
+                                    }
+                                    this.adjacent_key(true, window, cx);
+                                },
+                            )),
+                        )
+                        .when(!matches!(property, Property::X | Property::Y), |actions| {
+                            actions.child(
+                                Button::new(("show-curve", property as usize))
+                                    .small()
+                                    .ghost()
+                                    .w(px(KEY_BUTTON_WIDTH))
+                                    .px(px(0.0))
+                                    .when(active, |button| button.selected(true))
+                                    .icon(icon("chart-line").text_color(rgb(if active {
+                                        p.accent_text()
+                                    } else {
+                                        p.muted
+                                    })))
+                                    .tooltip(format!(
+                                        "Show {} curve",
+                                        property.label().to_lowercase()
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.focus.focus(window);
+                                        this.choose_property(property, cx);
+                                    })),
+                            )
+                        }),
+                )
+            })
     }
 }
 

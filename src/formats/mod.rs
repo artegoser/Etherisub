@@ -190,7 +190,13 @@ pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
 fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     let text = text.trim_start_matches('\u{feff}');
     let (project, warnings) = match format {
-        Format::Project => (serde_json::from_str(text)?, Vec::new()),
+        Format::Project => {
+            let mut project: Project = serde_json::from_str(text)?;
+            for cue in &mut project.cues {
+                ass_drawing::promote_project_cue(cue);
+            }
+            (project, Vec::new())
+        }
         Format::Eths => bail!("ETHS requires binary input"),
         Format::Ass => ass::decode(&text.replace('\r', ""))?,
         Format::Srt | Format::Vtt => read_timed_text(format, text)?,
@@ -389,8 +395,8 @@ fn write_timed_text(
     let mut index = 0;
     for cue in project.sorted() {
         let plain = ass_drawing::without_drawings(cue);
-        if plain != cue.text {
-            note(&mut warnings, "The target format omits ASS vector drawings");
+        if cue.shape.is_some() || plain != cue.text {
+            note(&mut warnings, "The target format omits vector drawings");
             if plain.trim().is_empty() {
                 continue;
             }

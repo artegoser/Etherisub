@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cue_tools;
+pub mod vector;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -450,6 +451,8 @@ pub struct Cue {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<vector::Shape>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub layer: i32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -480,7 +483,7 @@ pub(crate) struct Placement {
     tracks: std::collections::BTreeMap<Property, Track>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
     pub alignment: u8,
@@ -492,10 +495,12 @@ pub struct Layout {
     pub ass_overrides: Vec<AssOverride>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AssOverride {
     pub character: usize,
     pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<vector::Mask>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -543,6 +548,7 @@ impl Cue {
             start,
             end,
             text: text.into(),
+            shape: None,
             layer: 0,
             font: String::new(),
             bold: false,
@@ -829,6 +835,16 @@ impl Project {
                     && cue.start >= 0.0
                     && cue.end > cue.start,
                 "Invalid timing for cue {}",
+                cue.id
+            );
+            ensure!(
+                cue.shape.as_ref().is_none_or(vector::Shape::valid)
+                    && cue
+                        .layout
+                        .ass_overrides
+                        .iter()
+                        .all(|block| { block.mask.as_ref().is_none_or(vector::Mask::valid) }),
+                "Invalid vector geometry for cue {}",
                 cue.id
             );
             if let Some(placement) = &cue.original_placement {

@@ -238,16 +238,14 @@ struct Editor {
     inline_input: Entity<inline_text::InlineInput>,
     _inline_subscription: Subscription,
     inline_edit: Option<preview::InlineEdit>,
-    text_tool: bool,
+    preview_tool: vector_preview::Tool,
     timeline_drag: Option<TimelineDrag>,
     cue_range: Option<timeline::CueRangeDrag>,
     cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
-    vector_tool: bool,
     vector_gesture: Option<vector_preview::Gesture>,
     camera: preview::Camera,
-    pan_tool: bool,
     preview_pan: Option<preview::Pan>,
     ass_preview: Rc<RefCell<Option<ass_render::Renderer>>>,
     ass_source: Option<ass_source::SourceEditor>,
@@ -290,8 +288,20 @@ impl Editor {
                         }
                     }
                 }
-                inline_text::Event::SelectionChanged => cx.notify(),
-                inline_text::Event::Blurred => editor.finish_inline(false, window, cx),
+                inline_text::Event::SelectionChanged => {
+                    if editor.inspector.text_selection.is_some() {
+                        let range = input.read(cx).selection();
+                        editor.inspector.text_selection = (!range.is_empty()).then_some(range);
+                        editor
+                            .inspector
+                            .sync(editor.cue(), editor.time, true, window, cx);
+                    }
+                    cx.notify();
+                }
+                inline_text::Event::Blurred if editor.inspector.text_selection.is_none() => {
+                    editor.finish_inline(false, window, cx);
+                }
+                inline_text::Event::Blurred => {}
             },
         );
         let mut editor = Self {
@@ -344,16 +354,14 @@ impl Editor {
             inline_input,
             _inline_subscription: inline_subscription,
             inline_edit: None,
-            text_tool: false,
+            preview_tool: Default::default(),
             timeline_drag: None,
             cue_range: None,
             cue_popup: None,
             graph_range: None,
             preview_drag: None,
-            vector_tool: false,
             vector_gesture: None,
             camera: Default::default(),
-            pan_tool: false,
             preview_pan: None,
             ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new().ok())),
             ass_source: None,
@@ -1529,16 +1537,26 @@ impl Editor {
             window.prevent_default();
             return;
         }
-        if key.key == "escape" && (self.vector_tool || self.vector_gesture.is_some()) {
+        if !self.inspector.has_focus(window, cx)
+            && ((key.key == "enter" && self.close_polygon(window, cx))
+                || (key.key == "backspace" && self.remove_polygon_point(cx)))
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if key.key == "escape" && (self.preview_tool.draws() || self.vector_gesture.is_some()) {
             self.finish_vector(true, window, cx);
-            self.vector_tool = false;
+            self.preview_tool = vector_preview::Tool::Select;
             cx.notify();
             cx.stop_propagation();
             return;
         }
-        if key.key == "escape" && (self.inline_edit.is_some() || self.text_tool) {
+        if key.key == "escape"
+            && (self.inline_edit.is_some() || self.preview_tool == vector_preview::Tool::Text)
+        {
             self.finish_inline(true, window, cx);
-            self.text_tool = false;
+            self.preview_tool = vector_preview::Tool::Select;
             self.focus.focus(window);
             cx.notify();
             cx.stop_propagation();
@@ -1609,13 +1627,16 @@ impl Editor {
                 }
                 "z" if key.modifiers.shift => self.toggle_timeline_fit(window, cx),
                 "t" => {
-                    self.text_tool = !self.text_tool;
-                    if self.text_tool {
-                        self.pan_tool = false;
-                        self.vector_tool = false;
-                    }
-                    cx.notify();
+                    use vector_preview::Tool;
+                    let tool = if self.preview_tool == Tool::Text {
+                        Tool::Select
+                    } else {
+                        Tool::Text
+                    };
+                    self.choose_preview_tool(tool, window, cx);
                 }
+                "v" => self.choose_preview_tool(vector_preview::Tool::Select, window, cx),
+                "h" => self.choose_preview_tool(vector_preview::Tool::Pan, window, cx),
                 "escape" if self.key.is_some() || self.timeline_drag.is_some() => {
                     self.finish_timeline_drag(MouseButton::Left, window, cx);
                     self.finish_timeline_drag(MouseButton::Middle, window, cx);
@@ -1740,24 +1761,6 @@ impl Editor {
                     .text_color(rgb(p.muted))
                     .children(width),
             )
-            .child(icon_button(
-                "text-tool",
-                "typography",
-                "Text",
-                self.text_tool,
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.finish_inline(false, window, cx);
-                    this.focus.focus(window);
-                    this.text_tool = !this.text_tool;
-                    if this.text_tool {
-                        this.pan_tool = false;
-                        this.vector_tool = false;
-                    }
-                    cx.notify();
-                }),
-                cx,
-            ))
             .child(icon_button(
                 "transport-key",
                 "keyframe",
@@ -1938,7 +1941,9 @@ impl Render for Editor {
                         this.finish_history();
                     }
                 }
-                if this.inline_edit.is_some() && !this.inline_bounds.get().contains(&event.position)
+                if this.inline_edit.is_some()
+                    && this.inspector.text_selection.is_none()
+                    && !this.inline_bounds.get().contains(&event.position)
                 {
                     this.finish_inline(false, window, cx);
                     this.focus.focus(window);

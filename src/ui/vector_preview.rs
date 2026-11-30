@@ -2,10 +2,16 @@ use gpui::*;
 
 use super::drawing::{fill_rect, line, offset};
 use super::{Editor, Property};
-use crate::formats::ass_drawing::{Command, Drawing, clip_drawings, drawings, point_bounds};
-use crate::model::{AssOverride, Cue, horizontal_anchor};
+use crate::formats::ass_drawing::{Drawing, clip_drawings, drawings, point_bounds, set_mask};
+use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
+use crate::model::{Cue, horizontal_anchor};
 
 const NODE_TARGET: f64 = 8.0;
+
+fn is_near(a: Point<Pixels>, b: Point<Pixels>, radius: f32) -> bool {
+    let d = a - b;
+    f32::from(d.x).hypot(f32::from(d.y)) <= radius
+}
 
 #[derive(Clone, Copy)]
 struct Projection {
@@ -125,9 +131,6 @@ pub(super) struct Shape {
 
 impl Shape {
     pub fn all(cue: &Cue, frame: Bounds<Pixels>, script: [f64; 2], time: f64) -> Vec<Self> {
-        if cue.layout.ass_overrides.is_empty() {
-            return Vec::new();
-        }
         let mut advance = 0.0;
         drawings(cue)
             .map(|drawing| {
@@ -234,7 +237,7 @@ impl Shape {
         let mut previous = None;
         for (command, range) in &self.drawing.path.commands {
             if *command == Command::Bezier {
-                for curve in vertices[range.clone()].chunks_exact(3) {
+                for curve in vertices[range.clone()].as_chunks::<3>().0 {
                     if let Some(start) = previous {
                         line(
                             window,
@@ -279,12 +282,106 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tool {
+    #[default]
+    Select,
+    Pan,
+    Text,
+    Draw(Kind),
+    Mask,
+}
+
+impl Tool {
+    pub fn draws(self) -> bool {
+        matches!(self, Self::Draw(_) | Self::Mask)
+    }
+
+    pub fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Select | Self::Pan => None,
+            Self::Text => Some("Click to place text"),
+            Self::Draw(Kind::Polygon) => Some("Click to add points · Enter to close"),
+            Self::Mask => Some("Click to place mask points · Enter to close"),
+            Self::Draw(_) => Some("Drag to draw"),
+        }
+    }
+}
+
 pub(super) enum Gesture {
     Edit(Box<Edit>),
-    Rectangle {
-        from: Point<Pixels>,
-        to: Point<Pixels>,
-    },
+    Draw(Draft),
+}
+
+#[derive(Clone)]
+pub(super) struct Draft {
+    kind: Kind,
+    mask_cue: Option<u64>,
+    points: Vec<[f64; 2]>,
+    pointer: [f64; 2],
+}
+
+impl Draft {
+    fn relative(frame: Bounds<Pixels>, at: Point<Pixels>) -> [f64; 2] {
+        let delta = at - frame.origin;
+        [
+            f64::from(delta.x / frame.size.width),
+            f64::from(delta.y / frame.size.height),
+        ]
+    }
+
+    fn screen(frame: Bounds<Pixels>, at: [f64; 2]) -> Point<Pixels> {
+        frame.origin
+            + point(
+                frame.size.width * at[0] as f32,
+                frame.size.height * at[1] as f32,
+            )
+    }
+
+    pub fn paint(&self, frame: Bounds<Pixels>, color: u32, panel: u32, window: &mut Window) {
+        let project = |at| Self::screen(frame, at);
+        let mut points = self.points.clone();
+        points.push(self.pointer);
+        if self.kind != Kind::Polygon {
+            let [[left, top], [right, bottom]] = point_bounds(points.iter().copied());
+            points = match self.kind {
+                Kind::Ellipse => (0..32)
+                    .map(|i| {
+                        let (y, x) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
+                        [
+                            left + (right - left) * (x + 1.0) / 2.0,
+                            top + (bottom - top) * (y + 1.0) / 2.0,
+                        ]
+                    })
+                    .collect(),
+                Kind::Triangle => {
+                    vec![[(left + right) / 2.0, top], [right, bottom], [left, bottom]]
+                }
+                _ => vec![[left, top], [right, top], [right, bottom], [left, bottom]],
+            };
+            points.push(points[0]);
+        }
+        for edge in points.windows(2) {
+            line(window, project(edge[0]), project(edge[1]), color, 1.0);
+        }
+        if self.kind == Kind::Polygon {
+            for (index, &at) in self.points.iter().enumerate() {
+                let at = project(at);
+                let radius = if index == 0 { 4.0 } else { 2.5 };
+                window.paint_quad(quad(
+                    Bounds::new(
+                        offset(at, -radius, -radius),
+                        size(px(2.0 * radius), px(2.0 * radius)),
+                    ),
+                    px(radius),
+                    rgb(panel),
+                    px(1.0),
+                    rgb(color),
+                    BorderStyle::Solid,
+                ));
+            }
+        }
+    }
 }
 
 pub(super) struct Edit {
@@ -296,14 +393,19 @@ pub(super) struct Edit {
 }
 
 impl Editor {
-    pub(super) fn toggle_vector_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_inline(false, window, cx);
-        self.focus.focus(window);
-        self.vector_tool = !self.vector_tool;
-        if self.vector_tool {
-            self.text_tool = false;
-            self.pan_tool = false;
+    pub(super) fn choose_preview_tool(
+        &mut self,
+        tool: Tool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_tool == tool {
+            return;
         }
+        self.finish_inline(false, window, cx);
+        self.finish_vector(true, window, cx);
+        self.focus.focus(window);
+        self.preview_tool = tool;
         cx.notify();
     }
 
@@ -314,12 +416,36 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.vector_tool {
+        if self.preview_tool.draws() {
+            let (kind, mask_cue) = match self.preview_tool {
+                Tool::Draw(kind) => (kind, None),
+                Tool::Mask if self.selected.is_some() => (Kind::Polygon, self.selected),
+                _ => return false,
+            };
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             self.focus.focus(window);
-            self.vector_gesture = Some(Gesture::Rectangle { from: at, to: at });
+            let here = Draft::relative(frame, at);
+            if let Some(Gesture::Draw(draft)) = &mut self.vector_gesture
+                && kind == Kind::Polygon
+                && draft.mask_cue == mask_cue
+            {
+                let first = Draft::screen(frame, draft.points[0]);
+                if draft.points.len() >= 3 && is_near(first, at, NODE_TARGET as f32) {
+                    self.close_polygon(window, cx);
+                } else if !is_near(Draft::screen(frame, *draft.points.last().unwrap()), at, 2.0) {
+                    draft.points.push(here);
+                    draft.pointer = here;
+                }
+            } else {
+                self.vector_gesture = Some(Gesture::Draw(Draft {
+                    kind,
+                    mask_cue,
+                    points: vec![here],
+                    pointer: here,
+                }));
+            }
             cx.notify();
             return true;
         }
@@ -372,10 +498,11 @@ impl Editor {
     }
 
     pub(super) fn move_vector(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let frame = self.preview_bounds.get();
         match self.vector_gesture.as_mut() {
             None => false,
-            Some(Gesture::Rectangle { to, .. }) => {
-                *to = at;
+            Some(Gesture::Draw(draft)) => {
+                draft.pointer = Draft::relative(frame, at);
                 cx.notify();
                 true
             }
@@ -416,6 +543,17 @@ impl Editor {
                 }
                 let mut next = edit.cue.clone();
                 edit.drawing.edit(&mut next, &points);
+                if matches!(edit.handle, Handle::Vertex(_))
+                    && let Some(shape) = &mut next.shape
+                    && edit.drawing.clip.is_none()
+                    && points
+                        .iter()
+                        .zip(&edit.drawing.path.vertices)
+                        .any(|(point, vertex)| *point != vertex.position)
+                    && shape.kind != Kind::Polygon
+                {
+                    shape.kind = shape.path.kind();
+                }
                 let old_bounds = edit.drawing.path.bounds();
                 let new_bounds = point_bounds(points.iter().copied());
                 let next_shape = (edit.drawing.clip.is_none() && new_bounds != old_bounds)
@@ -472,6 +610,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !cancel
+            && matches!(&self.vector_gesture, Some(Gesture::Draw(draft)) if draft.kind == Kind::Polygon)
+        {
+            return;
+        }
         let Some(gesture) = self.vector_gesture.take() else {
             return;
         };
@@ -490,65 +633,122 @@ impl Editor {
                 self.finish_history();
                 cx.notify();
             }
-            Gesture::Rectangle { from, to } if !cancel => {
-                let (left, top) = (from.x.min(to.x), from.y.min(to.y));
-                let (w, h) = ((to.x - from.x).abs(), (to.y - from.y).abs());
-                let frame = self.preview_bounds.get();
-                if w < px(4.0) || h < px(4.0) {
-                    cx.notify();
-                    return;
-                }
-                let width = f64::from(w / frame.size.width) * f64::from(self.project.width);
-                let height = f64::from(h / frame.size.height) * f64::from(self.project.height);
-                let start = self.project.snap(self.time);
-                let id = self.project.add(
-                    start,
-                    start + 2.0,
-                    format!("m 0 0 l {width:.3} 0 {width:.3} {height:.3} 0 {height:.3}"),
-                );
-                let layer = self.project.cues[..self.project.cues.len() - 1]
-                    .iter()
-                    .filter(|cue| cue.contains(start))
-                    .map(|cue| cue.layer)
-                    .max()
-                    .map_or(0, |layer| layer.saturating_add(1));
-                let cue = self.project.cues.last_mut().expect("new rectangle");
-                cue.layout.ass_overrides.push(AssOverride {
-                    character: 0,
-                    code: "\\p1".into(),
-                });
-                cue.layout.alignment = 7;
-                cue.layer = layer;
-                cue.set_value(
-                    Property::X,
-                    start,
-                    f64::from((left - frame.left()) / frame.size.width),
-                    false,
-                );
-                cue.set_value(
-                    Property::Y,
-                    start,
-                    f64::from((top - frame.top()) / frame.size.height),
-                    false,
-                );
-                cue.set_value(Property::Outline, start, 0.0, false);
-                cue.remember_placement();
-                self.vector_tool = false;
-                self.select(id, true, window, cx);
-                self.note_change(cx);
+            Gesture::Draw(mut draft) if !cancel => {
+                draft.points.push(draft.pointer);
+                self.add_vector(draft, window, cx);
             }
-            Gesture::Rectangle { .. } => cx.notify(),
+            Gesture::Draw(_) => cx.notify(),
         }
     }
 
-    pub(super) fn vector_draft(&self) -> Option<Bounds<Pixels>> {
-        let Some(Gesture::Rectangle { from, to }) = self.vector_gesture else {
-            return None;
+    pub(super) fn close_polygon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Gesture::Draw(draft)) = &self.vector_gesture else {
+            return false;
         };
-        Some(Bounds::from_corners(
-            point(from.x.min(to.x), from.y.min(to.y)),
-            point(from.x.max(to.x), from.y.max(to.y)),
-        ))
+        if draft.kind != Kind::Polygon {
+            return false;
+        }
+        if draft.points.len() >= 3 {
+            self.add_vector(draft.clone(), window, cx);
+        }
+        true
+    }
+
+    pub(super) fn remove_polygon_point(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Gesture::Draw(draft)) = &mut self.vector_gesture else {
+            return false;
+        };
+        if draft.kind != Kind::Polygon {
+            return false;
+        }
+        draft.points.pop();
+        if draft.points.is_empty() {
+            self.vector_gesture = None;
+        }
+        cx.notify();
+        true
+    }
+
+    fn add_vector(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let frame = self.preview_bounds.get();
+        let [min, max] = point_bounds(draft.points.iter().copied());
+        if frame.size.width * ((max[0] - min[0]) as f32) < px(4.0)
+            || frame.size.height * ((max[1] - min[1]) as f32) < px(4.0)
+        {
+            cx.notify();
+            return;
+        }
+        if let Some(id) = draft.mask_cue {
+            let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id) else {
+                self.choose_preview_tool(Tool::Select, window, cx);
+                return;
+            };
+            let points: Vec<_> = draft
+                .points
+                .iter()
+                .map(|&[x, y]| {
+                    [
+                        x * f64::from(self.project.width),
+                        y * f64::from(self.project.height),
+                    ]
+                })
+                .collect();
+            set_mask(cue, Geometry::polygon(&points));
+            self.vector_gesture = None;
+            self.preview_tool = Tool::Select;
+            self.inspector.sync(self.cue(), self.time, true, window, cx);
+            self.note_change(cx);
+            self.finish_history();
+            return;
+        }
+        let dimensions = [
+            f64::from(self.project.width),
+            f64::from(self.project.height),
+        ];
+        let local = |p: [f64; 2]| {
+            [
+                (p[0] - min[0]) * dimensions[0],
+                (p[1] - min[1]) * dimensions[1],
+            ]
+        };
+        let [width, height] = local(max);
+        let shape = if draft.kind == Kind::Polygon {
+            let points: Vec<_> = draft.points.into_iter().map(local).collect();
+            VectorShape::new(Kind::Polygon, Geometry::polygon(&points))
+        } else {
+            VectorShape::primitive(draft.kind, width, height)
+        };
+        let start = self.project.snap(self.time);
+        let layer = self
+            .project
+            .cues
+            .iter()
+            .filter(|cue| cue.contains(start))
+            .map(|cue| cue.layer)
+            .max()
+            .map_or(0, |layer| layer.saturating_add(1));
+        let id = self.project.add(start, start + 2.0, "");
+        let cue = self.project.cues.last_mut().expect("new vector cue");
+        cue.shape = Some(shape);
+        cue.layout.alignment = 7;
+        cue.layer = layer;
+        cue.set_value(Property::X, start, min[0], false);
+        cue.set_value(Property::Y, start, min[1], false);
+        cue.set_value(Property::Outline, start, 0.0, false);
+        cue.remember_placement();
+        self.vector_gesture = None;
+        self.preview_tool = Tool::Select;
+        self.select(id, true, window, cx);
+        self.inspector.show_shape(window, cx);
+        self.note_change(cx);
+    }
+
+    pub(super) fn vector_draft(&self) -> Option<Draft> {
+        if let Some(Gesture::Draw(draft)) = &self.vector_gesture {
+            Some(draft.clone())
+        } else {
+            None
+        }
     }
 }
 

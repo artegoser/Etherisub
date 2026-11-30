@@ -41,12 +41,9 @@ impl FontPicker {
         let focus = cx.focus_handle().tab_stop(true);
         let subscription = cx.subscribe_in(&list, window, |editor, list, event, window, cx| {
             if let ListEvent::Confirm(index) = event
-                && let Some(family) = list.read(cx).delegate().matching.get(index.row)
-                && let Some(cue) = editor.cue_mut()
-                && cue.font != family.as_ref()
+                && let Some(family) = list.read(cx).delegate().matching.get(index.row).cloned()
             {
-                cue.font = family.to_string();
-                editor.note_change(cx);
+                editor.set_inspector_font(&family, cx);
             }
             if matches!(event, ListEvent::Confirm(_) | ListEvent::Cancel) {
                 editor.inspector.font.open = false;
@@ -113,7 +110,10 @@ impl Editor {
     ) {
         self.inspector.font.open = open;
         if open {
-            let selected = self.cue().map(|cue| cue.font.clone()).unwrap_or_default();
+            let selected = self
+                .cue()
+                .map(|cue| self.inspector.font_family(cue).to_owned())
+                .unwrap_or_default();
             self.inspector.font.list.update(cx, |list, cx| {
                 let fonts = list.delegate_mut();
                 fonts.unavailable = (!fonts

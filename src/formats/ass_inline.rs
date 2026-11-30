@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use super::ass::tags_iter;
-use crate::model::{AssOverride, Cue};
+use super::ass::{tags_iter, values};
+use crate::model::{AssOverride, Cue, Property, Value};
 
 #[derive(Clone, Copy)]
 pub enum Emphasis {
@@ -56,47 +56,340 @@ impl Emphasis {
         if bytes.is_empty() {
             return;
         }
-        let start = cue.text[..bytes.start].chars().count();
-        let end = start + cue.text[bytes].chars().count();
-        let apply = !self.at(cue, start);
-        let restore = self.at(cue, end);
+        let apply_value = !self.active(cue, bytes.start);
+        let restore = self.active(cue, bytes.end);
         let name = self.name().0;
-        let code = format!("\\{name}{}", u8::from(apply));
-        let tags = &mut cue.layout.ass_overrides;
-        let from = tags.partition_point(|tag| tag.character <= start);
+        apply(
+            cue,
+            bytes,
+            |tag| tag == name,
+            format!(r"\{name}{}", u8::from(apply_value)),
+            format!(r"\{name}{}", u8::from(restore)),
+        );
+    }
+}
+
+fn apply(
+    cue: &mut Cue,
+    bytes: Range<usize>,
+    affects: impl Fn(&str) -> bool,
+    code: String,
+    restore: String,
+) {
+    if bytes.is_empty() || cue.text.get(bytes.clone()).is_none() {
+        return;
+    }
+    let start = cue.text[..bytes.start].chars().count();
+    let end = start + cue.text[bytes].chars().count();
+    let tags = &mut cue.layout.ass_overrides;
+    let primary = tags_iter(&code).next().map(|(tag, _)| tag);
+    let merge = |block: &mut AssOverride| {
+        let last = tags_iter(&block.code).last();
+        if let Some((tag, _)) = last
+            && Some(tag) == primary
+        {
+            let at = tag.as_ptr() as usize - block.code.as_ptr() as usize - 1;
+            block.code.truncate(at);
+            block.code.push_str(&code);
+            true
+        } else {
+            false
+        }
+    };
+    let mut from = tags.partition_point(|tag| tag.character <= start);
+    if from > 0 && tags[from - 1].character == start && merge(&mut tags[from - 1]) {
+        from -= 1;
+    } else {
         tags.insert(
             from,
             AssOverride {
                 character: start,
                 code: code.clone(),
+                mask: None,
             },
         );
-        let until = tags.partition_point(|tag| tag.character < end);
-        for tag in &mut tags[from + 1..until] {
-            if tags_iter(&tag.code).any(|(tag, _)| tag == name || tag == "r") {
-                tag.code.push_str(&code);
-            }
-        }
-        let after = tags.partition_point(|tag| tag.character <= end);
-        if after == 0
-            || !tags[until..after]
-                .iter()
-                .any(|tag| tags_iter(&tag.code).any(|(tag, _)| tag == name || tag == "r"))
-        {
-            tags.insert(
-                after,
-                AssOverride {
-                    character: end,
-                    code: format!("\\{name}{}", u8::from(restore)),
-                },
-            );
+    }
+    let changes_style =
+        |block: &AssOverride| tags_iter(&block.code).any(|(tag, _)| tag == "r" || affects(tag));
+    let until = tags.partition_point(|tag| tag.character < end);
+    for tag in &mut tags[from + 1..until] {
+        if changes_style(tag) && !merge(tag) {
+            tag.code.push_str(&code);
         }
     }
+    let after = tags.partition_point(|tag| tag.character <= end);
+    if end < cue.text.chars().count() && !tags[until..after].iter().any(changes_style) {
+        tags.insert(
+            after,
+            AssOverride {
+                character: end,
+                code: restore,
+                mask: None,
+            },
+        );
+    }
+}
+
+fn tags_at(cue: &Cue, byte: usize) -> impl Iterator<Item = (&str, &str)> {
+    let character = cue.text.get(..byte).map_or(0, |text| text.chars().count());
+    cue.layout
+        .ass_overrides
+        .iter()
+        .take_while(move |tag| tag.character <= character)
+        .flat_map(|tag| tags_iter(&tag.code))
+}
+
+pub fn font_at(cue: &Cue, byte: usize) -> &str {
+    tags_at(cue, byte).fold(cue.font.as_str(), |active, (tag, value)| match tag {
+        "r" => cue.font.as_str(),
+        "fn" => value.trim(),
+        _ => active,
+    })
+}
+
+pub fn set_font(cue: &mut Cue, bytes: Range<usize>, value: &str) {
+    let code = |font: &str| format!(r"\fn{}", font.replace(['\\', '{', '}', '\n', '\r'], ""));
+    let restore = code(font_at(cue, bytes.end));
+    apply(cue, bytes, |tag| tag == "fn", code(value), restore);
+}
+
+fn property_tag(property: Property) -> Option<&'static str> {
+    use Property::*;
+    Some(match property {
+        Size => "fs",
+        Spacing => "fsp",
+        Outline => "bord",
+        OutlineX => "xbord",
+        OutlineY => "ybord",
+        ShadowX => "xshad",
+        ShadowY => "yshad",
+        Blur => "blur",
+        EdgeBlur => "be",
+        FillColor => "1c",
+        SecondaryColor => "2c",
+        StrokeColor => "3c",
+        ShadowColor => "4c",
+        Opacity => "alpha",
+        FillOpacity => "1a",
+        SecondaryOpacity => "2a",
+        StrokeOpacity => "3a",
+        ShadowOpacity => "4a",
+        _ => return None,
+    })
+}
+
+pub fn supports(property: Property) -> bool {
+    property_tag(property).is_some()
+}
+
+pub fn value_at(cue: &Cue, byte: usize, property: Property, time: f64) -> Value {
+    if matches!(property, Property::OutlineX | Property::OutlineY) {
+        return Value::Scalar(effective_outline(cue, byte, property, time));
+    }
+    if matches!(
+        property,
+        Property::FillOpacity
+            | Property::SecondaryOpacity
+            | Property::StrokeOpacity
+            | Property::ShadowOpacity
+    ) {
+        return Value::Scalar(effective_opacity(cue, byte, property, time));
+    }
+    let base = cue.value(property, time);
+    tags_at(cue, byte).fold(base, |active, (tag, raw)| {
+        if tag == "r" {
+            return base;
+        }
+        let raw = raw.trim();
+        if property == Property::Size && tag == "fs" && raw.starts_with(['+', '-']) {
+            return raw.parse::<f64>().ok().map_or(active, |factor| {
+                Value::Scalar(Property::Size.clamp(active.scalar() * (1.0 + factor / 10.0)))
+            });
+        }
+        if raw.is_empty() && property_tag(property).is_some_and(|name| affects(property, name, tag))
+        {
+            return base;
+        }
+        values(tag, raw)
+            .and_then(|values| values.into_iter().find(|&(key, _)| key == property))
+            .map_or(active, |(_, value)| value)
+    })
+}
+
+fn affects(property: Property, name: &str, tag: &str) -> bool {
+    tag == name
+        || matches!(
+            (property, tag),
+            (Property::FillColor, "c")
+                | (Property::OutlineX | Property::OutlineY, "bord")
+                | (Property::Outline, "xbord" | "ybord")
+                | (Property::ShadowX | Property::ShadowY, "shad")
+                | (Property::Opacity, "1a" | "2a" | "3a" | "4a")
+                | (
+                    Property::FillOpacity
+                        | Property::SecondaryOpacity
+                        | Property::StrokeOpacity
+                        | Property::ShadowOpacity,
+                    "alpha"
+                )
+        )
+}
+
+pub fn set_value(
+    cue: &mut Cue,
+    bytes: Range<usize>,
+    property: Property,
+    value: Value,
+    time: f64,
+) -> bool {
+    let Some(name) = property_tag(property) else {
+        return false;
+    };
+    let is_alpha = matches!(
+        property,
+        Property::Opacity
+            | Property::FillOpacity
+            | Property::SecondaryOpacity
+            | Property::StrokeOpacity
+            | Property::ShadowOpacity
+    );
+    let code = |value| match value {
+        Value::Rgb([r, g, b]) => format!(
+            r"\{name}&H{:02X}{:02X}{:02X}&",
+            b.round() as u8,
+            g.round() as u8,
+            r.round() as u8
+        ),
+        Value::Scalar(value) if is_alpha => {
+            format!(r"\{name}&H{:02X}&", ((1.0 - value) * 255.0).round() as u8)
+        }
+        Value::Scalar(value) => format!(r"\{name}{value}"),
+    };
+    let mut restore = code(value_at(cue, bytes.end, property, time));
+    let restore_channels: &[_] = match property {
+        Property::Outline => &[(Property::OutlineX, "xbord"), (Property::OutlineY, "ybord")],
+        Property::Opacity => &[
+            (Property::FillOpacity, "1a"),
+            (Property::SecondaryOpacity, "2a"),
+            (Property::StrokeOpacity, "3a"),
+            (Property::ShadowOpacity, "4a"),
+        ],
+        _ => &[],
+    };
+    if !restore_channels.is_empty() {
+        use std::fmt::Write as _;
+        for &(channel, tag) in restore_channels {
+            if is_alpha {
+                let opacity = effective_opacity(cue, bytes.end, channel, time);
+                let _ = write!(
+                    restore,
+                    r"\{tag}&H{:02X}&",
+                    ((1.0 - opacity) * 255.0).round() as u8
+                );
+            } else {
+                let value = effective_outline(cue, bytes.end, channel, time);
+                let _ = write!(restore, r"\{tag}{value}");
+            }
+        }
+    }
+    apply(
+        cue,
+        bytes,
+        |tag| affects(property, name, tag),
+        code(value),
+        restore,
+    );
+    true
+}
+
+fn effective_opacity(cue: &Cue, byte: usize, channel: Property, time: f64) -> f64 {
+    let base = cue.sample(Property::Opacity, time) * cue.sample(channel, time);
+    tags_at(cue, byte).fold(base, |active, (tag, raw)| {
+        if tag == "r" {
+            return base;
+        }
+        values(tag, raw)
+            .and_then(|items| {
+                items
+                    .into_iter()
+                    .find(|&(key, _)| key == channel || key == Property::Opacity)
+            })
+            .map_or(active, |(_, value)| value.scalar())
+    })
+}
+
+fn effective_outline(cue: &Cue, byte: usize, channel: Property, time: f64) -> f64 {
+    let base = if cue.tracks.contains_key(&channel) {
+        cue.sample(channel, time)
+    } else {
+        cue.sample(Property::Outline, time)
+    };
+    tags_at(cue, byte).fold(base, |active, (tag, raw)| {
+        if tag == "r" {
+            return base;
+        }
+        values(tag, raw)
+            .and_then(|items| {
+                items
+                    .into_iter()
+                    .find(|&(key, _)| key == channel || key == Property::Outline)
+            })
+            .map_or(active, |(_, value)| value.scalar())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_and_paint_restore_at_the_selection_boundary() {
+        let mut cue = Cue::new(1, 0.0, 1.0, "αβγ");
+        cue.font = "Sans".into();
+        let selection = "α".len().."αβ".len();
+        set_font(&mut cue, selection.clone(), "Serif");
+        assert!(set_value(
+            &mut cue,
+            selection.clone(),
+            Property::Size,
+            Value::Scalar(28.0),
+            0.0
+        ));
+        assert!(set_value(
+            &mut cue,
+            selection.clone(),
+            Property::FillColor,
+            Value::Rgb([240., 112., 9.]),
+            0.0
+        ));
+        assert!(set_value(
+            &mut cue,
+            selection.clone(),
+            Property::FillColor,
+            Value::Rgb([10., 20., 200.]),
+            0.0
+        ));
+        assert_eq!(font_at(&cue, 0), "Sans");
+        assert_eq!(font_at(&cue, selection.start), "Serif");
+        assert_eq!(font_at(&cue, selection.end), "Sans");
+        assert_eq!(
+            value_at(&cue, selection.start, Property::Size, 0.0),
+            Value::Scalar(28.0)
+        );
+        assert_eq!(
+            value_at(&cue, selection.end, Property::Size, 0.0),
+            cue.value(Property::Size, 0.0)
+        );
+        assert_eq!(
+            value_at(&cue, selection.start, Property::FillColor, 0.0),
+            Value::Rgb([10., 20., 200.])
+        );
+        assert_eq!(
+            value_at(&cue, selection.end, Property::FillColor, 0.0),
+            cue.value(Property::FillColor, 0.0)
+        );
+        assert_eq!(cue.layout.ass_overrides.len(), 6);
+    }
 
     #[test]
     fn styles_only_the_selection_and_keeps_offsets_on_edit() {

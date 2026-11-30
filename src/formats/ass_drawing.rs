@@ -1,57 +1,75 @@
-use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ops::Range;
 
 use super::ass::tags_iter;
-use crate::model::Cue;
+use crate::model::{AssOverride, Cue};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Command {
-    Move,
-    MoveOpen,
-    Line,
-    Bezier,
-    Spline,
-    Extend,
-    Close,
+pub use crate::model::vector::point_bounds;
+use crate::model::vector::{Command, Geometry, Mask, Segment, Shape};
+
+fn command_token(command: Command) -> char {
+    match command {
+        Command::Move => 'm',
+        Command::MoveOpen => 'n',
+        Command::Line => 'l',
+        Command::Bezier => 'b',
+        Command::Spline => 's',
+        Command::Extend => 'p',
+        Command::Close => 'c',
+    }
 }
 
-impl Command {
-    pub(super) fn token(self) -> char {
-        match self {
-            Self::Move => 'm',
-            Self::MoveOpen => 'n',
-            Self::Line => 'l',
-            Self::Bezier => 'b',
-            Self::Spline => 's',
-            Self::Extend => 'p',
-            Self::Close => 'c',
+fn parse_command(token: &str) -> Option<Command> {
+    Some(match token {
+        "m" => Command::Move,
+        "n" => Command::MoveOpen,
+        "l" => Command::Line,
+        "b" => Command::Bezier,
+        "s" => Command::Spline,
+        "p" => Command::Extend,
+        "c" => Command::Close,
+        _ => return None,
+    })
+}
+
+pub(super) fn compile(path: &Geometry, multiplier: f64) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for segment in &path.0 {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push(command_token(segment.command));
+        for [x, y] in &segment.points {
+            let _ = write!(text, " {} {}", x * multiplier, y * multiplier);
         }
     }
+    text
+}
 
-    fn parse(token: &str) -> Option<Self> {
-        Some(match token {
-            "m" => Self::Move,
-            "n" => Self::MoveOpen,
-            "l" => Self::Line,
-            "b" => Self::Bezier,
-            "s" => Self::Spline,
-            "p" => Self::Extend,
-            "c" => Self::Close,
-            _ => return None,
-        })
-    }
+pub(super) fn shape_text(shape: &Shape) -> String {
+    let scale = u16::from(shape.precision) + 1;
+    let path = compile(&shape.path, 2.0_f64.powi(i32::from(shape.precision)));
+    let baseline = if shape.baseline == 0.0 {
+        String::new()
+    } else {
+        format!(
+            r"\pbo{}",
+            shape.baseline * 2.0_f64.powi(i32::from(shape.precision))
+        )
+    };
+    format!(r"{{\p{scale}{baseline}}}{path}")
+}
 
-    fn accepts(self, points: usize) -> bool {
-        match self {
-            Self::Move | Self::MoveOpen => points == 1,
-            Self::Line | Self::Extend => points >= 1,
-            Self::Bezier => points >= 3 && points.is_multiple_of(3),
-            Self::Spline => points >= 3,
-            Self::Close => points == 0,
-        }
-    }
+pub(super) fn mask_code(mask: &Mask) -> String {
+    let path = compile(&mask.path, 2.0_f64.powi(i32::from(mask.precision)));
+    let tag = if mask.inverse { "iclip" } else { "clip" };
+    let scale = if mask.precision == 0 {
+        String::new()
+    } else {
+        format!("{},", u16::from(mask.precision) + 1)
+    };
+    format!(r"\{tag}({scale}{path})")
 }
 
 #[derive(Clone, Debug)]
@@ -109,11 +127,11 @@ impl Path {
         let mut vertices = Vec::new();
         let mut commands = Vec::new();
         while let Some((_, name)) = tokens.next() {
-            let command = Command::parse(name)?;
+            let command = parse_command(name)?;
             let from = vertices.len();
             while tokens
                 .peek()
-                .is_some_and(|(_, next)| Command::parse(next).is_none())
+                .is_some_and(|(_, next)| parse_command(next).is_none())
             {
                 let (start, x) = tokens.next()?;
                 let (end, y) = tokens.next()?;
@@ -127,11 +145,7 @@ impl Path {
                 let index = vertices.len() - from;
                 vertices.push(Vertex {
                     position,
-                    control: match command {
-                        Command::Bezier => index % 3 != 2,
-                        Command::Spline | Command::Extend => true,
-                        _ => false,
-                    },
+                    control: command.is_control(index),
                     coordinates: start..end + y.len(),
                 });
             }
@@ -142,6 +156,41 @@ impl Path {
         }
         let starts_path = matches!(commands.first()?.0, Command::Move | Command::MoveOpen);
         (starts_path && vertices.len() >= 2).then_some(Self { commands, vertices })
+    }
+
+    pub(super) fn into_geometry(self) -> Geometry {
+        Geometry(
+            self.commands
+                .into_iter()
+                .map(|(command, range)| Segment {
+                    command,
+                    points: self.vertices[range]
+                        .iter()
+                        .map(|vertex| vertex.position)
+                        .collect(),
+                })
+                .collect(),
+        )
+    }
+
+    fn from_geometry(geometry: &Geometry) -> Self {
+        let mut vertices = Vec::new();
+        let commands = geometry
+            .0
+            .iter()
+            .map(|segment| {
+                let from = vertices.len();
+                vertices.extend(segment.points.iter().enumerate().map(|(index, &position)| {
+                    Vertex {
+                        position,
+                        control: segment.command.is_control(index),
+                        coordinates: 0..0,
+                    }
+                }));
+                (segment.command, from..vertices.len())
+            })
+            .collect();
+        Self { vertices, commands }
     }
 
     pub fn bounds(&self) -> [[f64; 2]; 2] {
@@ -163,19 +212,6 @@ impl Path {
     }
 }
 
-pub fn point_bounds(points: impl Iterator<Item = [f64; 2]>) -> [[f64; 2]; 2] {
-    points.fold(
-        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-        |[mut min, mut max], position| {
-            for axis in 0..2 {
-                min[axis] = min[axis].min(position[axis]);
-                max[axis] = max[axis].max(position[axis]);
-            }
-            [min, max]
-        },
-    )
-}
-
 #[derive(Clone, Debug)]
 pub struct Drawing {
     pub bytes: Range<usize>,
@@ -183,11 +219,25 @@ pub struct Drawing {
     pub baseline: f64,
     pub path: Path,
     pub clip: Option<usize>,
+    native: bool,
 }
 
 impl Drawing {
     pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]]) {
-        if let Some(block) = self.clip {
+        if self.native {
+            let path = if let Some(block) = self.clip {
+                cue.layout.ass_overrides[block]
+                    .mask
+                    .as_mut()
+                    .map(|mask| &mut mask.path)
+            } else {
+                cue.shape.as_mut().map(|shape| &mut shape.path)
+            };
+            if let Some(path) = path {
+                let mut points = points.iter().copied();
+                path.map_points(|original| points.next().unwrap_or(original));
+            }
+        } else if let Some(block) = self.clip {
             let code = &mut cue.layout.ass_overrides[block].code;
             let result = self.path.with_positions(&code[self.bytes.clone()], points);
             code.replace_range(self.bytes.clone(), &result);
@@ -246,16 +296,142 @@ pub fn spans(cue: &Cue) -> impl Iterator<Item = (Range<usize>, u8, f64)> + '_ {
 }
 
 pub fn drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
-    spans(cue).filter_map(|(bytes, scale, baseline)| {
-        let path = Path::parse(&cue.text[bytes.clone()])?;
-        Some(Drawing {
-            bytes,
-            scale,
-            baseline,
-            path,
-            clip: None,
+    let native = cue.shape.as_ref().map(|shape| Drawing {
+        bytes: 0..0,
+        scale: 1,
+        baseline: shape.baseline,
+        path: Path::from_geometry(&shape.path),
+        clip: None,
+        native: true,
+    });
+    native
+        .into_iter()
+        .chain(spans(cue).filter_map(|(bytes, scale, baseline)| {
+            let path = Path::parse(&cue.text[bytes.clone()])?;
+            Some(Drawing {
+                bytes,
+                scale,
+                baseline,
+                path,
+                clip: None,
+                native: false,
+            })
+        }))
+}
+
+/// Decode a standalone drawing into local coordinates, retaining its paint
+/// and layout overrides. A trailing override uses boundary 1, after the shape.
+pub(super) fn promote(cue: &mut Cue) {
+    if cue.shape.is_some() {
+        return;
+    }
+    let Some((bytes, scale, baseline)) = ({
+        let mut spans = spans(cue);
+        spans.next().filter(|(bytes, _, _)| {
+            spans.next().is_none()
+                && cue.text[..bytes.start].trim().is_empty()
+                && cue.text[bytes.end..].trim().is_empty()
         })
-    })
+    }) else {
+        return;
+    };
+    let Some(path) = Path::parse(&cue.text[bytes.clone()]) else {
+        return;
+    };
+    let precision = scale - 1;
+    let divisor = 2.0_f64.powi(i32::from(precision));
+    let mut path = path.into_geometry();
+    path.map_points(|point| point.map(|coordinate| coordinate / divisor));
+    cue.shape = Some(Shape {
+        kind: path.kind(),
+        path,
+        baseline: baseline / divisor,
+        precision,
+    });
+    let end = cue.text[..bytes.end].chars().count();
+    for tag in &mut cue.layout.ass_overrides {
+        tag.character = usize::from(tag.character >= end);
+        if tags_iter(&tag.code).any(|(name, _)| matches!(name, "p" | "pbo")) {
+            tag.code = tags_iter(&tag.code)
+                .filter(|(name, _)| !matches!(*name, "p" | "pbo"))
+                .map(|(name, value)| format!(r"\{name}{value}"))
+                .collect();
+        }
+    }
+    cue.layout
+        .ass_overrides
+        .retain(|tag| tag.mask.is_some() || !tag.code.is_empty());
+    cue.text.clear();
+}
+
+pub(super) fn promote_project_cue(cue: &mut Cue) {
+    promote(cue);
+    promote_masks(cue);
+    if let Some(event) = &mut cue.ass_event
+        && (cue.shape.is_some() && event.baseline.shape.is_none()
+            || event
+                .baseline
+                .layout
+                .ass_overrides
+                .iter()
+                .any(|tag| tag.code.contains("clip")))
+    {
+        let baseline = &mut std::sync::Arc::make_mut(event).baseline;
+        promote(baseline);
+        promote_masks(baseline);
+    }
+}
+
+pub(super) fn promote_masks(cue: &mut Cue) {
+    if !cue
+        .layout
+        .ass_overrides
+        .iter()
+        .any(|tag| tag.code.contains("clip"))
+    {
+        return;
+    }
+    let mut promoted = Vec::new();
+    for tag in std::mem::take(&mut cue.layout.ass_overrides) {
+        let mut start = 0;
+        for (name, value) in tags_iter(&tag.code) {
+            let Some((_, scale, path)) = vector_clip(name, value) else {
+                continue;
+            };
+            let at = name.as_ptr() as usize - tag.code.as_ptr() as usize - 1;
+            if start < at {
+                promoted.push(AssOverride {
+                    character: tag.character,
+                    code: tag.code[start..at].to_owned(),
+                    mask: None,
+                });
+            }
+            start = at + 1 + name.len() + value.len();
+            let precision = scale - 1;
+            let unit = 2.0_f64.powi(-i32::from(precision));
+            let mut path = path.into_geometry();
+            path.map_points(|point| point.map(|coordinate| coordinate * unit));
+            promoted.push(AssOverride {
+                character: tag.character,
+                code: String::new(),
+                mask: Some(Mask {
+                    path,
+                    inverse: name == "iclip",
+                    precision,
+                }),
+            });
+        }
+        if start == 0 {
+            promoted.push(tag);
+        } else if start < tag.code.len() {
+            promoted.push(AssOverride {
+                character: tag.character,
+                code: tag.code[start..].to_owned(),
+                mask: tag.mask,
+            });
+        }
+    }
+    cue.layout.ass_overrides = promoted;
 }
 
 fn vector_clip<'a>(name: &str, value: &'a str) -> Option<(&'a str, u8, Path)> {
@@ -279,30 +455,70 @@ pub fn clip_drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
         .iter()
         .enumerate()
         .flat_map(|(block, tag)| {
-            tags_iter(&tag.code).filter_map(move |(name, value)| {
-                let (source, scale, path) = vector_clip(name, value)?;
-                let bytes = source.as_ptr() as usize - tag.code.as_ptr() as usize;
-                Some(Drawing {
-                    bytes: bytes..bytes + source.len(),
-                    scale,
-                    baseline: 0.0,
-                    path,
-                    clip: Some(block),
-                })
-            })
+            let native = tag.mask.as_ref().map(|mask| Drawing {
+                bytes: 0..0,
+                scale: 1,
+                baseline: 0.0,
+                path: Path::from_geometry(&mask.path),
+                clip: Some(block),
+                native: true,
+            });
+            native
+                .into_iter()
+                .chain(tags_iter(&tag.code).filter_map(move |(name, value)| {
+                    let (source, scale, path) = vector_clip(name, value)?;
+                    let bytes = source.as_ptr() as usize - tag.code.as_ptr() as usize;
+                    Some(Drawing {
+                        bytes: bytes..bytes + source.len(),
+                        scale,
+                        baseline: 0.0,
+                        path,
+                        clip: Some(block),
+                        native: false,
+                    })
+                }))
         })
 }
 
 pub fn clip_inverse(cue: &Cue) -> Option<bool> {
-    cue.layout
-        .ass_overrides
-        .iter()
-        .flat_map(|tag| tags_iter(&tag.code))
-        .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
+    cue.layout.ass_overrides.iter().find_map(|tag| {
+        tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
+            tags_iter(&tag.code)
+                .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
+        })
+    })
+}
+
+pub fn set_mask(cue: &mut Cue, path: Geometry) {
+    let inverse = clip_inverse(cue).unwrap_or(cue.layout.inverse_clip);
+    change_clip(cue, None);
+    cue.layout.inverse_clip = false;
+    for property in crate::model::Property::CLIP {
+        cue.tracks.remove(property);
+    }
+    cue.layout.ass_overrides.insert(
+        0,
+        AssOverride {
+            character: 0,
+            code: String::new(),
+            mask: Some(Mask {
+                path,
+                inverse,
+                precision: 0,
+            }),
+        },
+    );
 }
 
 pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
     for tag in &mut cue.layout.ass_overrides {
+        if let Some(mask) = &mut tag.mask {
+            if let Some(inverse) = inverse {
+                mask.inverse = inverse;
+            } else {
+                tag.mask = None;
+            }
+        }
         let edits: Vec<_> = tags_iter(&tag.code)
             .filter_map(|(name, value)| {
                 vector_clip(name, value)?;
@@ -317,7 +533,9 @@ pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
             tag.code.replace_range(range, code);
         }
     }
-    cue.layout.ass_overrides.retain(|tag| !tag.code.is_empty());
+    cue.layout
+        .ass_overrides
+        .retain(|tag| tag.mask.is_some() || !tag.code.is_empty());
 }
 
 pub fn without_drawings(cue: &Cue) -> String {
@@ -332,10 +550,13 @@ pub fn without_drawings(cue: &Cue) -> String {
 }
 
 pub fn is_drawing(cue: &Cue) -> bool {
-    spans(cue).next().is_some() && without_drawings(cue).trim().is_empty()
+    cue.shape.is_some() || spans(cue).next().is_some() && without_drawings(cue).trim().is_empty()
 }
 
 pub fn display_text(cue: &Cue) -> Cow<'_, str> {
+    if let Some(shape) = &cue.shape {
+        return Cow::Borrowed(shape.kind.label());
+    }
     if spans(cue).next().is_none() {
         return Cow::Borrowed(&cue.text);
     }
@@ -373,10 +594,12 @@ mod tests {
             AssOverride {
                 character: 1,
                 code: "\\pbo3\\p2".into(),
+                mask: None,
             },
             AssOverride {
                 character: cue.text.chars().count() - 1,
                 code: "\\p0".into(),
+                mask: None,
             },
         ];
         let drawing = drawings(&cue).next().unwrap();
@@ -387,11 +610,65 @@ mod tests {
     }
 
     #[test]
+    fn promotes_and_edits_scaled_geometry_without_drawing_text() {
+        let path = "m 0 0 l 50 0 50 40 0 40";
+        let mut cue = Cue::new(1, 0.0, 2.0, path);
+        cue.layout.ass_overrides.push(AssOverride {
+            character: 0,
+            code: r"\p2\pbo6\1c&HFFFFFF&".into(),
+            mask: None,
+        });
+        promote(&mut cue);
+        assert!(cue.text.is_empty());
+        assert_eq!(cue.layout.ass_overrides[0].code, r"\1c&HFFFFFF&");
+        let shape = cue.shape.as_ref().unwrap();
+        assert_eq!(shape.kind, crate::model::vector::Kind::Rectangle);
+        assert_eq!(shape.dimension(0), 25.0);
+        assert_eq!(shape.baseline, 3.0);
+        assert_eq!(shape_text(shape), format!(r"{{\p2\pbo6}}{path}"));
+        let drawing = drawings(&cue).next().unwrap();
+        drawing.edit(
+            &mut cue,
+            &[[1.5, 2.0], [25.0, 0.0], [25.0, 20.0], [0.0, 20.0]],
+        );
+        assert_eq!(cue.shape.unwrap().path.points().next(), Some([1.5, 2.0]));
+        assert!(cue.text.is_empty());
+    }
+
+    #[test]
+    fn edits_native_mask_without_touching_neighboring_overrides() {
+        let mut cue = Cue::new(1, 0.0, 2.0, "Text");
+        cue.layout.ass_overrides.push(AssOverride {
+            character: 0,
+            code: r"\pos(10,20)\iclip(2,m 0 0 l 10 0 10 10)\b1".into(),
+            mask: None,
+        });
+        promote_masks(&mut cue);
+        let drawing = clip_drawings(&cue).next().unwrap();
+        let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
+        assert_eq!(mask_code(mask), r"\iclip(2,m 0 0 l 10 0 10 10)");
+        assert_eq!(mask.path.points().nth(1), Some([5.0, 0.0]));
+        drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]]);
+        change_clip(&mut cue, Some(false));
+        let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
+        assert_eq!(mask_code(mask), r"\clip(2,m 4 6 l 10 0 10 10)");
+        change_clip(&mut cue, None);
+        let remaining: Vec<_> = cue
+            .layout
+            .ass_overrides
+            .iter()
+            .map(|tag| tag.code.as_str())
+            .collect();
+        assert_eq!(remaining, [r"\pos(10,20)", r"\b1"]);
+    }
+
+    #[test]
     fn edits_scaled_vector_clips_without_changing_neighboring_tags() {
         let mut cue = Cue::new(1, 0.0, 1.0, "Text");
         cue.layout.ass_overrides.push(AssOverride {
             character: 0,
             code: "\\pos(10,20)\\iclip(2,m 0 0 l 10 0 10 10)\\b1".into(),
+            mask: None,
         });
         let clip = clip_drawings(&cue).next().unwrap();
         assert_eq!(clip.scale, 2);

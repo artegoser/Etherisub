@@ -1,0 +1,251 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    Move,
+    MoveOpen,
+    Line,
+    Bezier,
+    Spline,
+    Extend,
+    Close,
+}
+
+impl Command {
+    pub fn accepts(self, points: usize) -> bool {
+        match self {
+            Self::Move | Self::MoveOpen => points == 1,
+            Self::Line | Self::Extend => points >= 1,
+            Self::Bezier => points >= 3 && points.is_multiple_of(3),
+            Self::Spline => points >= 3,
+            Self::Close => points == 0,
+        }
+    }
+
+    pub fn is_control(self, index: usize) -> bool {
+        match self {
+            Self::Bezier => index % 3 != 2,
+            Self::Spline | Self::Extend => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub command: Command,
+    pub points: Vec<[f64; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Geometry(pub Vec<Segment>);
+
+impl Geometry {
+    pub fn polygon(points: &[[f64; 2]]) -> Self {
+        Self(vec![
+            Segment {
+                command: Command::Move,
+                points: points[..1].to_vec(),
+            },
+            Segment {
+                command: Command::Line,
+                points: points[1..].to_vec(),
+            },
+        ])
+    }
+
+    pub fn points(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
+        self.0
+            .iter()
+            .flat_map(|segment| segment.points.iter().copied())
+    }
+
+    pub fn map_points(&mut self, mut map: impl FnMut([f64; 2]) -> [f64; 2]) {
+        for point in self.0.iter_mut().flat_map(|segment| &mut segment.points) {
+            *point = map(*point);
+        }
+    }
+
+    pub fn bounds(&self) -> [[f64; 2]; 2] {
+        point_bounds(self.points())
+    }
+
+    pub fn valid(&self) -> bool {
+        self.0
+            .first()
+            .is_some_and(|segment| matches!(segment.command, Command::Move | Command::MoveOpen))
+            && self.points().count() >= 2
+            && self
+                .points()
+                .flatten()
+                .all(|coordinate| coordinate.is_finite())
+            && self
+                .0
+                .iter()
+                .all(|segment| segment.command.accepts(segment.points.len()))
+    }
+
+    pub fn kind(&self) -> Kind {
+        let [first, edges] = self.0.as_slice() else {
+            return Kind::Path;
+        };
+        if first.command != Command::Move || edges.command != Command::Line {
+            return Kind::Path;
+        }
+        let [[a], [b, c, d]] = [first.points.as_slice(), edges.points.as_slice()] else {
+            return Kind::Path;
+        };
+        if a != c
+            && (a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0]
+                || a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1])
+        {
+            Kind::Rectangle
+        } else {
+            Kind::Path
+        }
+    }
+}
+
+pub fn point_bounds(points: impl Iterator<Item = [f64; 2]>) -> [[f64; 2]; 2] {
+    points.fold(
+        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+        |[mut min, mut max], position| {
+            for axis in 0..2 {
+                min[axis] = min[axis].min(position[axis]);
+                max[axis] = max[axis].max(position[axis]);
+            }
+            [min, max]
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Rectangle,
+    Ellipse,
+    Triangle,
+    Polygon,
+    Path,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rectangle => "Rectangle",
+            Self::Ellipse => "Ellipse",
+            Self::Triangle => "Triangle",
+            Self::Polygon => "Polygon",
+            Self::Path => "Vector path",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shape {
+    pub kind: Kind,
+    pub path: Geometry,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub baseline: f64,
+    /// Number of fractional coordinate bits to retain on interchange.
+    #[serde(default, skip_serializing_if = "is_zero_bits")]
+    pub precision: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mask {
+    pub path: Geometry,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inverse: bool,
+    #[serde(default, skip_serializing_if = "is_zero_bits")]
+    pub precision: u8,
+}
+
+impl Mask {
+    pub fn valid(&self) -> bool {
+        self.precision <= 30 && self.path.valid()
+    }
+}
+
+fn is_zero(number: &f64) -> bool {
+    *number == 0.0
+}
+
+fn is_zero_bits(bits: &u8) -> bool {
+    *bits == 0
+}
+
+impl Shape {
+    pub fn new(kind: Kind, path: Geometry) -> Self {
+        Self {
+            kind,
+            path,
+            baseline: 0.0,
+            precision: 0,
+        }
+    }
+
+    pub fn primitive(kind: Kind, width: f64, height: f64) -> Self {
+        let path = match kind {
+            Kind::Rectangle => {
+                Geometry::polygon(&[[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]])
+            }
+            Kind::Triangle => {
+                Geometry::polygon(&[[width / 2.0, 0.0], [width, height], [0.0, height]])
+            }
+            Kind::Ellipse => {
+                let (x, y) = (width / 2.0, height / 2.0);
+                let (dx, dy) = (x * 0.5522847498307936, y * 0.5522847498307936);
+                Geometry(vec![
+                    Segment {
+                        command: Command::Move,
+                        points: vec![[width, y]],
+                    },
+                    Segment {
+                        command: Command::Bezier,
+                        points: vec![
+                            [width, y + dy],
+                            [x + dx, height],
+                            [x, height],
+                            [x - dx, height],
+                            [0.0, y + dy],
+                            [0.0, y],
+                            [0.0, y - dy],
+                            [x - dx, 0.0],
+                            [x, 0.0],
+                            [x + dx, 0.0],
+                            [width, y - dy],
+                            [width, y],
+                        ],
+                    },
+                ])
+            }
+            Kind::Polygon | Kind::Path => unreachable!("a path requires explicit points"),
+        };
+        Self::new(kind, path)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.baseline.is_finite() && self.precision <= 30 && self.path.valid()
+    }
+
+    pub fn dimension(&self, axis: usize) -> f64 {
+        let [min, max] = self.path.bounds();
+        max[axis] - min[axis]
+    }
+
+    pub fn resize(&mut self, axis: usize, length: f64) -> bool {
+        let [min, max] = self.path.bounds();
+        let size = max[axis] - min[axis];
+        if size <= 1e-8 || (size - length).abs() <= 1e-8 {
+            return false;
+        }
+        self.path.map_points(|mut point| {
+            point[axis] = min[axis] + (point[axis] - min[axis]) * (length / size);
+            point
+        });
+        true
+    }
+}

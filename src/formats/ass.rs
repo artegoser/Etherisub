@@ -196,6 +196,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                 cue.layout.ass_overrides.push(AssOverride {
                     character,
                     code: tags.to_owned(),
+                    mask: None,
                 });
             }
             if !content.is_empty() {
@@ -324,6 +325,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             cue.set_value(Property::Y, start, y / height, false);
         }
         cue.remember_placement();
+        super::ass_drawing::promote(cue);
+        super::ass_drawing::promote_masks(cue);
         cue.ass_event = Some(Arc::new(AssEvent {
             line: line.to_owned(),
             format: event_fields.into_iter().map(str::to_owned).collect(),
@@ -406,7 +409,7 @@ pub(super) fn tags_iter(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
+pub(super) fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
     use Property::*;
     let pair = match tag {
         "fs" => (Size, number(value)?),
@@ -734,8 +737,9 @@ fn encode_source_cue(
         return Ok(());
     };
     let base = &event.baseline;
-    let body_unchanged =
-        cue.text == base.text && cue.layout.ass_overrides == base.layout.ass_overrides;
+    let body_unchanged = cue.text == base.text
+        && cue.shape == base.shape
+        && cue.layout.ass_overrides == base.layout.ass_overrides;
     let source_style = uses_source_style(cue);
     if source_style
         && body_unchanged
@@ -957,10 +961,11 @@ fn encode_cue(
             let y = value(Property::OriginY) * f64::from(project.height);
             write!(effects, "\\org({x:.2},{y:.2})")?;
         }
-        if Property::CLIP
-            .iter()
-            .any(|property| cue.tracks.contains_key(property))
-            || cue.layout.inverse_clip
+        if super::ass_drawing::clip_inverse(cue).is_none()
+            && (Property::CLIP
+                .iter()
+                .any(|property| cue.tracks.contains_key(property))
+                || cue.layout.inverse_clip)
         {
             let [l, t, r, b] = [
                 Property::ClipLeft,
@@ -1033,6 +1038,9 @@ fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str) -> Stri
         }
     };
     let code = |tag: &AssOverride| {
+        if let Some(mask) = &tag.mask {
+            return super::ass_drawing::mask_code(mask);
+        }
         if tags_iter(&tag.code).any(|(name, _)| omit(name)) {
             tags_iter(&tag.code)
                 .filter(|(name, _)| !omit(name))
@@ -1046,6 +1054,9 @@ fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str) -> Stri
         push_tags(&mut output, &code(tag));
     }
     push_tags(&mut output, after_leading);
+    if let Some(shape) = &cue.shape {
+        output.push_str(&super::ass_drawing::shape_text(shape));
+    }
     let spacing = source_spacing(cue);
     for (index, character) in cue.text.chars().enumerate() {
         while let Some(tag) = tags.next_if(|tag| tag.character <= index) {

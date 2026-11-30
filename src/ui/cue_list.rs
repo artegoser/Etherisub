@@ -116,6 +116,11 @@ impl Editor {
         let Some(cue) = self.cue() else {
             return;
         };
+        if crate::formats::ass_drawing::is_drawing(cue) {
+            self.inspector.show_shape(window, cx);
+            cx.notify();
+            return;
+        }
         let text = cue.text.clone();
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx).multi_line(true).rows(1);

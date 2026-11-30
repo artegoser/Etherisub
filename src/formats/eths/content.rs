@@ -4,9 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{
     ass,
-    ass_drawing::{Command, Path},
+    ass_drawing::{self, Path},
 };
-use crate::model::{AssOverride, Cue};
+use crate::model::{
+    AssOverride, Cue,
+    vector::{Geometry, Mask, Shape},
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,52 +22,17 @@ pub(super) enum Part {
     Drawing {
         path: Geometry,
     },
+    Shape {
+        shape: Shape,
+    },
+    Mask {
+        mask: Mask,
+    },
     Formatting {
         operations: Vec<Operation>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         comment: String,
     },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Geometry(Vec<Segment>);
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Segment {
-    command: Command,
-    points: Vec<[f64; 2]>,
-}
-
-impl Geometry {
-    fn parse(text: &str) -> Option<Self> {
-        let path = Path::parse(text)?;
-        Some(Self(
-            path.commands
-                .into_iter()
-                .map(|(command, range)| Segment {
-                    command,
-                    points: path.vertices[range]
-                        .iter()
-                        .map(|vertex| vertex.position)
-                        .collect(),
-                })
-                .collect(),
-        ))
-    }
-
-    fn compile(&self) -> String {
-        let mut text = String::new();
-        for (index, segment) in self.0.iter().enumerate() {
-            if index != 0 {
-                text.push(' ');
-            }
-            text.push(segment.command.token());
-            for [x, y] in &segment.points {
-                let _ = write!(text, " {x} {y}");
-            }
-        }
-        text
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -244,7 +212,7 @@ fn parse_tuple(tag: &str, inner: &str) -> Argument {
             Some((scale, path)) => (scale.trim().parse::<u8>().ok(), path),
             None => (None, inner),
         };
-        if let Some(path) = Geometry::parse(path) {
+        if let Some(path) = Path::parse(path).map(Path::into_geometry) {
             return Argument::Mask { scale, path };
         }
     }
@@ -297,7 +265,7 @@ impl Argument {
                 if let Some(scale) = scale {
                     let _ = write!(out, "{scale},");
                 }
-                out.push_str(&path.compile());
+                out.push_str(&ass_drawing::compile(path, 1.0));
                 out.push(')');
             }
             Self::Animation(timing) => {
@@ -370,7 +338,7 @@ pub(super) fn from_cue(cue: &Cue) -> Vec<Part> {
     let mut pending = String::new();
     let mut drawing = false;
     let flush = |parts: &mut Vec<Part>, text: &mut String, drawing| {
-        if drawing && let Some(path) = Geometry::parse(text) {
+        if drawing && let Some(path) = Path::parse(text).map(Path::into_geometry) {
             parts.push(Part::Drawing { path });
             text.clear();
         } else if !text.is_empty() {
@@ -383,6 +351,10 @@ pub(super) fn from_cue(cue: &Cue) -> Vec<Part> {
     for (index, character) in cue.text.chars().map(Some).chain([None]).enumerate() {
         for tag in std::iter::from_fn(|| tags.next_if(|tag| tag.character <= index)) {
             flush(&mut parts, &mut pending, drawing);
+            if let Some(mask) = &tag.mask {
+                parts.push(Part::Mask { mask: mask.clone() });
+                continue;
+            }
             let block = formatting(&tag.code);
             if let Part::Formatting { operations, .. } = &block {
                 for mode in operations.iter().filter_map(Operation::mode) {
@@ -405,8 +377,17 @@ pub(super) fn from_cue(cue: &Cue) -> Vec<Part> {
         }
     }
     flush(&mut parts, &mut pending, drawing);
+    if let Some(shape) = &cue.shape {
+        parts.push(Part::Shape {
+            shape: shape.clone(),
+        });
+    }
     for tag in tags {
-        parts.push(formatting(&tag.code));
+        if let Some(mask) = &tag.mask {
+            parts.push(Part::Mask { mask: mask.clone() });
+        } else {
+            parts.push(formatting(&tag.code));
+        }
     }
     parts
 }
@@ -441,10 +422,25 @@ pub(super) fn to_cue(parts: &[Part], cue: &mut Cue) -> String {
                 source.push_str("\\h");
             }
             Part::Drawing { path } => {
-                let path = path.compile();
+                let path = ass_drawing::compile(path, 1.0);
                 characters += path.chars().count();
                 text.push_str(&path);
                 source.push_str(&path);
+            }
+            Part::Shape { shape } => {
+                source.push_str(&ass_drawing::shape_text(shape));
+                cue.shape = Some(shape.clone());
+                characters += 1;
+            }
+            Part::Mask { mask } => {
+                source.push('{');
+                source.push_str(&ass_drawing::mask_code(mask));
+                source.push('}');
+                overrides.push(AssOverride {
+                    character: characters,
+                    code: String::new(),
+                    mask: Some(mask.clone()),
+                });
             }
             Part::Formatting {
                 operations,
@@ -458,6 +454,7 @@ pub(super) fn to_cue(parts: &[Part], cue: &mut Cue) -> String {
                 overrides.push(AssOverride {
                     character: characters,
                     code,
+                    mask: None,
                 });
             }
         }

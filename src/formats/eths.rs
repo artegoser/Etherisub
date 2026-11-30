@@ -153,6 +153,8 @@ impl Subtitle {
         cue.original_placement = self.reset_placement;
         self.appearance.apply(&mut cue);
         let body = content::to_cue(&self.content, &mut cue);
+        super::ass_drawing::promote(&mut cue);
+        super::ass_drawing::promote_masks(&mut cue);
         if let Some(style) = self.style {
             style.compile(&mut cue, body);
         } else if self
@@ -382,6 +384,12 @@ mod tests {
             assert!(!bytes.windows(raw.len()).any(|window| window == raw));
         }
         let restored = read(&bytes).unwrap();
+        assert_eq!(restored.cues[0].shape, project.cues[0].shape);
+        assert!(restored.cues[0].text.is_empty());
+        assert_eq!(
+            restored.cues[1].layout.ass_overrides,
+            project.cues[1].layout.ass_overrides
+        );
         let exported = crate::formats::ass_source(&restored).unwrap().text;
         for value in [
             "Style: Styled,",
