@@ -2,7 +2,7 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, diamond, fill_rect, label, line, offset, text_run};
 use super::scrolling::THUMB_TARGET;
-use super::theme::{Palette, palette};
+use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, icon_button};
 use crate::model::{Cue, Keyframe, Property, Track, Value};
 
@@ -677,7 +677,7 @@ fn cue_rect(
     let border = if selected { p.accent } else { p.cue_outline() };
     window.paint_quad(quad(
         bounds,
-        px(3.0),
+        radii(cx).control / 2.0,
         rgb(fill_color),
         px(1.0),
         rgb(border),

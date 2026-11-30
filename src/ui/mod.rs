@@ -105,7 +105,7 @@ pub fn run(path: Option<PathBuf>) {
                 ]);
             }
 
-            settings::load_theme().apply(cx);
+            settings::init(cx);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Etherisub".into()),

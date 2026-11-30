@@ -1,19 +1,63 @@
+mod custom_theme;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use gpui::{prelude::*, *};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, Sizable, TitleBar};
 use serde::{Deserialize, Serialize};
 
-use super::theme::{Appearance, Palette, palette};
-use super::{APP_ID, Editor, icon};
+use super::scrolling::ScrollThumb;
+use super::theme::{Appearance, Palette, Radii, ThemeStyle, palette, radii};
+use super::{APP_ID, Editor, button_label, icon};
+use custom_theme::ThemeDraft;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Settings {
-    theme: Appearance,
+    theme: ThemeSelection,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    custom_themes: Vec<CustomTheme>,
+}
+
+impl Global for Settings {}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+enum ThemeSelection {
+    BuiltIn(Appearance),
+    Custom { custom: u64 },
+}
+
+impl Default for ThemeSelection {
+    fn default() -> Self {
+        Self::BuiltIn(Appearance::default())
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct CustomTheme {
+    id: u64,
+    name: String,
+    style: ThemeStyle,
+}
+
+impl Settings {
+    fn custom(&self, id: u64) -> Option<&CustomTheme> {
+        self.custom_themes.iter().find(|theme| theme.id == id)
+    }
+
+    fn style(&self) -> ThemeStyle {
+        match self.theme {
+            ThemeSelection::BuiltIn(preset) => preset.style(),
+            ThemeSelection::Custom { custom } => self
+                .custom(custom)
+                .map_or_else(|| Appearance::default().style(), |theme| theme.style),
+        }
+    }
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -36,26 +80,33 @@ fn settings_path() -> Option<PathBuf> {
     Some(config_dir()?.join("etherisub").join("settings.json"))
 }
 
-pub(super) fn load_theme() -> Appearance {
-    settings_path()
+pub(super) fn init(cx: &mut App) {
+    let settings = settings_path()
         .as_deref()
-        .map(read_theme)
-        .unwrap_or_default()
+        .map(read_settings)
+        .unwrap_or_default();
+    settings.style().apply(cx);
+    cx.set_global(settings);
 }
 
-fn read_theme(path: &Path) -> Appearance {
-    fs::read(path)
+fn read_settings(path: &Path) -> Settings {
+    let mut settings: Settings = fs::read(path)
         .ok()
-        .and_then(|contents| serde_json::from_slice::<Settings>(&contents).ok())
-        .unwrap_or_default()
-        .theme
+        .and_then(|contents| serde_json::from_slice(&contents).ok())
+        .unwrap_or_default();
+    if let ThemeSelection::Custom { custom } = settings.theme
+        && settings.custom(custom).is_none()
+    {
+        settings.theme = ThemeSelection::default();
+    }
+    settings
 }
 
-fn save_theme(path: &Path, theme: Appearance) -> Result<()> {
+fn save_settings(path: &Path, settings: &Settings) -> Result<()> {
     let directory = path.parent().context("Find settings directory")?;
     fs::create_dir_all(directory).context("Create settings directory")?;
     let mut file = tempfile::NamedTempFile::new_in(directory).context("Create settings file")?;
-    serde_json::to_writer_pretty(&mut file, &Settings { theme }).context("Write settings")?;
+    serde_json::to_writer_pretty(&mut file, settings).context("Write settings")?;
     file.persist(path).context("Replace settings file")?;
     Ok(())
 }
@@ -91,7 +142,13 @@ impl Editor {
             let settings = cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window);
-                SettingsView { focus, error: None }
+                SettingsView {
+                    focus,
+                    error: None,
+                    draft: None,
+                    scroll: ScrollHandle::new(),
+                    scroll_thumb: ScrollThumb::default(),
+                }
             });
             cx.new(|cx| Root::new(settings, window, cx))
         }) {
@@ -104,13 +161,15 @@ impl Editor {
 struct SettingsView {
     focus: FocusHandle,
     error: Option<String>,
+    draft: Option<ThemeDraft>,
+    scroll: ScrollHandle,
+    scroll_thumb: ScrollThumb,
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let client_title_bar = cfg!(target_os = "linux")
             && matches!(window.window_decorations(), Decorations::Client { .. });
-        let current = Appearance::active(cx);
         let p = palette(cx);
         div()
             .id("settings-view")
@@ -122,12 +181,16 @@ impl Render for SettingsView {
             .line_height(px(18.0))
             .track_focus(&self.focus)
             .tab_group()
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    window.remove_window();
+                    if view.draft.is_some() {
+                        view.cancel_edit(window, cx);
+                    } else {
+                        window.remove_window();
+                    }
                     cx.stop_propagation();
                 }
-            })
+            }))
             .when(client_title_bar, |view| {
                 view.child(
                     TitleBar::new().child(
@@ -137,100 +200,182 @@ impl Render for SettingsView {
                     ),
                 )
             })
-            .child(
-                div()
-                    .id("appearance-preferences")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(22.0))
-                    .py(px(16.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(22.0))
-                                            .line_height(px(28.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Appearance"),
-                                    )
-                                    .child(div().text_color(rgb(p.muted)).child(
-                                        "Choose a theme. Your choice is saved automatically.",
-                                    )),
-                            )
-                            .children(self.error.as_ref().map(|message| {
-                                div().text_color(rgb(p.danger)).child(message.clone())
-                            }))
-                            .children([("Dark themes", true), ("Light themes", false)].map(
-                                |(label, dark)| {
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_color(rgb(p.muted))
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .mb(px(2.0))
-                                                .child(label),
-                                        )
-                                        .children(
-                                            Appearance::ALL
-                                                .into_iter()
-                                                .filter(|theme| theme.is_dark() == dark)
-                                                .map(|theme| {
-                                                    Self::theme_option(
-                                                        theme,
-                                                        current == theme,
-                                                        p,
-                                                        cx,
-                                                    )
-                                                }),
-                                        )
-                                },
-                            )),
-                    ),
-            )
+            .child(if let Some(draft) = self.draft.as_ref() {
+                self.theme_editor(draft, p, cx).into_any_element()
+            } else {
+                self.theme_list(p, cx).into_any_element()
+            })
     }
 }
 
 impl SettingsView {
-    fn select_theme(&mut self, choice: Appearance, cx: &mut Context<Self>) {
-        if choice == Appearance::active(cx) {
-            self.error = None;
-            cx.notify();
-            return;
-        }
+    fn theme_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = cx.global::<Settings>().clone();
+        let is_custom = matches!(settings.theme, ThemeSelection::Custom { .. });
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(22.0))
+                            .line_height(px(28.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Appearance"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                Button::new("customize-theme")
+                                    .small()
+                                    .child(button_label(
+                                        if is_custom {
+                                            "Edit theme…"
+                                        } else {
+                                            "Customize…"
+                                        },
+                                        p.text,
+                                    ))
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.begin_edit(false, window, cx);
+                                    })),
+                            )
+                            .when(is_custom, |actions| {
+                                actions.child(
+                                    Button::new("duplicate-theme")
+                                        .small()
+                                        .ghost()
+                                        .icon(icon("copy").text_color(rgb(p.text)))
+                                        .tooltip("Duplicate theme")
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.begin_edit(true, window, cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child("Choose a theme or customize a copy."),
+            )
+            .children(
+                self.error
+                    .as_ref()
+                    .map(|message| div().text_color(rgb(p.danger)).child(message.clone())),
+            )
+            .when(!settings.custom_themes.is_empty(), |body| {
+                body.child(theme_group("Custom themes", p).children(
+                    settings.custom_themes.iter().map(|theme| {
+                        let choice = ThemeSelection::Custom { custom: theme.id };
+                        Self::theme_option(
+                            choice,
+                            theme.name.clone().into(),
+                            if theme.style.dark { "Dark" } else { "Light" },
+                            theme.style,
+                            settings.theme == choice,
+                            cx,
+                        )
+                    }),
+                ))
+            })
+            .children(
+                [("Dark themes", true), ("Light themes", false)].map(|(label, dark)| {
+                    theme_group(label, p).children(
+                        Appearance::ALL
+                            .into_iter()
+                            .filter(|theme| theme.is_dark() == dark)
+                            .map(|theme| {
+                                let choice = ThemeSelection::BuiltIn(theme);
+                                Self::theme_option(
+                                    choice,
+                                    theme.name().into(),
+                                    theme.description(),
+                                    theme.style(),
+                                    settings.theme == choice,
+                                    cx,
+                                )
+                            }),
+                    )
+                }),
+            );
+        self.scroll_pane("appearance-preferences", content, cx)
+    }
+
+    fn scroll_pane(&self, id: &'static str, content: impl IntoElement, cx: &Context<Self>) -> Div {
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(22.0))
+                    .py(px(16.0))
+                    .child(content),
+            )
+            .child(
+                self.scroll_thumb
+                    .vertical(self.scroll.clone(), cx.entity_id(), |_| {}),
+            )
+    }
+
+    fn commit_settings(&mut self, settings: Settings, cx: &mut Context<Self>) -> bool {
         let result = settings_path()
             .context("No settings directory is available")
-            .and_then(|path| save_theme(&path, choice));
+            .and_then(|path| save_settings(&path, &settings));
         match result {
             Ok(()) => {
-                choice.apply(cx);
+                settings.style().apply(cx);
+                cx.set_global(settings);
                 self.error = None;
+                cx.notify();
+                true
             }
             Err(error) => {
                 self.error = Some(format!("Couldn’t save the theme. {error:#}."));
+                cx.notify();
+                false
             }
         }
-        cx.notify();
+    }
+
+    fn select_theme(&mut self, choice: ThemeSelection, cx: &mut Context<Self>) {
+        let mut settings = cx.global::<Settings>().clone();
+        if settings.theme != choice {
+            settings.theme = choice;
+            self.commit_settings(settings, cx);
+        }
     }
 
     fn theme_option(
-        theme: Appearance,
+        choice: ThemeSelection,
+        name: SharedString,
+        description: &'static str,
+        sample: ThemeStyle,
         selected: bool,
-        p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let p = palette(cx);
+        let id = match choice {
+            ThemeSelection::BuiltIn(theme) => ("appearance-preset", theme as u64),
+            ThemeSelection::Custom { custom } => ("appearance-custom", custom),
+        };
         let background = if selected { p.selected() } else { p.panel };
         let hover = if selected {
             p.selected_hover()
@@ -239,7 +384,7 @@ impl SettingsView {
         };
         let border = if selected { p.accent } else { p.line };
         div()
-            .id(("appearance", theme as usize))
+            .id(id)
             .tab_index(0)
             .flex()
             .items_center()
@@ -248,7 +393,7 @@ impl SettingsView {
             .min_h(px(46.0))
             .px(px(10.0))
             .py(px(5.0))
-            .rounded(px(6.0))
+            .rounded(radii(cx).control)
             .border_1()
             .border_color(rgb(border))
             .bg(rgb(background))
@@ -260,7 +405,7 @@ impl SettingsView {
                     .border_color(rgb(p.accent))
                     .bg(rgb(p.selected_hover()))
             })
-            .child(theme_swatch(theme.palette()))
+            .child(theme_swatch(sample))
             .child(
                 div()
                     .flex_1()
@@ -268,29 +413,47 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(theme.name()))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .line_height(px(16.0))
                             .text_color(rgb(p.muted))
-                            .child(theme.description()),
+                            .child(description),
                     ),
             )
             .when(selected, |row| {
                 row.child(icon("check").small().flex_none().text_color(rgb(p.accent)))
             })
             .on_click(cx.listener(move |settings, _, _, cx| {
-                settings.select_theme(theme, cx);
+                settings.select_theme(choice, cx);
             }))
     }
 }
 
-fn theme_swatch(sample: Palette) -> Div {
+fn theme_group(label: &'static str, p: Palette) -> Div {
+    div().flex().flex_col().gap(px(4.0)).child(
+        div()
+            .text_color(rgb(p.muted))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .mb(px(2.0))
+            .child(label),
+    )
+}
+
+fn theme_swatch(sample: ThemeStyle) -> Div {
+    let corner = Radii::new(px(f32::from(sample.radius))).compact;
+    let sample = sample.palette;
     div()
         .size(px(31.0))
         .flex_none()
-        .rounded(px(5.0))
+        .rounded(corner)
         .border_1()
         .border_color(rgb(sample.line))
         .bg(rgb(sample.base))
@@ -316,28 +479,50 @@ fn theme_swatch(sample: Palette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, read_theme, save_theme};
+    use super::{Appearance, CustomTheme, Settings, ThemeSelection, read_settings, save_settings};
     use std::fs;
 
     #[test]
-    fn theme_preference_survives_replacing_the_settings_file() {
+    fn built_in_and_custom_theme_preferences_round_trip() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("etherisub/settings.json");
-        assert_eq!(read_theme(&path), Appearance::DarkModern);
+        let mut settings = Settings::default();
+        assert_eq!(read_settings(&path).theme, settings.theme);
 
         for theme in Appearance::ALL {
-            save_theme(&path, theme).unwrap();
-            assert_eq!(read_theme(&path), theme);
+            settings.theme = ThemeSelection::BuiltIn(theme);
+            save_settings(&path, &settings).unwrap();
+            assert_eq!(read_settings(&path).theme, settings.theme);
         }
 
-        fs::write(&path, br#"{"theme":"dark"}"#).unwrap();
-        assert_eq!(read_theme(&path), Appearance::DarkModern);
-        fs::write(&path, br#"{"theme":"solarized_light"}"#).unwrap();
-        assert_eq!(read_theme(&path), Appearance::SolarizedLight);
+        let mut style = Appearance::Nord.style();
+        style.radius = 0;
+        style.palette.accent = 0x28715a;
+        settings.custom_themes.push(CustomTheme {
+            id: 1,
+            name: "Custom".into(),
+            style,
+        });
+        settings.theme = ThemeSelection::Custom { custom: 1 };
+        save_settings(&path, &settings).unwrap();
+        let restored = read_settings(&path);
+        assert_eq!(restored.theme, settings.theme);
+        assert_eq!(restored.style(), style);
+        assert_eq!(restored.custom(1).unwrap().name, "Custom");
 
-        fs::write(&path, br#"{"theme":"unknown"}"#).unwrap();
-        assert_eq!(read_theme(&path), Appearance::DarkModern);
-        fs::write(&path, b"{").unwrap();
-        assert_eq!(read_theme(&path), Appearance::DarkModern);
+        settings.theme = ThemeSelection::Custom { custom: 2 };
+        save_settings(&path, &settings).unwrap();
+        let restored = read_settings(&path);
+        assert_eq!(restored.theme, ThemeSelection::default());
+        assert!(restored.custom(1).is_some());
+
+        for contents in [
+            br#"{"theme":"dark"}"#.as_slice(),
+            br#"{"theme":"unknown"}"#,
+            b"{",
+        ] {
+            fs::write(&path, contents).unwrap();
+            assert_eq!(read_settings(&path).theme, ThemeSelection::default());
+        }
     }
 }

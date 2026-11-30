@@ -7,7 +7,7 @@ use gpui_component::{
 };
 
 use super::scrolling::THUMB_TARGET;
-use super::theme::{Palette, palette};
+use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO};
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 
@@ -161,6 +161,7 @@ impl Editor {
             })
             .clone();
         let p = palette(cx);
+        let corner = radii(cx).compact;
         let selected = self.selected;
         let selected_row = selected.and_then(|id| {
             rows.iter()
@@ -296,7 +297,7 @@ impl Editor {
                                         .text_color(rgb(p.muted))
                                         .child(speaker.clone()),
                                 )
-                                .child(reading_speed_cell(id, text, *duration, p))
+                                .child(reading_speed_cell(id, text, *duration, p, corner))
                                 .child(div().flex_1().min_w_0().when_else(
                                     edit.is_some(),
                                     |cell| {
@@ -358,7 +359,13 @@ impl Editor {
     }
 }
 
-fn reading_speed_cell(id: u64, text: &str, duration: f64, p: Palette) -> Stateful<Div> {
+fn reading_speed_cell(
+    id: u64,
+    text: &str,
+    duration: f64,
+    p: Palette,
+    radius: Pixels,
+) -> Stateful<Div> {
     let count = character_count(text);
     let cps = count as f64 / duration;
     let (foreground, background) = if cps > READING_LIMIT {
@@ -371,7 +378,7 @@ fn reading_speed_cell(id: u64, text: &str, duration: f64, p: Palette) -> Statefu
     div().id(("reading-speed", id))
         .w(px(47.0)).flex_none().text_center()
         .font_family(MONO).text_size(px(11.0)).text_color(rgb(foreground))
-        .when(background != 0, |cell| cell.bg(rgb(background)).rounded(px(4.0)))
+        .when(background != 0, |cell| cell.bg(rgb(background)).rounded(radius))
         .child(if count == 0 { "—".into() } else { format!("{cps:.1}") })
         .tooltip(move |_, cx| {
             let timing = count as f64 / READING_TARGET;

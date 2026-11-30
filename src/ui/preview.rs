@@ -2,7 +2,7 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
-use super::theme::{mix, palette};
+use super::theme::{mix, palette, radii};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
 use crate::model::{Cue, horizontal_anchor};
 
@@ -394,6 +394,7 @@ impl Editor {
         let ink = self.inline_ink.clone();
         let time = self.time;
         let p = palette(cx);
+        let corners = radii(cx);
         let height = self.project.height;
         let ratio = self.preview_ratio();
         let picture = self.picture.clone();
@@ -593,7 +594,7 @@ impl Editor {
                         .top(px(20.0))
                         .left(px(22.0))
                         .bg(rgb(p.panel))
-                        .rounded(px(5.0))
+                        .rounded(corners.compact)
                         .px(px(9.0))
                         .py(px(5.0))
                         .text_size(px(11.0))
@@ -658,7 +659,7 @@ impl Editor {
                             .px(px(8.0))
                             .py(px(4.0))
                             .bg(rgb(p.panel))
-                            .rounded(px(4.0))
+                            .rounded(corners.compact)
                             .text_size(px(11.0))
                             .text_color(rgb(p.muted))
                             .child("Audio preview"),
@@ -669,6 +670,7 @@ impl Editor {
 
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let padding = px(3.0);
         div()
             .absolute()
             .top(px(10.0))
@@ -676,10 +678,10 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(3.0))
-            .p(px(3.0))
+            .p(padding)
             .border_1()
             .border_color(rgb(p.line))
-            .rounded(px(6.0))
+            .rounded(radii(cx).containing(padding + px(1.0)))
             .bg(rgb(p.panel))
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())

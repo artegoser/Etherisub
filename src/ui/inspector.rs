@@ -9,7 +9,7 @@ use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, Sel
 use gpui_component::{Disableable, Sizable};
 
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
-use super::theme::{Palette, palette};
+use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, button, button_label, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
@@ -578,18 +578,21 @@ impl Editor {
                 )
             });
         let content = if let Some(cue) = selected {
-            let emphasis =
-                |id, label, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
-                    choice_button(id, label, active, p, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(cue) = this.cue_mut() {
-                                let value = field(cue);
-                                *value = !*value;
-                                this.note_change(cx);
-                            }
-                        },
-                    ))
-                };
+            let emphasis = |glyph: &'static str,
+                            label,
+                            active,
+                            field: fn(&mut Cue) -> &mut bool,
+                            cx: &mut Context<Self>| {
+                choice_button(glyph, label, active, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(cue) = this.cue_mut() {
+                            let value = field(cue);
+                            *value = !*value;
+                            this.note_change(cx);
+                        }
+                    },
+                ))
+            };
             div()
                 .id("properties")
                 .flex_1()
@@ -632,36 +635,32 @@ impl Editor {
                                         .placeholder("Font family")
                                         .search_placeholder("Find a font"),
                                 )
-                                .child(div().flex().gap(px(5.0)).children([
-                                    emphasis(
-                                        "bold",
-                                        div().font_weight(FontWeight::BOLD).child("Bold"),
-                                        cue.bold,
-                                        |cue| &mut cue.bold,
-                                        cx,
-                                    ),
-                                    emphasis(
-                                        "italic",
-                                        div().italic().child("Italic"),
-                                        cue.italic,
-                                        |cue| &mut cue.italic,
-                                        cx,
-                                    ),
-                                    emphasis(
-                                        "underline",
-                                        div().underline().child("Underline"),
-                                        cue.underline,
-                                        |cue| &mut cue.underline,
-                                        cx,
-                                    ),
-                                    emphasis(
-                                        "strike",
-                                        div().line_through().child("Strike"),
-                                        cue.strike,
-                                        |cue| &mut cue.strike,
-                                        cx,
-                                    ),
-                                ]))
+                                .child(choice_row("Formatting", p).child(
+                                    div().flex().gap(px(4.0)).children([
+                                        emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
+                                        emphasis(
+                                            "italic",
+                                            "Italic",
+                                            cue.italic,
+                                            |cue| &mut cue.italic,
+                                            cx,
+                                        ),
+                                        emphasis(
+                                            "underline",
+                                            "Underline",
+                                            cue.underline,
+                                            |cue| &mut cue.underline,
+                                            cx,
+                                        ),
+                                        emphasis(
+                                            "strikethrough",
+                                            "Strikethrough",
+                                            cue.strike,
+                                            |cue| &mut cue.strike,
+                                            cx,
+                                        ),
+                                    ]),
+                                ))
                                 .child(self.property_row(cue, Property::Size, cx))
                                 .child(self.property_row(cue, Property::FillColor, cx)),
                         )
@@ -966,34 +965,18 @@ impl Editor {
         let p = palette(cx);
         let alignment = cue.layout.alignment.clamp(1, 9) - 1;
         let group = |label: &'static str, choices: [(&'static str, &'static str, u8); 3]| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w(px(69.0))
-                        .flex_none()
-                        .text_color(rgb(p.muted))
-                        .text_size(px(11.0))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(3.0))
-                        .children(choices.map(|(id, label, value)| {
-                            choice_button(id, div().child(label), alignment == value, p, cx)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(cue) = this.cue_mut() {
-                                        cue.layout.alignment = value + 1;
-                                        this.note_change(cx);
-                                    }
-                                }))
-                        })),
-                )
+            choice_row(label, p).child(div().flex().gap(px(4.0)).children(choices.map(
+                |(glyph, label, value)| {
+                    choice_button(glyph, label, alignment == value, cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(cue) = this.cue_mut() {
+                                cue.layout.alignment = value + 1;
+                                this.note_change(cx);
+                            }
+                        },
+                    ))
+                },
+            )))
         };
         let horizontal = (alignment / 3) * 3;
         let vertical = alignment % 3;
@@ -1003,25 +986,26 @@ impl Editor {
             .gap(px(5.0))
             .pt(px(3.0))
             .child(group(
-                "Align text",
+                "Text alignment",
                 [
-                    ("align-left", "Left", horizontal),
-                    ("align-center", "Center", horizontal + 1),
-                    ("align-right", "Right", horizontal + 2),
+                    ("align-left", "Align text left", horizontal),
+                    ("align-center", "Center text", horizontal + 1),
+                    ("align-right", "Align text right", horizontal + 2),
                 ],
             ))
             .child(group(
-                "Anchor",
+                "Vertical anchor",
                 [
-                    ("anchor-top", "Top", vertical + 6),
-                    ("anchor-middle", "Middle", vertical + 3),
-                    ("anchor-bottom", "Bottom", vertical),
+                    ("layout-align-top", "Anchor at top", vertical + 6),
+                    ("layout-align-middle", "Anchor at middle", vertical + 3),
+                    ("layout-align-bottom", "Anchor at bottom", vertical),
                 ],
             ))
     }
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = palette(cx);
+        let corners = radii(cx);
         let active = self.property == property;
         let key_here = self.key_at_frame(property, self.time).is_some();
         let toggle_enabled = key_here || (cue.start..=cue.end).contains(&self.time);
@@ -1058,15 +1042,12 @@ impl Editor {
             ""
         };
         let input = if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
-            div()
-                .rounded(px(5.0))
+            ColorPicker::new(&self.inspector.colors[index])
+                .anchor(Corner::TopRight)
+                .small()
+                .rounded(corners.containing(px(5.0)))
                 .border_1()
                 .border_color(rgb(p.line))
-                .child(
-                    ColorPicker::new(&self.inspector.colors[index])
-                        .anchor(Corner::TopRight)
-                        .small(),
-                )
                 .into_any_element()
         } else {
             self.inspector
@@ -1105,7 +1086,7 @@ impl Editor {
             .min_h(px(30.0))
             .gap(px(6.0))
             .pr(px(4.0))
-            .rounded(px(4.0))
+            .rounded(corners.control)
             .bg(rgb(if active { p.selected() } else { p.panel }))
             .child(
                 div()
@@ -1202,17 +1183,28 @@ impl Editor {
     }
 }
 
-fn choice_button(id: &'static str, label: Div, active: bool, p: Palette, cx: &App) -> Button {
+fn choice_row(label: &'static str, p: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(p.muted))
+                .child(label),
+        )
+}
+
+fn choice_button(glyph: &'static str, label: &'static str, active: bool, cx: &App) -> Button {
+    let p = palette(cx);
     let foreground = if active { p.accent_text() } else { p.text };
     let background = if active { p.selected() } else { p.base };
     let border = if active { p.accent } else { p.line };
-    Button::new(id)
+    Button::new(glyph)
         .small()
-        .w_0()
-        .min_w_0()
-        .flex_1()
-        .h(px(27.0))
-        .px(px(3.0))
+        .size(px(29.0))
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(rgb(background).into())
@@ -1221,12 +1213,8 @@ fn choice_button(id: &'static str, label: Div, active: bool, p: Palette, cx: &Ap
                 .hover(rgb(if active { p.selected_hover() } else { p.field }).into())
                 .active(rgb(p.selected_hover()).into()),
         )
-        .child(
-            label
-                .flex_none()
-                .text_size(px(12.0))
-                .text_color(rgb(foreground)),
-        )
+        .icon(icon(glyph).text_color(rgb(foreground)))
+        .tooltip(label)
 }
 
 fn section_frame(p: Palette) -> Div {

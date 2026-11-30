@@ -8,7 +8,7 @@ use crate::media::Waveform;
 
 use super::Editor;
 use super::drawing::{fill_rect, label, line, offset};
-use super::theme::{Palette, mix, palette};
+use super::theme::{Palette, mix, palette, radii};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
 
 pub(super) const HEIGHT: f32 = 90.0;
@@ -130,7 +130,15 @@ fn spectrum_texture(
     Some(image)
 }
 
-fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Window, p: Palette) {
+fn interval(
+    axis: Axis,
+    start: f64,
+    end: f64,
+    selected: bool,
+    window: &mut Window,
+    p: Palette,
+    handle_radius: Pixels,
+) {
     if end <= axis.view.start || start >= axis.view.end() {
         return;
     }
@@ -170,7 +178,7 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Windo
                     point(x - px(3.5), area.center().y - px(10.0)),
                     size(px(7.0), px(20.0)),
                 ),
-                px(2.0),
+                handle_radius,
                 rgb(color),
                 px(1.0),
                 rgb(p.selected()),
@@ -183,6 +191,7 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Windo
 impl Editor {
     pub(super) fn waveform_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let handle_radius = radii(cx).compact / 2.0;
         let audio = &self.audio_timeline;
         let bounds_cell = audio.bounds.clone();
         let cache = audio.cache.clone();
@@ -295,13 +304,21 @@ impl Editor {
                                     );
                                 } else {
                                     for (_, start, end) in unselected {
-                                        interval(axis, *start, *end, false, window, p);
+                                        interval(
+                                            axis,
+                                            *start,
+                                            *end,
+                                            false,
+                                            window,
+                                            p,
+                                            handle_radius,
+                                        );
                                     }
                                 }
                                 if let Some((_, start, end)) =
                                     clips.iter().find(|clip| Some(clip.0) == selected)
                                 {
-                                    interval(axis, *start, *end, true, window, p);
+                                    interval(axis, *start, *end, true, window, p, handle_radius);
                                 }
                                 if let Some(range) = draft {
                                     range.paint(

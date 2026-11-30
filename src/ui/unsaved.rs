@@ -6,7 +6,7 @@ use gpui_component::{Disableable, Sizable};
 
 use crate::matroska::Track;
 
-use super::theme::palette;
+use super::theme::{palette, radii};
 use super::{Editor, Save, icon};
 
 pub(super) enum Target {
@@ -135,7 +135,7 @@ impl Editor {
                                 .flex()
                                 .justify_center()
                                 .items_center()
-                                .rounded(px(8.0))
+                                .rounded(radii(cx).control)
                                 .bg(rgb(p.warning_bg()))
                                 .text_color(rgb(p.playhead))
                                 .child(icon("file-text")),
@@ -237,5 +237,5 @@ pub(super) fn modal_panel(width: f32, cx: &App) -> Div {
         .bg(rgb(p.panel))
         .border_1()
         .border_color(rgb(p.line))
-        .rounded(px(12.0))
+        .rounded(radii(cx).dialog)
 }

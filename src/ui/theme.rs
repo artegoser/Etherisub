@@ -1,8 +1,40 @@
-use gpui::{App, Global, px, rgb, transparent_black};
+use gpui::{App, Global, Pixels, px, rgb, transparent_black};
 use gpui_component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 
 use super::FONT;
+
+pub(super) const DEFAULT_RADIUS: u8 = 6;
+pub(super) const MAX_RADIUS: u8 = 12;
+
+#[derive(Clone, Copy)]
+pub(super) struct Radii {
+    pub(super) control: Pixels,
+    pub(super) compact: Pixels,
+    pub(super) dialog: Pixels,
+}
+
+impl Radii {
+    pub(super) fn new(control: Pixels) -> Self {
+        Self {
+            control,
+            compact: control * (2.0 / 3.0),
+            dialog: control * 2.0,
+        }
+    }
+
+    pub(super) fn containing(self, inset: Pixels) -> Pixels {
+        if self.control == px(0.0) {
+            self.control
+        } else {
+            self.control + inset
+        }
+    }
+}
+
+pub(super) fn radii(cx: &App) -> Radii {
+    Radii::new(Theme::global(cx).radius)
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,9 +51,7 @@ pub(super) enum Appearance {
     SolarizedLight,
 }
 
-impl Global for Appearance {}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Palette {
     pub(super) base: u32,
     pub(super) panel: u32,
@@ -246,22 +276,38 @@ impl Appearance {
         }
     }
 
-    pub(super) fn active(cx: &App) -> Self {
-        *cx.global::<Self>()
+    pub(super) fn style(self) -> ThemeStyle {
+        ThemeStyle {
+            palette: self.palette(),
+            dark: self.is_dark(),
+            radius: DEFAULT_RADIUS,
+        }
     }
+}
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(super) struct ThemeStyle {
+    pub(super) palette: Palette,
+    pub(super) dark: bool,
+    pub(super) radius: u8,
+}
+
+impl Global for ThemeStyle {}
+
+impl ThemeStyle {
     pub(super) fn apply(self, cx: &mut App) {
-        let mode = if self.is_dark() {
+        let mode = if self.dark {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
         };
-        let p = self.palette();
+        let p = self.palette;
         cx.set_global(self);
         Theme::change(mode, None, cx);
         let theme = Theme::global_mut(cx);
         theme.font_family = FONT.into();
-        theme.radius = px(6.0);
+        theme.radius = px(f32::from(self.radius.min(MAX_RADIUS)));
+        theme.radius_lg = Radii::new(theme.radius).dialog;
         theme.colors.background = rgb(p.panel).into();
         theme.colors.foreground = rgb(p.text).into();
         theme.colors.muted = rgb(p.field).into();
@@ -300,7 +346,7 @@ impl Appearance {
 }
 
 pub(super) fn palette(cx: &App) -> Palette {
-    Appearance::active(cx).palette()
+    cx.global::<ThemeStyle>().palette
 }
 
 #[cfg(test)]
