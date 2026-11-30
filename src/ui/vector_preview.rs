@@ -1,6 +1,7 @@
 use gpui::*;
 
 use super::drawing::{fill_rect, line, offset};
+use super::theme::mix;
 use super::{Editor, Property};
 use crate::formats::ass_drawing::{Drawing, clip_drawings, drawings, point_bounds, set_mask};
 use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
@@ -11,6 +12,20 @@ const NODE_TARGET: f64 = 8.0;
 fn is_near(a: Point<Pixels>, b: Point<Pixels>, radius: f32) -> bool {
     let d = a - b;
     f32::from(d.x).hypot(f32::from(d.y)) <= radius
+}
+
+fn paint_node(window: &mut Window, at: Point<Pixels>, radius: f32, round: bool, color: u32) {
+    window.paint_quad(quad(
+        Bounds::new(
+            offset(at, -radius, -radius),
+            size(px(radius * 2.0), px(radius * 2.0)),
+        ),
+        px(if round { radius } else { 1.0 }),
+        rgb(mix(color, 0xffffff, 78)),
+        px(1.0),
+        rgb(color),
+        BorderStyle::Solid,
+    ));
 }
 
 #[derive(Clone, Copy)]
@@ -227,7 +242,7 @@ impl Shape {
             .map(|(handle, _)| handle)
     }
 
-    pub fn paint(&self, window: &mut Window, color: u32, panel: u32) {
+    pub fn paint(&self, window: &mut Window, color: u32) {
         let project = |at| self.projection.project(at);
         let frame = self.corners().map(project);
         for (start, end) in frame.into_iter().zip(frame.into_iter().cycle().skip(1)) {
@@ -269,15 +284,7 @@ impl Shape {
             );
         }
         for vertex in vertices {
-            let at = project(vertex.position);
-            window.paint_quad(quad(
-                Bounds::new(offset(at, -3.5, -3.5), size(px(7.0), px(7.0))),
-                px(if vertex.control { 3.5 } else { 1.0 }),
-                rgb(panel),
-                px(1.0),
-                rgb(color),
-                BorderStyle::Solid,
-            ));
+            paint_node(window, project(vertex.position), 3.5, vertex.control, color);
         }
     }
 }
@@ -301,8 +308,9 @@ impl Tool {
         match self {
             Self::Select | Self::Pan => None,
             Self::Text => Some("Click to place text"),
-            Self::Draw(Kind::Polygon) => Some("Click to add points · Enter to close"),
-            Self::Mask => Some("Click to place mask points · Enter to close"),
+            Self::Draw(Kind::Polygon) | Self::Mask => {
+                Some("Add points · Double-click, click first point, or press Enter to close")
+            }
             Self::Draw(_) => Some("Drag to draw"),
         }
     }
@@ -338,7 +346,7 @@ impl Draft {
             )
     }
 
-    pub fn paint(&self, frame: Bounds<Pixels>, color: u32, panel: u32, window: &mut Window) {
+    pub fn paint(&self, frame: Bounds<Pixels>, color: u32, window: &mut Window) {
         let project = |at| Self::screen(frame, at);
         let mut points = self.points.clone();
         points.push(self.pointer);
@@ -366,19 +374,8 @@ impl Draft {
         }
         if self.kind == Kind::Polygon {
             for (index, &at) in self.points.iter().enumerate() {
-                let at = project(at);
                 let radius = if index == 0 { 4.0 } else { 2.5 };
-                window.paint_quad(quad(
-                    Bounds::new(
-                        offset(at, -radius, -radius),
-                        size(px(2.0 * radius), px(2.0 * radius)),
-                    ),
-                    px(radius),
-                    rgb(panel),
-                    px(1.0),
-                    rgb(color),
-                    BorderStyle::Solid,
-                ));
+                paint_node(window, project(at), radius, true, color);
             }
         }
     }
@@ -412,10 +409,11 @@ impl Editor {
     pub(super) fn begin_vector(
         &mut self,
         frame: Bounds<Pixels>,
-        at: Point<Pixels>,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let at = event.position;
         if self.preview_tool.draws() {
             let (kind, mask_cue) = match self.preview_tool {
                 Tool::Draw(kind) => (kind, None),
@@ -432,7 +430,9 @@ impl Editor {
                 && draft.mask_cue == mask_cue
             {
                 let first = Draft::screen(frame, draft.points[0]);
-                if draft.points.len() >= 3 && is_near(first, at, NODE_TARGET as f32) {
+                if draft.points.len() >= 3
+                    && (event.click_count == 2 || is_near(first, at, NODE_TARGET as f32))
+                {
                     self.close_polygon(window, cx);
                 } else if !is_near(Draft::screen(frame, *draft.points.last().unwrap()), at, 2.0) {
                     draft.points.push(here);

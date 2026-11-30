@@ -1,4 +1,5 @@
 use gpui::{prelude::*, *};
+use gpui_component::{Sizable, scroll::ScrollableElement};
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
@@ -612,16 +613,16 @@ impl Editor {
                             }
                             if let Some(cue) = &vector {
                                 for shape in VectorShape::all(cue, frame, script, time) {
-                                    shape.paint(window, p.accent_text(), p.panel);
+                                    shape.paint(window, p.accent_text());
                                 }
                                 if clip_open {
                                     for shape in VectorShape::clips(cue, frame, script) {
-                                        shape.paint(window, p.playhead, p.panel);
+                                        shape.paint(window, p.playhead);
                                     }
                                 }
                             }
                             if let Some(draft) = draft.as_ref() {
-                                draft.paint(frame, p.accent_text(), p.panel, window);
+                                draft.paint(frame, p.accent_text(), window);
                             }
                         });
                     },
@@ -806,23 +807,16 @@ impl Editor {
                 }),
                 cx,
             )
-            .w(px(25.0))
-            .h(px(20.0))
+            .with_size(px(34.0))
         };
-        div()
-            .id("preview-tools")
-            .h_full()
-            .w(px(36.0))
-            .flex_none()
+        let tools = div()
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(2.0))
-            .py(px(4.0))
-            .overflow_y_scroll()
-            .bg(rgb(p.panel))
-            .border_r_1()
-            .border_color(rgb(p.line))
+            .py(px(6.0))
+            .pr(px(10.0))
             .child(button(
                 Tool::Select,
                 "preview-select",
@@ -844,7 +838,7 @@ impl Editor {
                 "Place text (T)",
                 cx,
             ))
-            .child(div().h(px(1.0)).w(px(19.0)).flex_none().bg(rgb(p.line)))
+            .child(div().h(px(1.0)).w(px(28.0)).flex_none().bg(rgb(p.line)))
             .child(button(
                 Tool::Draw(Kind::Rectangle),
                 "preview-rectangle",
@@ -872,7 +866,17 @@ impl Editor {
                 "polygon",
                 "Draw polygon",
                 cx,
-            ))
+            ));
+
+        div()
+            .id("preview-tools")
+            .h_full()
+            .w(px(58.0))
+            .flex_none()
+            .bg(rgb(p.panel))
+            .border_r_1()
+            .border_color(rgb(p.line))
+            .child(div().child(tools).overflow_y_scrollbar())
     }
 
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -1146,7 +1150,7 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if self.begin_vector(frame, event.position, window, cx) {
+        if self.begin_vector(frame, event, window, cx) {
             cx.stop_propagation();
             return;
         }
