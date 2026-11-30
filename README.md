@@ -82,6 +82,10 @@ cargo build --release --locked
 
 Launch `./target/release/etherisub` on Linux or macOS, or `.\target\release\etherisub.exe` on Windows. Use the same terminal session so the library paths are available.
 
+## Tests
+
+Run the Rust tests with `cargo test --locked`. On Linux, use `./tests/desktop-isolation.sh` to check desktop test isolation with `dbus-run-session` and `gdbus`. Start Wayland test commands through `./tests/run-isolated-desktop.sh` so D-Bus services use a private runtime directory.
+
 ## Start editing
 
 1. Open a video or audio file. Open an existing subtitle file or select the **Text** tool and click in the video to place a new caption.
