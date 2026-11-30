@@ -1027,7 +1027,8 @@ impl Editor {
                 && !self.timeline_time_thumb.dragging()
                 && !self.timeline_tracks_thumb.dragging()
             {
-                self.reveal_time();
+                self.view.follow_playhead(self.time);
+                self.clamp_time_scroll();
             }
         }
         if self.scrubbing() {

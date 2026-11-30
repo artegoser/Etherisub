@@ -75,6 +75,12 @@ impl View {
         self.span = (self.span * factor).clamp(0.25, 172_800.0);
         self.start = (anchor - self.span * fraction).max(0.0);
     }
+
+    pub fn follow_playhead(&mut self, time: f64) {
+        // Scroll only by the overflow past the right-hand margin.
+        let minimum = (time - self.span * 0.85).max(0.0);
+        self.start = self.start.clamp(minimum, time.max(0.0));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1454,6 +1460,9 @@ impl Editor {
             let wheel = if delta.y == px(0.0) { delta.x } else { delta.y };
             let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
             self.view.zoom(factor, axis.time(event.position.x));
+            if self.clock.is_some() && !self.scrubbing() {
+                self.view.follow_playhead(self.time);
+            }
         } else {
             let offset = if event.modifiers.control || event.modifiers.platform {
                 if delta.x != px(0.0) { delta.x } else { delta.y }
@@ -1799,6 +1808,39 @@ impl Editor {
 mod tests {
     use super::{Axis, GUTTER, TickScale, View, cue_columns};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn zoom_keeps_the_pointer_time_when_playhead_has_room() {
+        let mut view = View {
+            start: 10.0,
+            span: 10.0,
+        };
+        let pointer_time = 13.0;
+        view.zoom(0.5, pointer_time);
+        view.follow_playhead(12.0);
+        assert_eq!((pointer_time - view.start) / view.span, 0.3);
+    }
+
+    #[test]
+    fn playback_follows_the_margin_without_jumping_ahead() {
+        let mut view = View {
+            start: 8.0,
+            span: 2.0,
+        };
+        for time in [9.71, 9.72, 9.73] {
+            let previous = view.start;
+            view.follow_playhead(time);
+            assert!(view.start >= previous && view.start - previous < 0.011);
+            assert!((time - view.start - 1.7).abs() < 1e-10);
+        }
+
+        view.zoom(0.25, view.start);
+        view.follow_playhead(9.73);
+        assert!(view.start <= 9.73 && view.end() > 9.73);
+
+        view.follow_playhead(0.0);
+        assert_eq!(view.start, 0.0);
+    }
 
     #[test]
     fn ruler_keeps_one_tick_grid_when_panned() {
