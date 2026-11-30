@@ -242,7 +242,9 @@ fn window_control(
     cx: &App,
     action: impl Fn(&mut Window) + 'static,
 ) -> impl IntoElement {
+    const CLOSE_FILL: &str = "window-close-fill";
     let theme = cx.theme();
+    let rounded = corner > px(0.0);
     let (hover, pressed, foreground) = if matches!(icon, IconName::WindowClose) {
         (theme.danger, theme.danger_active, theme.danger_foreground)
     } else {
@@ -252,6 +254,7 @@ fn window_control(
             theme.secondary_foreground,
         )
     };
+    let fill = move |color| if rounded { transparent_black() } else { color };
     div()
         .id(icon.clone().path())
         .w(TITLE_BAR_HEIGHT)
@@ -260,10 +263,25 @@ fn window_control(
         .flex()
         .items_center()
         .justify_center()
-        .rounded_tr(corner)
         .text_color(theme.foreground)
-        .hover(move |style| style.bg(hover).text_color(foreground))
-        .active(move |style| style.bg(pressed).text_color(foreground))
+        .hover(move |style| style.bg(fill(hover)).text_color(foreground))
+        .active(move |style| style.bg(fill(pressed)).text_color(foreground))
+        .when(rounded, |control| {
+            // Inside the frame so the rounded window edge is only antialiased once.
+            let border = px(1.0);
+            control.relative().group(CLOSE_FILL).child(
+                div()
+                    .id(CLOSE_FILL)
+                    .absolute()
+                    .top(border)
+                    .right(border)
+                    .left_0()
+                    .bottom_0()
+                    .rounded_tr(corner - border)
+                    .group_hover(CLOSE_FILL, move |style| style.bg(hover))
+                    .group_active(CLOSE_FILL, move |style| style.bg(pressed)),
+            )
+        })
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
