@@ -403,6 +403,10 @@ impl InlineInput {
         self.selected().start
     }
 
+    pub(super) fn selection(&self) -> Range<usize> {
+        self.selected()
+    }
+
     pub fn selection_rects(&self) -> Vec<Bounds<Pixels>> {
         self.layout.selection(self.selected())
     }

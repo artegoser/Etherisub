@@ -147,7 +147,7 @@ impl Editor {
             {
                 let value = edit.input.read(cx).value();
                 if cue.text != value.as_ref() {
-                    cue.text = value.to_string();
+                    cue.replace_text(&value);
                     self.note_change(cx);
                     self.inspector.sync(self.cue(), self.time, true, window, cx);
                 }
@@ -171,7 +171,9 @@ impl Editor {
                         id: cue.id,
                         duration: cue.end - cue.start,
                         speaker: cue.layout.actor.clone().into(),
-                        text: cue.text.replace('\n', " ").into(),
+                        text: crate::formats::ass_drawing::display_text(cue)
+                            .replace('\n', " ")
+                            .into(),
                     })
                     .collect()
             })

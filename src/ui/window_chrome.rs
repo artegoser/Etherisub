@@ -300,9 +300,19 @@ impl Editor {
                         "main-project",
                         "Project",
                         move |mut menu, window, cx| {
-                            menu = menu.item(
-                                menu_item(&project, "Add cue", Editor::add_cue).icon(icon("plus")),
-                            );
+                            menu = menu
+                                .item(
+                                    menu_item(&project, "Add cue", Editor::add_cue)
+                                        .icon(icon("plus")),
+                                )
+                                .item(
+                                    menu_item(
+                                        &project,
+                                        "Edit ASS source…",
+                                        Editor::open_ass_source,
+                                    )
+                                    .icon(icon("file-text")),
+                                );
                             if let Some(tracks) =
                                 tracks.as_ref().filter(|tracks| !tracks.is_empty())
                             {

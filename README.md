@@ -18,6 +18,8 @@ Run `ETHERISUB_DEBUG=1 cargo run --locked` and reproduce the issue. The terminal
 - Use Text or press T, then click in the preview to place a subtitle. Double-click an existing subtitle to edit it in place. Click outside or press Ctrl+Enter to finish. Escape cancels the edit.
 - Drag a subtitle in the preview to reposition it. With Auto-key off, dragging keeps existing position keys and handles intact. Drag either side handle to change the text wrapping width.
 - Edit text and styling in Properties. Drag the unit or handle beside a numeric value to adjust it. Use a property’s curve icon to show its animation and its diamond to add or remove a key at the playhead. Fill and stroke color each use one RGB track.
+- Double-click a subtitle in the preview and select characters to format just that selection. The preview toolbar applies bold, italic, underline, or strikethrough.
+- Choose **Draw rectangle** in the preview toolbar and drag across the frame. Click a drawing to select it, drag its body to move it, and drag its points or side handles to reshape it. For vector clip handles, open **Properties → Layout → Clipping**.
 - Select a key to show its Bézier handles. Drag a numeric key to change its time or value. Drag a color key horizontally and use the color picker to change its value. Ctrl+Shift-scroll (Cmd+Shift-scroll on macOS) zooms the curve’s values around the pointer.
 - Enable Auto-key to record edits at the playhead. With it off, editing between keys shifts the existing animation.
 - Drag a cue bar to move the cue and its keys. Drag an end of the bar to trim the cue.
@@ -38,7 +40,9 @@ Use the Export menu or the convert command.
     ./Etherisub convert input.ass output.ether
     ./Etherisub convert input.ether output.vtt
 
-The .ether project format keeps the editable tracks. The converter currently reads and writes ASS, WebVTT, and SubRip. ASS export samples animated properties at the project frame rate, subject to the format’s centisecond timing resolution. WebVTT and SubRip exports report unsupported styling or motion. Some ASS features, such as karaoke and vector clips, are carried as inline overrides. They have no dedicated timeline editing controls.
+The .ether project format keeps editable tracks and the imported ASS document, including script settings, styles, comments, attachments, and inline overrides. Use **Project → Edit ASS source** to edit the document with ASS syntax. The preview and video export use libass to render those features.
+
+The converter reads and writes ASS, WebVTT, and SubRip. ASS export preserves authored animation and samples edited Etherisub tracks at the project frame rate, subject to ASS timing precision. WebVTT and SubRip exports report when they omit styling, animation, or drawings.
 
 ## Matroska and video export
 

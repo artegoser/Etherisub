@@ -1,4 +1,6 @@
 mod ass;
+pub(crate) mod ass_drawing;
+pub(crate) mod ass_inline;
 
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -6,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::model::{Project, parse_time, timecode};
+use crate::model::{AssLine, Project, parse_time, timecode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -36,6 +38,120 @@ impl Format {
 pub fn write_preview(project: &Project, out: &mut impl Write) -> Result<()> {
     ass::encode(project, out, true)?;
     Ok(())
+}
+
+pub(crate) struct AssSource {
+    pub text: String,
+    groups: Vec<(u64, usize)>,
+}
+
+pub(crate) fn ass_source(project: &Project) -> Result<AssSource> {
+    let mut buffer = Vec::new();
+    let mut groups = Vec::new();
+    ass::encode_mapped(project, &mut buffer, false, Some(&mut groups))?;
+    Ok(AssSource {
+        text: String::from_utf8(buffer)?,
+        groups,
+    })
+}
+
+impl AssSource {
+    pub(crate) fn apply(
+        &self,
+        source: &str,
+        previous: &Project,
+    ) -> Result<(Project, Vec<&'static str>)> {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        ensure!(
+            source
+                .lines()
+                .any(|line| matches!(line.trim(), "[Script Info]" | "[Events]")),
+            "ASS source needs a Script Info or Events section"
+        );
+        let (mut project, warnings) = decode(Format::Ass, source)?;
+        let before = decode(Format::Ass, &self.text)?.0;
+        let event_line = |cue: &crate::model::Cue| {
+            cue.ass_event
+                .as_ref()
+                .map_or_else(String::new, |event| event.line.clone())
+        };
+        let before: Vec<_> = before.cues.iter().map(event_line).collect();
+        let after: Vec<_> = project.cues.iter().map(event_line).collect();
+        let mut positions = HashMap::<_, Vec<usize>>::new();
+        for (index, line) in after.iter().enumerate() {
+            positions.entry(line).or_default().push(index);
+        }
+        let mut old = 0;
+        let mut occupied = vec![false; after.len()];
+        let mut retained = HashMap::new();
+        let originals: HashMap<_, _> = previous.cues.iter().map(|cue| (cue.id, cue)).collect();
+        for &(id, count) in &self.groups {
+            let Some(rows) = before.get(old..old + count) else {
+                anyhow::bail!("Could not match ASS source cue boundaries");
+            };
+            old += count;
+            let Some(first) = rows.first() else { continue };
+            if let Some(start) =
+                positions
+                    .get(first)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .find(|&start| {
+                        after.get(start..start + count) == Some(rows)
+                            && occupied[start..start + count].iter().all(|used| !used)
+                    })
+            {
+                occupied[start..start + count].fill(true);
+                retained.insert(start, (id, count));
+            }
+        }
+        let mut next = previous
+            .cues
+            .iter()
+            .map(|cue| cue.id)
+            .max()
+            .unwrap_or_default();
+        let mut ids = HashMap::new();
+        let mut original_index = 0;
+        let mut parsed = std::mem::take(&mut project.cues).into_iter().peekable();
+        while let Some(mut cue) = parsed.next() {
+            let first_id = cue.id;
+            if let Some(&(id, count)) = retained.get(&original_index) {
+                if count > 1 {
+                    cue = (*originals[&id]).clone();
+                    for _ in 1..count {
+                        parsed.next();
+                    }
+                }
+                cue.id = id;
+                original_index += count;
+            } else {
+                next = next.checked_add(1).context("No more available cue IDs")?;
+                cue.id = next;
+                original_index += 1;
+            }
+            ids.insert(first_id, cue.id);
+            project.cues.push(cue);
+        }
+        if let Some(document) = &mut project.ass {
+            Arc::make_mut(document).lines.retain_mut(|line| match line {
+                AssLine::Dialogue(id) => {
+                    if let Some(&next) = ids.get(id) {
+                        *id = next;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                AssLine::Source(_) => true,
+            });
+        }
+        project.validate()?;
+        Ok((project, warnings))
+    }
 }
 
 pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {
@@ -256,7 +372,21 @@ fn write_timed_text(
             "The media reference is only stored in the project format",
         );
     }
-    for (index, cue) in project.sorted().into_iter().enumerate() {
+    let mut index = 0;
+    for cue in project.sorted() {
+        let plain = ass_drawing::without_drawings(cue);
+        if plain != cue.text {
+            note(&mut warnings, "The target format omits ASS vector drawings");
+            if plain.trim().is_empty() {
+                continue;
+            }
+        }
+        if !cue.layout.ass_overrides.is_empty() {
+            note(
+                &mut warnings,
+                "The target format omits ASS inline overrides",
+            );
+        }
         if cue.layer != 0
             || !cue.font.is_empty()
             || cue.tracks.iter().any(|(&property, track)| {
@@ -274,7 +404,8 @@ fn write_timed_text(
         let sep = if web { '.' } else { ',' };
         let end = cue.end.max(((cue.start * 1000.0).round() + 1.0) / 1000.0);
         if !web {
-            writeln!(out, "{}", index + 1)?;
+            index += 1;
+            writeln!(out, "{index}")?;
         }
         write!(
             out,
@@ -296,8 +427,7 @@ fn write_timed_text(
                 cue.sample(Property::Width, at) * 100.0
             )?;
         }
-        let escaped = cue
-            .text
+        let escaped = plain
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;");
@@ -336,6 +466,61 @@ pub(super) fn note(warnings: &mut Vec<&'static str>, warning: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Property, Value};
+
+    #[test]
+    fn ass_document_round_trip_keeps_raw_sections_and_tags() {
+        let input = concat!(
+            "[Script Info]\nScriptType: v4.00+\nTitle: Preserve me\n",
+            "PlayResX: 640\nPlayResY: 360\nYCbCr Matrix: TV.709\n",
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+            "Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Comment\n",
+            "Dialogue: 1,0:00:00.00,0:00:05.00,Default,Speaker,15,12,10,,",
+            "{\\t(0,200,\\clip(m 1 1 l 2 2 3 2)\\frz20)\\fad(100,300)\\kt25}A\\n{\\fs22\\kf12}B\n",
+            "[Fonts]\nfontname: sample.ttf\nABCD\n[Custom Section]\nData: value\n"
+        );
+        let (source, _) = decode(Format::Ass, input).unwrap();
+        let mut native = Vec::new();
+        encode(&source, Format::Project, &mut native).unwrap();
+        let (reopened, _) = decode(Format::Project, str::from_utf8(&native).unwrap()).unwrap();
+        assert_eq!(ass_source(&reopened).unwrap().text, input);
+        let mut styled = reopened.clone();
+        ass_inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
+        let styled = ass_source(&styled).unwrap().text;
+        assert!(styled.contains("{\\b1}A{\\b0}\\n{\\fs22\\kf12}B"));
+        let mut retimed = reopened;
+        retimed.cues[0].end = 6.0;
+        assert_eq!(
+            ass_source(&retimed).unwrap().text,
+            input.replacen(
+                "Dialogue: 1,0:00:00.00,0:00:05.00",
+                "Dialogue: 1,0:00:00.00,00:00:06.00",
+                1,
+            )
+        );
+    }
+
+    #[test]
+    fn editing_ass_metadata_keeps_unmodified_sampled_native_tracks() {
+        let mut project = Project::default();
+        let id = project.add(1.0, 3.0, "Animated");
+        let track = project.cues[0].track_mut(Property::X);
+        track.set_key(0.0, Value::Scalar(0.2));
+        track.set_key(2.0, Value::Scalar(0.8));
+        let source = ass_source(&project).unwrap();
+        let changed = source
+            .text
+            .replace("WrapStyle: 1", "WrapStyle: 1\nTitle: Changed");
+        let (restored, _) = source.apply(&changed, &project).unwrap();
+        assert_eq!(restored.cues, project.cues);
+        assert_eq!(restored.cues[0].id, id);
+        assert!(
+            ass_source(&restored)
+                .unwrap()
+                .text
+                .contains("Title: Changed")
+        );
+    }
 
     #[test]
     fn preview_keeps_the_first_and_last_millisecond_of_a_cue() {

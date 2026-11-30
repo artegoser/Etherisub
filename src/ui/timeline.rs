@@ -282,7 +282,11 @@ fn clips(cues: Vec<&Cue>, view: View) -> (Vec<Clip>, usize) {
                 id: cue.id,
                 start: cue.start,
                 end: cue.end,
-                text: cue.text.lines().next().unwrap_or_default().to_owned(),
+                text: crate::formats::ass_drawing::display_text(cue)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
                 lane,
             });
         }

@@ -3,7 +3,9 @@ use gpui::{prelude::*, *};
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
 use super::theme::{mix, palette, radii};
+use super::vector_preview::Shape as VectorShape;
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
+use crate::formats::{ass_drawing, ass_inline::Emphasis};
 use crate::model::{Cue, horizontal_anchor};
 
 const MIN_ZOOM: f32 = 0.25;
@@ -129,6 +131,7 @@ impl CaptionInk {
 pub(super) struct InlineEdit {
     pub id: u64,
     initial: String,
+    overrides: Vec<crate::model::AssOverride>,
     created: bool,
 }
 
@@ -385,6 +388,7 @@ impl Editor {
         captions.sort_by_key(|cue| (cue.layer, cue.id));
         let captions: Vec<_> = captions
             .into_iter()
+            .filter(|cue| !ass_drawing::is_drawing(cue))
             .map(|cue| Caption::new(cue, self.time))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
@@ -404,9 +408,19 @@ impl Editor {
             None
         };
         let frame_bounds = self.preview_bounds.clone();
-        let empty = self.media.is_none() && self.project.cues.is_empty() && !self.text_tool;
+        let empty = self.media.is_none()
+            && self.project.cues.is_empty()
+            && !self.text_tool
+            && !self.vector_tool;
         let loading = self.loading;
         let camera = self.camera;
+        let vector = self
+            .cue()
+            .filter(|cue| Some(cue.id) == selected && cue.contains(time))
+            .cloned();
+        let script = [f64::from(self.project.width), f64::from(height)];
+        let draft = self.vector_draft();
+        let clip_open = self.inspector.vector_clip_open();
         let prepared = edit_id.and_then(|_| {
             let raster = fit(area.get(), ratio);
             let frame = camera.frame(raster);
@@ -441,6 +455,9 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(p.base))
             .when(self.text_tool, |element| element.cursor_text())
+            .when(self.vector_tool, |element| {
+                element.cursor(CursorStyle::Crosshair)
+            })
             .when(self.pan_tool || self.preview_pan.is_some(), |element| {
                 element.cursor(if self.preview_pan.is_some() {
                     CursorStyle::ClosedHand
@@ -578,16 +595,39 @@ impl Editor {
                                     window,
                                 );
                             }
+                            if let Some(cue) = &vector {
+                                for shape in VectorShape::all(cue, frame, script, time) {
+                                    shape.paint(window, p.accent_text(), p.panel);
+                                }
+                                if clip_open {
+                                    for shape in VectorShape::clips(cue, frame, script) {
+                                        shape.paint(window, p.playhead, p.panel);
+                                    }
+                                }
+                            }
+                            if let Some(draft) = draft {
+                                window.paint_quad(quad(
+                                    draft,
+                                    px(0.0),
+                                    rgba((p.accent << 8) | 0x36),
+                                    px(1.0),
+                                    rgb(p.accent),
+                                    BorderStyle::Solid,
+                                ));
+                            }
                         });
                     },
                 )
                 .size_full(),
             )
             .when_some(inline, |preview, editor| preview.child(editor))
+            .when(show_selection, |preview| {
+                preview.child(self.inline_format_bar(cx))
+            })
             .when(!empty && !loading, |preview| {
                 preview.child(self.preview_controls(cx))
             })
-            .when(self.text_tool, |preview| {
+            .when(self.text_tool || self.vector_tool, |preview| {
                 preview.child(
                     div()
                         .absolute()
@@ -599,7 +639,11 @@ impl Editor {
                         .py(px(5.0))
                         .text_size(px(11.0))
                         .text_color(rgb(p.accent_text()))
-                        .child("Click to place a subtitle"),
+                        .child(if self.vector_tool {
+                            "Drag to draw a rectangle"
+                        } else {
+                            "Click to place a subtitle"
+                        }),
                 )
             })
             .when(empty || loading, |preview| {
@@ -668,6 +712,68 @@ impl Editor {
             )
     }
 
+    fn inline_format_bar(&self, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let start = self.inline_input.read(cx).selection().start;
+        div()
+            .absolute()
+            .top(px(10.0))
+            .left(px(10.0))
+            .flex()
+            .gap(px(3.0))
+            .p(px(3.0))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(radii(cx).control)
+            .bg(rgb(p.panel))
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .children(
+                [
+                    (Emphasis::Bold, "selection-bold", "Bold selected text"),
+                    (
+                        Emphasis::Italic,
+                        "selection-italic",
+                        "Italicize selected text",
+                    ),
+                    (
+                        Emphasis::Underline,
+                        "selection-underline",
+                        "Underline selected text",
+                    ),
+                    (
+                        Emphasis::Strike,
+                        "selection-strike",
+                        "Strike through selected text",
+                    ),
+                ]
+                .map(|(style, id, label)| {
+                    icon_button(
+                        id,
+                        style.name().1,
+                        label,
+                        self.cue().is_some_and(|cue| style.active(cue, start)),
+                        true,
+                        cx.listener(move |this, _, _, cx| this.style_inline_selection(style, cx)),
+                        cx,
+                    )
+                }),
+            )
+    }
+
+    pub(super) fn style_inline_selection(&mut self, style: Emphasis, cx: &mut Context<Self>) {
+        let Some(id) = self.inline_edit.as_ref().map(|edit| edit.id) else {
+            return;
+        };
+        let range = self.inline_input.read(cx).selection();
+        if !range.is_empty()
+            && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id)
+        {
+            style.toggle(cue, range);
+            self.note_change(cx);
+        }
+    }
+
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let padding = px(3.0);
@@ -696,9 +802,19 @@ impl Editor {
                     this.pan_tool = !this.pan_tool;
                     if this.pan_tool {
                         this.text_tool = false;
+                        this.vector_tool = false;
                     }
                     cx.notify();
                 }),
+                cx,
+            ))
+            .child(icon_button(
+                "preview-draw-rectangle",
+                "square",
+                "Draw rectangle",
+                self.vector_tool,
+                true,
+                cx.listener(|this, _, window, cx| this.toggle_vector_tool(window, cx)),
                 cx,
             ))
             .child(icon_button(
@@ -849,6 +965,7 @@ impl Editor {
         self.inline_edit = Some(InlineEdit {
             id,
             initial: initial.clone(),
+            overrides: cue.layout.ass_overrides.clone(),
             created,
         });
         self.inline_input.update(cx, |input, cx| {
@@ -889,6 +1006,7 @@ impl Editor {
             && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == edit.id)
         {
             cue.text = edit.initial;
+            cue.layout.ass_overrides = edit.overrides;
         }
         self.finish_history();
         self.inspector.sync(self.cue(), self.time, true, window, cx);
@@ -933,7 +1051,7 @@ impl Editor {
         }
         let frame = self.preview_bounds.get();
         if !contains(frame, event.position) {
-            if !self.text_tool {
+            if !self.text_tool && !self.vector_tool {
                 self.finish_inline(false, window, cx);
                 self.focus.focus(window);
                 self.deselect(cx);
@@ -952,11 +1070,16 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
+        if self.begin_vector(frame, event.position, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let hit = self
             .project
             .cues
             .iter()
             .filter(|cue| cue.contains(self.time))
+            .filter(|cue| !ass_drawing::is_drawing(cue))
             .filter_map(|cue| {
                 let caption = Caption::new(cue, self.time);
                 let shape = shape(caption.clone(), frame, self.project.height, window);
@@ -1002,21 +1125,30 @@ impl Editor {
                 return;
             }
             self.focus.focus(window);
-            self.preview_drag = Some(Drag {
-                start: event.position,
-                frame,
-                x: caption.x,
-                y: caption.y,
-                width: caption.width,
-                edge,
-                wrap_center: caption.x
-                    + caption.width * (0.5 - horizontal_anchor(caption.alignment)),
-            });
+            self.begin_caption_move(event.position, frame, edge);
             cx.stop_propagation();
         } else {
             self.focus.focus(window);
             self.deselect(cx);
         }
+    }
+
+    pub(super) fn begin_caption_move(
+        &mut self,
+        start: Point<Pixels>,
+        frame: Bounds<Pixels>,
+        edge: i32,
+    ) {
+        let Some(cue) = self.cue() else { return };
+        self.preview_drag = Some(Drag {
+            start,
+            frame,
+            x: cue.sample(Property::X, self.time),
+            y: cue.sample(Property::Y, self.time),
+            width: cue.sample(Property::Width, self.time),
+            edge,
+            wrap_center: cue.wrap_center(self.time),
+        });
     }
 
     pub(super) fn move_preview(
@@ -1025,6 +1157,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.move_vector(point, cx) {
+            return;
+        }
         if let Some(pan) = self.preview_pan {
             let delta = point - pan.origin;
             self.camera.set_center(gpui::point(

@@ -9,6 +9,7 @@ use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
 use super::{Editor, MONO, button, button_label, icon};
+use crate::formats::ass_drawing;
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
@@ -123,6 +124,10 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn vector_clip_open(&self) -> bool {
+        self.tab == InspectorTab::Layout && self.expanded[Details::Clipping as usize]
+    }
+
     pub(super) fn scrubbing(&self) -> bool {
         self.value_drag.is_some()
     }
@@ -198,7 +203,7 @@ impl Inspector {
                         if let Some(cue) = editor.cue_mut()
                             && cue.text != value.as_str()
                         {
-                            cue.text = value.to_string();
+                            cue.replace_text(&value);
                             editor.note_change(cx);
                         }
                     }
@@ -611,7 +616,7 @@ impl Editor {
             });
         let content = if let Some(cue) = selected {
             let fields = match tab {
-                InspectorTab::Caption => self.caption_controls(cx),
+                InspectorTab::Caption => self.caption_controls(cue, cx),
                 InspectorTab::Style => form()
                     .child(self.typography_controls(cue, cx))
                     .child(self.appearance_controls(cue, cx)),
@@ -666,11 +671,16 @@ impl Editor {
             .child(content)
     }
 
-    fn caption_controls(&self, cx: &mut Context<Self>) -> Div {
+    fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let title = if ass_drawing::is_drawing(cue) {
+            "Drawing commands"
+        } else {
+            "Subtitle text"
+        };
         form()
             .child(
-                section("Subtitle text", p).child(
+                section(title, p).child(
                     div()
                         .key_context("SubtitleCaption")
                         .on_action(|_: &FocusNextField, window, _| window.focus_next())
@@ -926,12 +936,18 @@ impl Editor {
     }
 
     fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
-        section_break(palette(cx)).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
+        let p = palette(cx);
+        let vector = ass_drawing::clip_inverse(cue);
+        section_break(p).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(self.properties(cue, Property::CLIP, cx))
+                .child(if vector.is_some() {
+                    field_label("Drag clip points in the preview.", p)
+                } else {
+                    self.properties(cue, Property::CLIP, cx)
+                })
                 .child(
                     div()
                         .flex()
@@ -939,10 +955,14 @@ impl Editor {
                         .child(button(
                             "invert-clip",
                             "Invert clip",
-                            cue.layout.inverse_clip,
+                            vector.unwrap_or(cue.layout.inverse_clip),
                             cx.listener(|this, _, _, cx| {
                                 if let Some(cue) = this.cue_mut() {
-                                    cue.layout.inverse_clip = !cue.layout.inverse_clip;
+                                    if let Some(inverse) = ass_drawing::clip_inverse(cue) {
+                                        ass_drawing::change_clip(cue, Some(!inverse));
+                                    } else {
+                                        cue.layout.inverse_clip = !cue.layout.inverse_clip;
+                                    }
                                     this.note_change(cx);
                                 }
                             }),
@@ -955,6 +975,7 @@ impl Editor {
                             cx.listener(|this, _, _, cx| {
                                 if let Some(cue) = this.cue_mut() {
                                     cue.layout.inverse_clip = false;
+                                    ass_drawing::change_clip(cue, None);
                                     for property in Property::CLIP {
                                         cue.tracks.remove(property);
                                     }

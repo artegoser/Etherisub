@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -466,6 +467,8 @@ pub struct Cue {
     #[serde(default)]
     pub tracks: std::collections::BTreeMap<Property, Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ass_event: Option<Arc<AssEvent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     original_placement: Option<Placement>,
 }
 
@@ -493,6 +496,26 @@ pub struct Layout {
 pub struct AssOverride {
     pub character: usize,
     pub code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssEvent {
+    pub line: String,
+    pub format: Vec<String>,
+    pub values: Vec<String>,
+    pub baseline: Box<Cue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AssLine {
+    Source(String),
+    Dialogue(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssDocument {
+    pub lines: Vec<AssLine>,
 }
 
 impl Default for Layout {
@@ -528,6 +551,7 @@ impl Cue {
             strike: false,
             layout: Layout::default(),
             tracks: Default::default(),
+            ass_event: None,
             original_placement: None,
         }
     }
@@ -545,6 +569,43 @@ impl Cue {
                 })
                 .collect(),
         });
+    }
+
+    pub fn replace_text_span(&mut self, bytes: std::ops::Range<usize>, text: &str) {
+        let start = self.text[..bytes.start].chars().count();
+        let old_len = self.text[bytes.clone()].chars().count();
+        let new_len = text.chars().count();
+        for tag in &mut self.layout.ass_overrides {
+            if tag.character > start {
+                tag.character = if tag.character >= start + old_len {
+                    tag.character - old_len + new_len
+                } else {
+                    start + (tag.character - start).min(new_len)
+                };
+            }
+        }
+        self.text.replace_range(bytes, text);
+    }
+
+    pub fn replace_text(&mut self, text: &str) {
+        let prefix: usize = self
+            .text
+            .chars()
+            .zip(text.chars())
+            .take_while(|(old, new)| old == new)
+            .map(|(old, _)| old.len_utf8())
+            .sum();
+        let suffix: usize = self.text[prefix..]
+            .chars()
+            .rev()
+            .zip(text[prefix..].chars().rev())
+            .take_while(|(old, new)| old == new)
+            .map(|(old, _)| old.len_utf8())
+            .sum();
+        self.replace_text_span(
+            prefix..self.text.len() - suffix,
+            &text[prefix..text.len() - suffix],
+        );
     }
 
     pub fn reset_placement(&mut self) {
@@ -702,6 +763,8 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<PathBuf>,
     pub cues: Vec<Cue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ass: Option<Arc<AssDocument>>,
 }
 
 impl Default for Project {
@@ -713,6 +776,7 @@ impl Default for Project {
             fps: 24.0,
             media: None,
             cues: Vec::new(),
+            ass: None,
         }
     }
 }

@@ -58,8 +58,8 @@ impl History {
 
     pub fn subtitles_dirty(&self, project: &Project) -> bool {
         self.saved.as_ref().map_or_else(
-            || !project.cues.is_empty(),
-            |saved| saved.cues != project.cues,
+            || !project.cues.is_empty() || project.ass.is_some(),
+            |saved| saved.cues != project.cues || saved.ass != project.ass,
         )
     }
 

@@ -1,4 +1,5 @@
 mod ass_render;
+mod ass_source;
 mod audio_timeline;
 mod color_input;
 mod cue_list;
@@ -17,6 +18,7 @@ mod settings;
 mod theme;
 mod timeline;
 mod unsaved;
+mod vector_preview;
 mod waveform;
 mod window_chrome;
 
@@ -109,6 +111,7 @@ pub fn run(path: Option<PathBuf>) {
                 ]);
             }
 
+            ass_source::init(cx);
             settings::init(cx);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -241,10 +244,13 @@ struct Editor {
     cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
+    vector_tool: bool,
+    vector_gesture: Option<vector_preview::Gesture>,
     camera: preview::Camera,
     pan_tool: bool,
     preview_pan: Option<preview::Pan>,
     ass_preview: Rc<RefCell<Option<ass_render::Renderer>>>,
+    ass_source: Option<ass_source::SourceEditor>,
     inspector: Inspector,
     time: f64,
     clock: Option<(Instant, f64)>,
@@ -276,7 +282,7 @@ impl Editor {
                         if let Some(cue) = editor.project.cues.iter_mut().find(|cue| cue.id == id)
                             && cue.text != value
                         {
-                            cue.text = value.to_string();
+                            cue.replace_text(value);
                             editor.note_change(cx);
                             editor
                                 .inspector
@@ -344,10 +350,13 @@ impl Editor {
             cue_popup: None,
             graph_range: None,
             preview_drag: None,
+            vector_tool: false,
+            vector_gesture: None,
             camera: Default::default(),
             pan_tool: false,
             preview_pan: None,
             ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new().ok())),
+            ass_source: None,
             inspector: Inspector::new(window, cx),
             time: 0.0,
             clock: None,
@@ -425,6 +434,7 @@ impl Editor {
         self.cue_list_rows.get_mut().take();
         self.dirty = true;
         if self.preview_drag.is_none()
+            && self.vector_gesture.is_none()
             && self.timeline_drag.is_none()
             && !self.audio_timeline.editing()
             && !self.inspector.scrubbing()
@@ -443,7 +453,7 @@ impl Editor {
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unsaved.is_some() {
+        if self.unsaved.is_some() || self.ass_source.is_some() {
             return;
         }
         self.finish_inline(false, window, cx);
@@ -452,6 +462,7 @@ impl Editor {
         self.typing_text = false;
         window.focus(&self.focus);
         self.preview_drag = None;
+        self.vector_gesture = None;
         self.timeline_drag = None;
         self.cue_range = None;
         self.audio_timeline.cancel_drag();
@@ -945,6 +956,7 @@ impl Editor {
             || self.cue_list_edit.is_some()
             || self.inline_edit.is_some()
             || self.preview_drag.is_some()
+            || self.vector_gesture.is_some()
             || self.timeline_drag.is_some()
             || self.audio_timeline.editing()
             || self.cue().is_some_and(|cue| cue.contains(self.time))
@@ -1064,8 +1076,10 @@ impl Editor {
                     self.loading = false;
                     self.waiting_picture &= info.video;
                     if self.fit_on_open && info.video {
-                        self.project.width = info.width;
-                        self.project.height = info.height;
+                        if self.project.ass.is_none() {
+                            self.project.width = info.width;
+                            self.project.height = info.height;
+                        }
                         self.project.fps = info.fps;
                         self.history.update_media_info(&self.project);
                     }
@@ -1176,6 +1190,7 @@ impl Editor {
         if button == MouseButton::Left {
             self.finish_property_scrub(cx);
             self.finish_cue_range(event.position.x, window, cx);
+            self.finish_vector(false, window, cx);
             self.preview_drag = None;
             self.finish_audio_drag(window, cx);
             if !self.typing_text && self.inline_edit.is_none() {
@@ -1474,6 +1489,13 @@ impl Editor {
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.ass_source.is_some() {
+            if key.key == "escape" {
+                self.close_ass_source(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if key.key == "escape"
             || (key.key == "o" && (key.modifiers.control || key.modifiers.platform))
         {
@@ -1504,6 +1526,13 @@ impl Editor {
             self.finish_cue_list_edit(key.key == "escape", window, cx);
             cx.stop_propagation();
             window.prevent_default();
+            return;
+        }
+        if key.key == "escape" && (self.vector_tool || self.vector_gesture.is_some()) {
+            self.finish_vector(true, window, cx);
+            self.vector_tool = false;
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         if key.key == "escape" && (self.inline_edit.is_some() || self.text_tool) {
@@ -1540,6 +1569,18 @@ impl Editor {
             return;
         }
         if key.modifiers.control || key.modifiers.platform {
+            if self.inline_edit.is_some()
+                && let Some(style) = match key.key.as_str() {
+                    "b" => Some(formats::ass_inline::Emphasis::Bold),
+                    "i" => Some(formats::ass_inline::Emphasis::Italic),
+                    "u" => Some(formats::ass_inline::Emphasis::Underline),
+                    _ => None,
+                }
+            {
+                self.style_inline_selection(style, cx);
+                cx.stop_propagation();
+                return;
+            }
             match key.key.as_str() {
                 "s" => self.save(Save::Project, window, cx),
                 "o" if key.modifiers.shift => self.open_dialog(Open::Media, window, cx),
@@ -1570,6 +1611,7 @@ impl Editor {
                     self.text_tool = !self.text_tool;
                     if self.text_tool {
                         self.pan_tool = false;
+                        self.vector_tool = false;
                     }
                     cx.notify();
                 }
@@ -1709,6 +1751,7 @@ impl Editor {
                     this.text_tool = !this.text_tool;
                     if this.text_tool {
                         this.pan_tool = false;
+                        this.vector_tool = false;
                     }
                     cx.notify();
                 }),
@@ -2020,6 +2063,9 @@ impl Render for Editor {
             })
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, corners, cx))
+            })
+            .when(self.ass_source.is_some(), |editor| {
+                editor.child(self.ass_source_dialog(corners, cx))
             })
             .child(pane_cursor::limits(
                 self.preview_area.clone(),

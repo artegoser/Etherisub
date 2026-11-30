@@ -1,12 +1,13 @@
 use std::ffi::{CString, c_char, c_int, c_longlong, c_uint, c_void};
 use std::path::PathBuf;
 use std::ptr::{NonNull, null};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
 
 use crate::formats;
-use crate::model::{Project, Value};
+use crate::model::{AssDocument, AssLine, Project, Value};
 
 #[repr(C)]
 struct Image {
@@ -31,6 +32,7 @@ struct Api {
     renderer_init: unsafe extern "C" fn(Object) -> Object,
     renderer_done: unsafe extern "C" fn(Object),
     set_frame_size: unsafe extern "C" fn(Object, c_int, c_int),
+    set_extract_fonts: unsafe extern "C" fn(Object, c_int),
     set_fonts:
         unsafe extern "C" fn(Object, *const c_char, *const c_char, c_int, *const c_char, c_int),
     read_memory: unsafe extern "C" fn(Object, *mut c_char, usize, *mut c_char) -> Object,
@@ -69,6 +71,7 @@ impl Api {
                 renderer_init: *library.get(b"ass_renderer_init\0")?,
                 renderer_done: *library.get(b"ass_renderer_done\0")?,
                 set_frame_size: *library.get(b"ass_set_frame_size\0")?,
+                set_extract_fonts: *library.get(b"ass_set_extract_fonts\0")?,
                 set_fonts: *library.get(b"ass_set_fonts\0")?,
                 read_memory: *library.get(b"ass_read_memory\0")?,
                 free_track: *library.get(b"ass_free_track\0")?,
@@ -99,6 +102,9 @@ pub struct Renderer {
     script: Vec<u8>,
     size: (i32, i32),
     overlay: Option<Overlay>,
+    attached_fonts: Vec<crate::matroska::Font>,
+    document: Option<Arc<AssDocument>>,
+    has_document_fonts: bool,
 }
 
 impl Renderer {
@@ -148,6 +154,9 @@ impl Renderer {
                 script: Vec::new(),
                 size: (0, 0),
                 overlay: None,
+                attached_fonts: fonts.to_vec(),
+                document: None,
+                has_document_fonts: false,
             })
         }
     }
@@ -162,6 +171,7 @@ impl Renderer {
         if width == 0 || height == 0 || project.cues.is_empty() {
             return Ok(self.overlay.take().is_some());
         }
+        let extract_fonts = self.prepare_document_fonts(project.ass.as_ref())?;
         let mut script = Vec::new();
         formats::write_preview(project, &mut script)?;
         // SAFETY: libass objects are owned by this Renderer. Rendering and copying happen synchronously.
@@ -176,6 +186,7 @@ impl Renderer {
                 if let Some(track) = self.track.take() {
                     (self.api.free_track)(track.as_ptr());
                 }
+                (self.api.set_extract_fonts)(self.library.as_ptr(), i32::from(extract_fonts));
                 self.track = NonNull::new((self.api.read_memory)(
                     self.library.as_ptr(),
                     script.as_mut_ptr().cast(),
@@ -204,6 +215,27 @@ impl Renderer {
 
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref()
+    }
+
+    fn prepare_document_fonts(&mut self, document: Option<&Arc<AssDocument>>) -> Result<bool> {
+        let changed = match (&self.document, document) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        if !changed {
+            return Ok(false);
+        }
+        let has_fonts = document.is_some_and(|doc| {
+            doc.lines.iter().any(|line| matches!(line, AssLine::Source(text) if text.trim().eq_ignore_ascii_case("[Fonts]")))
+        });
+        if self.has_document_fonts {
+            // Embedded fonts are owned by libass's library, across track reloads.
+            *self = Self::new(&self.attached_fonts)?;
+        }
+        self.document = document.cloned();
+        self.has_document_fonts = has_fonts;
+        Ok(has_fonts)
     }
 }
 
@@ -342,6 +374,13 @@ pub fn snapshot(project: &Project, time: f64) -> Project {
         .map(|cue| {
             let mut snapshot = cue.clone();
             for (&property, track) in &mut snapshot.tracks {
+                if cue
+                    .ass_event
+                    .as_ref()
+                    .is_some_and(|event| event.baseline.tracks.get(&property) == Some(track))
+                {
+                    continue;
+                }
                 track.value = if property.is_color() {
                     Value::Rgb(cue.color(property, time).map(f64::from))
                 } else {
@@ -360,5 +399,6 @@ pub fn snapshot(project: &Project, time: f64) -> Project {
         fps: project.fps,
         cues,
         media: None,
+        ass: project.ass.clone(),
     }
 }
