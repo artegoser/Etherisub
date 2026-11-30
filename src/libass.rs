@@ -47,7 +47,7 @@ impl Api {
         let candidates: &[&str] = if cfg!(target_os = "macos") {
             &["libass.9.dylib", "libass.dylib"]
         } else if cfg!(target_os = "windows") {
-            &["libass-9.dll", "ass.dll"]
+            &["ass-9.dll", "libass-9.dll", "ass.dll"]
         } else {
             &["libass.so.9", "libass.so"]
         };

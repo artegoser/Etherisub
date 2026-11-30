@@ -4,9 +4,22 @@ Etherisub is a desktop subtitle editor for timing, typesetting, and animation. E
 
 ## Run from source
 
-You’ll need a recent stable Rust toolchain with Cargo. If you use rustup, run `rustup update stable`.
+Install [stable Rust with Cargo](https://rustup.rs/), then follow the setup for your OS. The macOS and Windows instructions are experimental.
 
-On Fedora, install the build dependencies and runtime libraries.
+### Linux
+
+Use a Wayland or X11 desktop with a Vulkan-capable graphics driver. File dialogs use `xdg-desktop-portal` with the backend for your desktop.
+
+**Debian and Ubuntu**
+
+```sh
+sudo apt install build-essential pkg-config libclang-dev libasound2-dev \
+  libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libass9 fontconfig libvulkan1 libavformat-dev libavcodec-dev libavutil-dev \
+  libswscale-dev libswresample-dev
+```
+
+**Fedora**
 
 ```sh
 sudo dnf install gcc clang-devel pkgconf-pkg-config alsa-lib-devel \
@@ -16,7 +29,42 @@ sudo dnf install gcc clang-devel pkgconf-pkg-config alsa-lib-devel \
   'pkgconfig(libswscale)' 'pkgconfig(libswresample)'
 ```
 
-The FFmpeg entries select a development package from your configured repositories. Run the app from a Wayland or X11 desktop with a Vulkan-capable graphics driver.
+**Arch Linux**
+
+```sh
+sudo pacman -S --needed base-devel clang pkgconf alsa-lib wayland libx11 libxcb \
+  libxkbcommon libxkbcommon-x11 libass fontconfig vulkan-icd-loader ffmpeg
+```
+
+### macOS
+
+Install full [Xcode](https://developer.apple.com/xcode/) and open it once to finish setup. Then select it, install its Metal toolchain, and use [Homebrew](https://brew.sh/) to install the media libraries.
+
+```sh
+sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+xcodebuild -downloadComponent metalToolchain
+brew install pkgconf ffmpeg libass
+export PKG_CONFIG_PATH="$(brew --prefix ffmpeg)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export DYLD_LIBRARY_PATH="$(brew --prefix libass)/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+```
+
+### Windows (x64)
+
+Use the x64 MSVC Rust toolchain. Install Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK that includes `fxc.exe`. Install [LLVM](https://github.com/llvm/llvm-project/releases) with `libclang.dll` and set `LIBCLANG_PATH` to its `bin` folder if it differs from the default below.
+
+Bootstrap [vcpkg](https://learn.microsoft.com/en-us/vcpkg/consume/classic-mode), then install the shared media libraries from an x64 Developer PowerShell. Use your vcpkg location for `VCPKG_ROOT`.
+
+```powershell
+$env:VCPKG_ROOT = "$env:USERPROFILE\vcpkg"
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+& "$env:VCPKG_ROOT\vcpkg.exe" install ffmpeg:x64-windows libass:x64-windows
+$env:FFMPEG_DIR = "$env:VCPKG_ROOT\installed\x64-windows"
+$env:Path = "$env:FFMPEG_DIR\bin;$env:Path"
+```
+
+If the build can’t find `fxc.exe`, set `GPUI_FXC_PATH` to its full path in the Windows SDK.
+
+### Launch
 
 From the directory containing `Cargo.toml`, run the editor.
 
@@ -32,7 +80,7 @@ Build the executable with Cargo.
 cargo build --release --locked
 ```
 
-Launch the resulting binary with `./target/release/etherisub`.
+Launch `./target/release/etherisub` on Linux or macOS, or `.\target\release\etherisub.exe` on Windows. Use the same terminal session so the library paths are available.
 
 ## Start editing
 
