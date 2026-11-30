@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
 use gpui_component::IndexPath;
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
@@ -10,7 +10,7 @@ use gpui_component::{Disableable, Sizable};
 
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
-use super::{Editor, MONO, button, icon};
+use super::{Editor, MONO, button, button_label, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
@@ -579,22 +579,16 @@ impl Editor {
             });
         let content = if let Some(cue) = selected {
             let emphasis =
-                |id, name, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
-                    button(
-                        id,
-                        name,
-                        active,
-                        cx.listener(move |this, _, _, cx| {
+                |id, label, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
+                    choice_button(id, label, active, p, cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             if let Some(cue) = this.cue_mut() {
                                 let value = field(cue);
                                 *value = !*value;
                                 this.note_change(cx);
                             }
-                        }),
-                        cx,
-                    )
-                    .flex_1()
-                    .px(px(2.0))
+                        },
+                    ))
                 };
             div()
                 .id("properties")
@@ -638,25 +632,31 @@ impl Editor {
                                         .placeholder("Font family")
                                         .search_placeholder("Find a font"),
                                 )
-                                .child(control_group(p).children([
-                                    emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
+                                .child(div().flex().gap(px(5.0)).children([
+                                    emphasis(
+                                        "bold",
+                                        div().font_weight(FontWeight::BOLD).child("Bold"),
+                                        cue.bold,
+                                        |cue| &mut cue.bold,
+                                        cx,
+                                    ),
                                     emphasis(
                                         "italic",
-                                        "Italic",
+                                        div().italic().child("Italic"),
                                         cue.italic,
                                         |cue| &mut cue.italic,
                                         cx,
                                     ),
                                     emphasis(
                                         "underline",
-                                        "Underline",
+                                        div().underline().child("Underline"),
                                         cue.underline,
                                         |cue| &mut cue.underline,
                                         cx,
                                     ),
                                     emphasis(
                                         "strike",
-                                        "Strike",
+                                        div().line_through().child("Strike"),
                                         cue.strike,
                                         |cue| &mut cue.strike,
                                         cx,
@@ -680,7 +680,7 @@ impl Editor {
                                         .child(
                                             button(
                                                 "center-in-frame",
-                                                "Center",
+                                                "Center in frame",
                                                 false,
                                                 cx.listener(|this, _, window, cx| {
                                                     this.change_placement(false, window, cx)
@@ -688,6 +688,7 @@ impl Editor {
                                                 cx,
                                             )
                                             .flex_1()
+                                            .px(px(5.0))
                                             .border_1()
                                             .border_color(rgb(p.line)),
                                         )
@@ -702,6 +703,7 @@ impl Editor {
                                                 cx,
                                             )
                                             .flex_1()
+                                            .px(px(5.0))
                                             .border_1()
                                             .border_color(rgb(p.line)),
                                         ),
@@ -722,12 +724,18 @@ impl Editor {
                                         Button::new("advanced-properties")
                                             .small()
                                             .ghost()
-                                            .icon(icon(if self.inspector.advanced {
-                                                "chevron-down"
-                                            } else {
-                                                "chevron-right"
-                                            }))
-                                            .label("Advanced")
+                                            .w_full()
+                                            .justify_start()
+                                            .px(px(6.0))
+                                            .icon(
+                                                icon(if self.inspector.advanced {
+                                                    "chevron-down"
+                                                } else {
+                                                    "chevron-right"
+                                                })
+                                                .text_color(rgb(p.muted)),
+                                            )
+                                            .child(button_label("Advanced", p.text))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.inspector.advanced = !this.inspector.advanced;
                                                 cx.notify();
@@ -878,13 +886,24 @@ impl Editor {
                                         )
                                 }),
                         )
-                        .child(div().flex().pt(px(8.0)).child(button(
-                            "remove-cue",
-                            "Delete cue",
-                            false,
-                            cx.listener(|this, _, window, cx| this.delete_cue(window, cx)),
-                            cx,
-                        ))),
+                        .child(
+                            div().flex().child(
+                                Button::new("remove-cue")
+                                    .small()
+                                    .px(px(6.0))
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .foreground(rgb(p.danger).into())
+                                            .hover(rgb(p.danger_bg()).into())
+                                            .active(rgb(p.danger_bg()).into()),
+                                    )
+                                    .icon(icon("trash").text_color(rgb(p.danger)))
+                                    .child(button_label("Delete cue", p.danger))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.delete_cue(window, cx);
+                                    })),
+                            ),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -949,38 +968,42 @@ impl Editor {
         let group = |label: &'static str, choices: [(&'static str, &'static str, u8); 3]| {
             div()
                 .flex()
-                .flex_col()
-                .gap(px(3.0))
+                .items_center()
+                .gap(px(6.0))
                 .child(
                     div()
+                        .w(px(69.0))
+                        .flex_none()
                         .text_color(rgb(p.muted))
                         .text_size(px(11.0))
                         .child(label),
                 )
-                .child(control_group(p).children(choices.map(|(id, label, value)| {
-                    button(
-                        id,
-                        label,
-                        alignment == value,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(cue) = this.cue_mut() {
-                                cue.layout.alignment = value + 1;
-                                this.note_change(cx);
-                            }
-                        }),
-                        cx,
-                    )
-                    .flex_1()
-                })))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.0))
+                        .children(choices.map(|(id, label, value)| {
+                            choice_button(id, div().child(label), alignment == value, p, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(cue) = this.cue_mut() {
+                                        cue.layout.alignment = value + 1;
+                                        this.note_change(cx);
+                                    }
+                                }))
+                        })),
+                )
         };
         let horizontal = (alignment / 3) * 3;
         let vertical = alignment % 3;
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(5.0))
+            .pt(px(3.0))
             .child(group(
-                "Text alignment",
+                "Align text",
                 [
                     ("align-left", "Left", horizontal),
                     ("align-center", "Center", horizontal + 1),
@@ -988,7 +1011,7 @@ impl Editor {
                 ],
             ))
             .child(group(
-                "Vertical anchor",
+                "Anchor",
                 [
                     ("anchor-top", "Top", vertical + 6),
                     ("anchor-middle", "Middle", vertical + 3),
@@ -1035,9 +1058,15 @@ impl Editor {
             ""
         };
         let input = if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
-            ColorPicker::new(&self.inspector.colors[index])
-                .anchor(Corner::TopRight)
-                .small()
+            div()
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(rgb(p.line))
+                .child(
+                    ColorPicker::new(&self.inspector.colors[index])
+                        .anchor(Corner::TopRight)
+                        .small(),
+                )
                 .into_any_element()
         } else {
             self.inspector
@@ -1091,6 +1120,7 @@ impl Editor {
                     .truncate()
                     .text_size(px(12.0))
                     .text_color(rgb(if active { p.accent_text() } else { p.text }))
+                    .hover(move |style| style.text_color(rgb(p.accent_text())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window);
                         this.choose_property(property, cx);
@@ -1172,33 +1202,49 @@ impl Editor {
     }
 }
 
-fn control_group(p: Palette) -> Div {
-    div()
-        .flex()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .border_1()
-        .border_color(rgb(p.line))
-        .rounded(px(6.0))
-        .bg(rgb(p.base))
+fn choice_button(id: &'static str, label: Div, active: bool, p: Palette, cx: &App) -> Button {
+    let foreground = if active { p.accent_text() } else { p.text };
+    let background = if active { p.selected() } else { p.base };
+    let border = if active { p.accent } else { p.line };
+    Button::new(id)
+        .small()
+        .w_0()
+        .min_w_0()
+        .flex_1()
+        .h(px(27.0))
+        .px(px(3.0))
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(background).into())
+                .foreground(rgb(foreground).into())
+                .border(rgb(border).into())
+                .hover(rgb(if active { p.selected_hover() } else { p.field }).into())
+                .active(rgb(p.selected_hover()).into()),
+        )
+        .child(
+            label
+                .flex_none()
+                .text_size(px(12.0))
+                .text_color(rgb(foreground)),
+        )
 }
 
 fn section_frame(p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
-        .mb(px(12.0))
+        .gap(px(7.0))
+        .mb(px(14.0))
         .border_t_1()
         .border_color(rgb(p.line))
-        .pt(px(12.0))
+        .pt(px(14.0))
 }
 
 fn section(title: &'static str, p: Palette) -> Div {
     section_frame(p).child(
         div()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(12.0))
+            .text_size(px(13.0))
             .text_color(rgb(p.text))
             .child(title),
     )
