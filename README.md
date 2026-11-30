@@ -17,7 +17,7 @@ Run `ETHERISUB_DEBUG=1 cargo run --locked` and reproduce the issue. The terminal
 - Open media and subtitles from the toolbar, or add a cue at the playhead.
 - Use Text or press T, then click in the preview to place a subtitle. Double-click an existing subtitle to edit it in place. Click outside or press Ctrl+Enter to finish. Escape cancels the edit.
 - Drag a subtitle in the preview to reposition it. With Auto-key off, dragging keeps existing position keys and handles intact. Drag either side handle to change the text wrapping width.
-- Edit text and styling in Properties. Click a property name to show its curve and its diamond to add or remove a key at the playhead. Fill and stroke color each use one RGB track.
+- Edit text and styling in Properties. Drag the unit or handle beside a numeric value to adjust it. Use a property’s curve icon to show its animation and its diamond to add or remove a key at the playhead. Fill and stroke color each use one RGB track.
 - Select a key to show its Bézier handles. Drag a numeric key to change its time or value. Drag a color key horizontally and use the color picker to change its value. Ctrl+Shift-scroll (Cmd+Shift-scroll on macOS) zooms the curve’s values around the pointer.
 - Enable Auto-key to record edits at the playhead. With it off, editing between keys shifts the existing animation.
 - Drag a cue bar to move the cue and its keys. Drag an end of the bar to trim the cue.
@@ -28,7 +28,7 @@ Run `ETHERISUB_DEBUG=1 cargo run --locked` and reproduce the issue. The terminal
 - Drag across the waveform to create a cue. Drag a selected cue’s blue handles to trim it. Click empty space to clear the selection. The audio mode button switches between waveform and spectrogram.
 - Right-click a cue for Properties, Duplicate, and Delete. Ctrl+Z undoes an edit. Ctrl+Shift+Z or Ctrl+Y redoes it.
 - Switch to Cue list to see timings and frame numbers. Click a cue to seek to its start. Space plays or pauses. Left and Right step by a frame.
-- Selection follows the current cue during playback. Use the repeat button beside Play to loop the selected cue.
+- Selection follows the current cue during playback. Scrolling the cue list pauses its automatic scrolling. Click the target icon to resume following. Use the repeat button beside Play to loop the selected cue.
 - Choose a font family from the searchable list in Properties.
 
 ## Convert subtitles

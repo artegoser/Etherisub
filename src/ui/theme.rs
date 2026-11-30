@@ -11,7 +11,6 @@ pub(super) const MAX_RADIUS: u8 = 12;
 pub(super) struct Radii {
     pub(super) control: Pixels,
     pub(super) compact: Pixels,
-    pub(super) dialog: Pixels,
 }
 
 impl Radii {
@@ -19,7 +18,6 @@ impl Radii {
         Self {
             control,
             compact: control * (2.0 / 3.0),
-            dialog: control * 2.0,
         }
     }
 
@@ -307,8 +305,9 @@ impl ThemeStyle {
         let theme = Theme::global_mut(cx);
         theme.font_family = FONT.into();
         theme.radius = px(f32::from(self.radius.min(MAX_RADIUS)));
-        theme.radius_lg = Radii::new(theme.radius).dialog;
-        theme.colors.background = rgb(p.panel).into();
+        theme.radius_lg = Radii::new(theme.radius).containing(px(6.0));
+        // App windows paint the surface and its corners. Popovers have a separate fill.
+        theme.colors.background = transparent_black();
         theme.colors.foreground = rgb(p.text).into();
         theme.colors.muted = rgb(p.field).into();
         theme.colors.muted_foreground = rgb(p.muted).into();
@@ -337,7 +336,7 @@ impl ThemeStyle {
         theme.colors.list_active_border = rgb(p.accent).into();
         theme.colors.title_bar = rgb(p.panel).into();
         theme.colors.title_bar_border = rgb(p.line).into();
-        theme.colors.window_border = rgb(p.line).into();
+        theme.colors.window_border = transparent_black();
         theme.colors.scrollbar = transparent_black();
         theme.colors.scrollbar_thumb = rgb(p.scroll_thumb()).into();
         theme.colors.scrollbar_thumb_hover = rgb(p.muted).into();
@@ -363,6 +362,13 @@ mod tests {
             }
         };
         0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    #[test]
+    fn containing_radius_accounts_for_padding_and_border() {
+        let inset = px(9.0) + px(1.0);
+        assert_eq!(Radii::new(px(6.0)).containing(inset), px(16.0));
+        assert_eq!(Radii::new(px(0.0)).containing(inset), px(0.0));
     }
 
     #[test]

@@ -107,6 +107,7 @@ impl Editor {
     pub(super) fn unsaved_dialog(
         &self,
         confirmation: &Confirmation,
+        corners: Corners<Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = palette(cx);
@@ -116,7 +117,7 @@ impl Editor {
         };
         let saving = confirmation.saving;
         let busy = self.embedded.is_some() && self.media_job.is_some();
-        modal_backdrop().child(
+        modal_backdrop(corners).child(
             modal_panel(416.0, cx)
                 .id("unsaved")
                 .track_focus(&self.unsaved_focus)
@@ -215,8 +216,8 @@ impl Editor {
     }
 }
 
-pub(super) fn modal_backdrop() -> Div {
-    div()
+pub(super) fn modal_backdrop(corners: Corners<Pixels>) -> Div {
+    super::window_chrome::round_surface(div(), corners)
         .absolute()
         .inset_0()
         .occlude()
@@ -237,5 +238,5 @@ pub(super) fn modal_panel(width: f32, cx: &App) -> Div {
         .bg(rgb(p.panel))
         .border_1()
         .border_color(rgb(p.line))
-        .rounded(radii(cx).dialog)
+        .rounded(radii(cx).containing(px(19.0)))
 }

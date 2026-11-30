@@ -6,10 +6,12 @@ mod file_picker;
 mod history;
 mod inline_text;
 mod inspector;
+mod inspector_font;
 mod media_workflows;
 mod pane_cursor;
 mod preview;
 mod scrolling;
+mod scrub;
 mod settings;
 mod theme;
 mod timeline;
@@ -30,7 +32,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::{Disableable, Root, Sizable, TITLE_BAR_HEIGHT, window_paddings};
 use theme::palette;
-use window_chrome::icon;
+use window_chrome::{client_frame, icon, round_surface, window_corners};
 
 use crate::debug_log;
 use crate::formats::{self, Format};
@@ -48,7 +50,7 @@ const KEY_CONTEXT: &str = "Etherisub";
 const TRANSPORT_HEIGHT: f32 = 42.0;
 const STATUS_HEIGHT: f32 = 25.0;
 const MIN_EDITOR_WIDTH: f32 = 510.0;
-const MIN_PROPERTIES_WIDTH: f32 = 260.0;
+const MIN_PROPERTIES_WIDTH: f32 = 300.0;
 const TIMELINE_HEADER_HEIGHT: f32 =
     TRANSPORT_HEIGHT + timeline::RULER_HEIGHT + audio_timeline::HEIGHT;
 const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 129.0;
@@ -576,16 +578,7 @@ impl Editor {
         if self.selected != Some(id) {
             self.finish_inline(false, window, cx);
             self.selected = Some(id);
-            if let Some(cue) = self.cue()
-                && cue
-                    .tracks
-                    .get(&self.property)
-                    .is_none_or(|track| track.keys.is_empty())
-                && let Some((&property, _)) =
-                    cue.tracks.iter().find(|(_, track)| !track.keys.is_empty())
-            {
-                self.property = property;
-            }
+            self.set_font_picker_open(false, window, cx);
             self.key = None;
             self.graph_range = None;
         }
@@ -810,23 +803,30 @@ impl Editor {
             .map(|(index, _)| index)
     }
 
-    fn graph_key(&self) -> Option<usize> {
-        if matches!(
-            self.timeline_drag,
-            Some(TimelineDrag::Key { .. } | TimelineDrag::Handle { .. })
-        ) {
-            self.key
-        } else {
-            self.key
-                .or_else(|| self.key_at_frame(self.property, self.time))
-        }
+    fn show_playhead_keys(&self) -> bool {
+        self.clock.is_none() || self.scrubbing()
+    }
+
+    fn graph_key(&self, include_playhead: bool) -> Option<usize> {
+        self.key.or_else(|| {
+            if include_playhead
+                && !matches!(
+                    self.timeline_drag,
+                    Some(TimelineDrag::Key { .. } | TimelineDrag::Handle { .. })
+                )
+            {
+                self.key_at_frame(self.property, self.time)
+            } else {
+                None
+            }
+        })
     }
 
     fn adjacent_key_target(&self, property: Property, forward: bool) -> Option<(usize, f64)> {
         self.cue().and_then(|cue| {
             let track = cue.tracks.get(&property)?;
             let selected = if property == self.property {
-                self.graph_key()
+                self.graph_key(true)
             } else {
                 self.key_at_frame(property, self.time)
             };
@@ -864,7 +864,7 @@ impl Editor {
     }
 
     fn remove_selected_key(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.graph_key() else {
+        let Some(index) = self.graph_key(true) else {
             return;
         };
         self.key = None;
@@ -1589,7 +1589,7 @@ impl Editor {
                 ),
                 "up" => self.adjacent_cue(false, window, cx),
                 "down" => self.adjacent_cue(true, window, cx),
-                "delete" | "backspace" if self.graph_key().is_some() => {
+                "delete" | "backspace" if self.graph_key(true).is_some() => {
                     self.remove_selected_key(cx)
                 }
                 "delete" => self.delete_cue(window, cx),
@@ -1779,17 +1779,21 @@ impl Editor {
                 tabs.child(
                     icon_button(
                         "follow-cue",
-                        "circle-dot",
+                        "focus-2",
                         "Follow cue",
                         self.cue_list_follow.following(),
-                        false,
+                        true,
                         cx.listener(|this, _, _, cx| {
                             this.cue_list_follow.toggle();
                             cx.notify();
                         }),
                         cx,
                     )
-                    .tooltip("Keep the active cue visible. Scrolling pauses follow."),
+                    .tooltip(if self.cue_list_follow.following() {
+                        "Pause cue following"
+                    } else {
+                        "Follow the active cue"
+                    }),
                 )
             })
             .child(
@@ -1808,6 +1812,7 @@ impl Render for Editor {
         let p = palette(cx);
         let client_title_bar = cfg!(target_os = "linux")
             && matches!(window.window_decorations(), Decorations::Client { .. });
+        let corners = window_corners(window, cx);
         let paddings = window_paddings(window);
         let viewport = window.viewport_size();
         let border_uses_restore_size = client_title_bar
@@ -1844,9 +1849,7 @@ impl Render for Editor {
             .as_ref()
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned());
-        div()
-            .size_full()
-            .relative()
+        round_surface(div().size_full().relative(), corners)
             .flex()
             .flex_col()
             .when(border_uses_restore_size, |content| {
@@ -1900,7 +1903,7 @@ impl Render for Editor {
                 this.move_audio_drag(event, window, cx);
                 this.move_cue_range(event, cx);
             }))
-            .child(self.window_bar(client_title_bar, cx))
+            .child(self.window_bar(client_title_bar, corners, cx))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-columns")
@@ -1963,6 +1966,8 @@ impl Render for Editor {
                     .px(px(13.0))
                     .h(px(STATUS_HEIGHT))
                     .flex_none()
+                    .rounded_bl(corners.bottom_left)
+                    .rounded_br(corners.bottom_right)
                     .bg(rgb(p.panel))
                     .border_t_1()
                     .border_color(rgb(p.line))
@@ -1990,7 +1995,7 @@ impl Render for Editor {
                     }),
             )
             .when(self.render_settings_open, |editor| {
-                editor.child(self.render_options(cx))
+                editor.child(self.render_options(corners, cx))
             })
             .when_some(self.cue_popup.as_ref(), |editor, popup| {
                 editor.child(
@@ -2008,37 +2013,19 @@ impl Render for Editor {
                 )
             })
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
-                editor.child(self.unsaved_dialog(confirmation, cx))
+                editor.child(self.unsaved_dialog(confirmation, corners, cx))
             })
             .child(pane_cursor::limits(
                 self.preview_area.clone(),
                 size(px(width), px(workspace_height)),
             ))
-            .child({
-                let scrubbing = self.inspector.scrubbing();
-                let editor = cx.entity().downgrade();
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, window, _| {
-                        if scrubbing {
-                            window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
-                        }
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture
-                                && let Some(editor) = editor.upgrade()
-                                && editor.read(cx).inspector.scrubbing()
-                                && editor.update(cx, |editor, cx| {
-                                    editor.move_property_scrub(event, window, cx)
-                                })
-                            {
-                                cx.stop_propagation();
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .size_full()
-            })
+            .children(client_frame(window, corners, cx))
+            .child(scrub::capture(
+                cx.entity().downgrade(),
+                self.inspector.scrubbing(),
+                |editor| editor.inspector.scrubbing(),
+                Self::move_property_scrub,
+            ))
     }
 }
 

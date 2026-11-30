@@ -4,8 +4,8 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use super::{Appearance, CustomTheme, Settings, SettingsView, ThemeSelection, button_label, icon};
-use crate::ui::MONO;
 use crate::ui::theme::{MAX_RADIUS, Palette, Radii, ThemeStyle, radii};
+use crate::ui::{MONO, scrub};
 
 type ColorRole = (&'static str, fn(&mut Palette) -> &mut u32);
 
@@ -23,11 +23,17 @@ const COLORS: [ColorRole; 11] = [
     ("Errors", |p| &mut p.danger),
 ];
 
+struct RadiusDrag {
+    value: f64,
+    pointer: scrub::Drag,
+}
+
 pub(super) struct ThemeDraft {
     id: Option<u64>,
     style: ThemeStyle,
     name: Entity<InputState>,
     radius: Entity<InputState>,
+    radius_drag: Option<RadiusDrag>,
     colors: Vec<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
     confirm_delete: bool,
@@ -100,6 +106,7 @@ impl SettingsView {
             style,
             name: name.clone(),
             radius,
+            radius_drag: None,
             colors,
             _subscriptions: subscriptions,
             confirm_delete: false,
@@ -114,6 +121,90 @@ impl SettingsView {
         self.error = None;
         self.focus.focus(window);
         cx.notify();
+    }
+
+    pub(super) fn scrubbing_radius(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.radius_drag.is_some())
+    }
+
+    fn begin_radius_scrub(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        let value = radius_value(&draft.radius.read(cx).value()).unwrap_or(draft.style.radius);
+        draft.radius_drag = Some(RadiusDrag {
+            value: f64::from(value),
+            pointer: scrub::Drag::new(event.position.x),
+        });
+        self.focus.focus(window);
+        cx.stop_propagation();
+        window.prevent_default();
+        cx.notify();
+    }
+
+    pub(super) fn move_radius_scrub(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_radius_scrub(cx);
+            return false;
+        }
+        let Some(drag) = self
+            .draft
+            .as_mut()
+            .and_then(|draft| draft.radius_drag.as_mut())
+        else {
+            return false;
+        };
+        let delta = drag
+            .pointer
+            .update(event, window, cx, Self::apply_radius_scrub);
+        self.apply_radius_scrub(delta, window, cx);
+        true
+    }
+
+    fn apply_radius_scrub(
+        &mut self,
+        delta: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        let Some(drag) = draft.radius_drag.as_mut() else {
+            return false;
+        };
+        let next = (drag.value + delta / 8.0).clamp(0.0, f64::from(MAX_RADIUS));
+        if next == drag.value {
+            return false;
+        }
+        drag.value = next;
+        let value = (next.round() as u8).to_string();
+        if draft.radius.read(cx).value().as_str() != value {
+            draft
+                .radius
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        true
+    }
+
+    pub(super) fn finish_radius_scrub(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.draft.as_mut()
+            && draft.radius_drag.take().is_some()
+        {
+            cx.notify();
+        }
     }
 
     fn set_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
@@ -277,12 +368,13 @@ impl SettingsView {
                         .items_center()
                         .gap(px(8.0))
                         .child("Corner radius")
-                        .child(
-                            Input::new(&draft.radius)
-                                .small()
-                                .w(px(85.0))
-                                .suffix(div().text_color(rgb(p.muted)).child("px")),
-                        ),
+                        .child(scrub::numeric_input(
+                            Input::new(&draft.radius).tab_index(0).w(px(85.0)),
+                            "scrub-radius",
+                            "px",
+                            cx.listener(Self::begin_radius_scrub),
+                            cx,
+                        )),
                 )
                 .child(theme_preview(sample, radius))
                 .child(

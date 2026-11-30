@@ -1107,9 +1107,10 @@ impl Editor {
             .as_ref()
             .map_or(0, |cue| animated_tracks(cue).count());
         let fps = self.project.fps;
-        let current_frame = self.project.frame(time);
+        let show_playhead_keys = self.show_playhead_keys();
+        let current_frame = show_playhead_keys.then(|| self.project.frame(time));
         let property = self.property;
-        let key = self.graph_key();
+        let key = self.graph_key(show_playhead_keys);
         let drag = self.timeline_drag;
         let draft = self
             .cue_range
@@ -1331,9 +1332,11 @@ impl Editor {
                                                         && (axis.start_x()..=axis.end_x())
                                                             .contains(&x)
                                                     {
-                                                        let at_frame = (at * fps + 1e-7).floor()
-                                                            as u64
-                                                            == current_frame;
+                                                        let at_frame =
+                                                            current_frame.is_some_and(|frame| {
+                                                                (at * fps + 1e-7).floor() as u64
+                                                                    == frame
+                                                            });
                                                         let focused =
                                                             track == property && key == Some(index);
                                                         diamond(
@@ -1589,7 +1592,7 @@ impl Editor {
                 let graph = Graph::new(
                     cue,
                     self.property,
-                    self.graph_key(),
+                    self.graph_key(self.show_playhead_keys()),
                     self.timeline_drag,
                     self.graph_range,
                 );

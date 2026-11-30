@@ -2,15 +2,16 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use gpui::{
-    AnyElement, AssetSource, Context, Div, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Result, SharedString, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
-    px, rgb,
+    AnyElement, App, AssetSource, BorderStyle, Context, Corners, Decorations, Div, Edges,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Result, SharedString,
+    Styled, WeakEntity, Window, canvas, div, prelude::FluentBuilder, px, quad, rgb,
+    transparent_black,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable, TITLE_BAR_HEIGHT, TitleBar};
 
-use super::theme::palette;
+use super::theme::{palette, radii};
 use super::{Editor, Open, Redo, Save, Tab, Undo, button_label};
 use crate::formats::Format;
 use crate::matroska::SubtitleFormat;
@@ -49,6 +50,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("arrows-move"),
     tabler!("bold"),
     tabler!("chart-bar"),
+    tabler!("chart-line"),
     tabler!("check"),
     tabler!("chevron-down"),
     tabler!("chevron-right"),
@@ -58,6 +60,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("download"),
     tabler!("file-text"),
     tabler!("folder-open"),
+    tabler!("focus-2"),
     tabler!("italic"),
     tabler!("keyframe"),
     tabler!("keyframe-filled"),
@@ -121,8 +124,79 @@ fn menu_item(
     })
 }
 
+pub(super) fn window_corners(window: &Window, cx: &App) -> Corners<Pixels> {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return Corners::default();
+    };
+    if window.is_maximized() || window.is_fullscreen() {
+        return Corners::default();
+    }
+    let radius = radii(cx).containing(px(6.0));
+    let corner = |tiled: bool| if tiled { px(0.0) } else { radius };
+    Corners {
+        top_left: corner(tiling.top || tiling.left),
+        top_right: corner(tiling.top || tiling.right),
+        bottom_left: corner(tiling.bottom || tiling.left),
+        bottom_right: corner(tiling.bottom || tiling.right),
+    }
+}
+
+pub(super) fn round_surface<T: Styled>(surface: T, corners: Corners<Pixels>) -> T {
+    surface
+        .rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+}
+
+pub(super) fn client_title_bar(corners: Corners<Pixels>) -> TitleBar {
+    TitleBar::new()
+        .rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .pr(corners.top_right)
+}
+
+pub(super) fn client_frame(
+    window: &Window,
+    corners: Corners<Pixels>,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return None;
+    };
+    let borders = Edges {
+        top: px(if tiling.top { 0.0 } else { 1.0 }),
+        right: px(if tiling.right { 0.0 } else { 1.0 }),
+        bottom: px(if tiling.bottom { 0.0 } else { 1.0 }),
+        left: px(if tiling.left { 0.0 } else { 1.0 }),
+    };
+    let color = rgb(palette(cx).line);
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                window.paint_quad(quad(
+                    bounds,
+                    corners,
+                    transparent_black(),
+                    borders,
+                    color,
+                    BorderStyle::Solid,
+                ));
+            },
+        )
+        .absolute()
+        .size_full(),
+    )
+}
+
 impl Editor {
-    pub(super) fn window_bar(&self, client: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn window_bar(
+        &self,
+        client: bool,
+        corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = palette(cx);
         let editor = cx.entity().downgrade();
         let file = editor.clone();
@@ -324,7 +398,7 @@ impl Editor {
                     ),
             );
         if client {
-            TitleBar::new().child(contents).into_any_element()
+            client_title_bar(corners).child(contents).into_any_element()
         } else {
             div()
                 .h(TITLE_BAR_HEIGHT)

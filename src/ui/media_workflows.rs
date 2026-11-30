@@ -220,9 +220,13 @@ impl Editor {
         .detach();
     }
 
-    pub(super) fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_options(
+        &self,
+        corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let prefs = self.render_prefs;
-        unsaved::modal_backdrop().child(
+        unsaved::modal_backdrop(corners).child(
             unsaved::modal_panel(400.0, cx)
                 .gap(px(13.0))
                 .child(

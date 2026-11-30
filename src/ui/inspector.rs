@@ -1,14 +1,12 @@
-use std::time::{Duration, Instant};
-
 use gpui::{prelude::*, *};
-use gpui_component::IndexPath;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui_component::{Disableable, Sizable};
+use gpui_component::{Disableable, Selectable, Sizable};
 
+use super::inspector_font::FontPicker;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
+use super::scrub;
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, button, button_label, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
@@ -17,7 +15,7 @@ const FORM_WIDTH: f32 = 420.0;
 const FORM_PADDING: f32 = 12.0;
 const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
-const VALUE_WIDTH: f32 = 82.0;
+const VALUE_WIDTH: f32 = 92.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -30,73 +28,30 @@ enum Field {
     Value(Property),
 }
 
-#[derive(Clone)]
-struct FontFamily(SharedString);
-
-impl SelectItem for FontFamily {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        if self.0.is_empty() {
-            "System sans".into()
-        } else {
-            self.0.clone()
-        }
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.0
-    }
-}
-
 struct ValueDrag {
     property: Property,
     cue: u64,
     value: f64,
-    x: Pixels,
-    edge: Option<Edge>,
+    pointer: scrub::Drag,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edge {
-    Left,
-    Right,
-}
-
-impl Edge {
-    fn at(x: Pixels, previous_x: Pixels, width: Pixels, current: Option<Self>) -> Option<Self> {
-        let margin = px(12.0).min(width / 4.0);
-        if x <= margin && (x < previous_x || x == previous_x && current == Some(Self::Left)) {
-            Some(Self::Left)
-        } else if x >= width - margin
-            && (x > previous_x || x == previous_x && current == Some(Self::Right))
-        {
-            Some(Self::Right)
-        } else {
-            None
-        }
-    }
-
-    fn delta(self, elapsed: Duration) -> f64 {
-        let distance = elapsed.as_secs_f64() * 300.0;
-        match self {
-            Self::Left => -distance,
-            Self::Right => distance,
-        }
-    }
+#[derive(Clone, Copy)]
+enum Details {
+    Appearance,
+    Transform,
+    Clipping,
+    Cue,
 }
 
 pub struct Inspector {
     inputs: Vec<(Field, Entity<InputState>)>,
-    font: Entity<SelectState<SearchableVec<FontFamily>>>,
-    families: Vec<FontFamily>,
+    pub(super) font: FontPicker,
     colors: [Entity<ColorPickerState>; 4],
     _subscriptions: Vec<Subscription>,
-    advanced: bool,
+    expanded: [bool; 4],
     scroll: ScrollHandle,
     thumb: ScrollThumb,
     value_drag: Option<ValueDrag>,
-    edge_repeat: Option<Task<()>>,
 }
 
 impl Inspector {
@@ -167,36 +122,7 @@ impl Inspector {
                 (field, state)
             })
             .collect();
-        let mut families = vec![FontFamily(SharedString::default())];
-        families.extend(
-            cx.text_system()
-                .all_font_names()
-                .into_iter()
-                .filter(|font| !font.is_empty() && !font.starts_with('.'))
-                .map(|font| FontFamily(font.into())),
-        );
-        let font = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(families.clone()),
-                Some(IndexPath::default()),
-                window,
-                cx,
-            )
-            .searchable(true)
-        });
-        subscriptions.push(cx.subscribe_in(
-            &font,
-            window,
-            |editor, _, event: &SelectEvent<SearchableVec<FontFamily>>, _, cx| {
-                if let SelectEvent::Confirm(Some(family)) = event
-                    && let Some(cue) = editor.cue_mut()
-                    && cue.font != family.as_ref()
-                {
-                    cue.font = family.to_string();
-                    editor.note_change(cx);
-                }
-            },
-        ));
+        let font = FontPicker::new(window, cx);
         let colors = Property::COLORS.map(|property| {
             let state = cx.new(|cx| ColorPickerState::new(window, cx));
             subscriptions.push(cx.subscribe_in(
@@ -225,14 +151,12 @@ impl Inspector {
         Self {
             inputs,
             font,
-            families,
             colors,
             _subscriptions: subscriptions,
-            advanced: false,
+            expanded: [false; 4],
             scroll: ScrollHandle::new(),
             thumb: Default::default(),
             value_drag: None,
-            edge_repeat: None,
         }
     }
 
@@ -246,10 +170,7 @@ impl Inspector {
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.font
-            .read(cx)
-            .focus_handle(cx)
-            .contains_focused(window, cx)
+        self.font.has_focus(window, cx)
             || self
                 .inputs
                 .iter()
@@ -270,23 +191,6 @@ impl Inspector {
         cx: &mut App,
     ) {
         let Some(cue) = cue else { return };
-        if force
-            && self
-                .font
-                .read(cx)
-                .selected_value()
-                .is_none_or(|family| family.as_ref() != cue.font)
-        {
-            let selected: SharedString = cue.font.clone().into();
-            let mut families = self.families.clone();
-            if !families.iter().any(|family| family.0 == selected) {
-                families.insert(1, FontFamily(selected.clone()));
-            }
-            self.font.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(families), window, cx);
-                state.set_selected_value(&selected, window, cx);
-            });
-        }
         for (field, input) in &self.inputs {
             if !force
                 && (matches!(field, Field::Text | Field::Actor | Field::Effect)
@@ -340,8 +244,7 @@ impl Editor {
             property,
             cue: cue.id,
             value: cue.sample(property, self.time),
-            x: event.position.x,
-            edge: None,
+            pointer: scrub::Drag::new(event.position.x),
         });
         self.focus.focus(window);
         self.choose_property(property, cx);
@@ -363,37 +266,9 @@ impl Editor {
             return false;
         }
 
-        let width = window.viewport_size().width;
-        let x = event.position.x;
-        let previous = std::mem::replace(&mut drag.x, x);
-        let inside = |x: Pixels| x.clamp(px(0.0), width);
-        let delta = f64::from(f32::from(inside(x) - inside(previous)));
-        let edge = Edge::at(x, previous, width, drag.edge);
-        if edge != drag.edge {
-            drag.edge = edge;
-            self.inspector.edge_repeat = edge.map(|edge| {
-                cx.spawn_in(window, async move |editor, cx| {
-                    let executor = cx.background_executor().clone();
-                    let delay = Duration::from_millis(140);
-                    let mut previous = Instant::now() + delay;
-                    executor.timer(delay).await;
-                    loop {
-                        executor.timer(Duration::from_millis(16)).await;
-                        let now = Instant::now();
-                        let delta = edge.delta(now.saturating_duration_since(previous));
-                        previous = now;
-                        if !matches!(
-                            editor.update_in(cx, |editor, window, cx| {
-                                editor.apply_property_scrub(delta, window, cx)
-                            }),
-                            Ok(true)
-                        ) {
-                            break;
-                        }
-                    }
-                })
-            });
-        }
+        let delta = drag
+            .pointer
+            .update(event, window, cx, Self::apply_property_scrub);
         self.apply_property_scrub(delta, window, cx);
         true
     }
@@ -440,7 +315,6 @@ impl Editor {
 
     pub(super) fn finish_property_scrub(&mut self, cx: &mut Context<Self>) {
         if self.inspector.value_drag.take().is_some() {
-            self.inspector.edge_repeat = None;
             self.finish_history();
             cx.notify();
         }
@@ -578,21 +452,6 @@ impl Editor {
                 )
             });
         let content = if let Some(cue) = selected {
-            let emphasis = |glyph: &'static str,
-                            label,
-                            active,
-                            field: fn(&mut Cue) -> &mut bool,
-                            cx: &mut Context<Self>| {
-                choice_button(glyph, label, active, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(cue) = this.cue_mut() {
-                            let value = field(cue);
-                            *value = !*value;
-                            this.note_change(cx);
-                        }
-                    },
-                ))
-            };
             div()
                 .id("properties")
                 .flex_1()
@@ -607,7 +466,7 @@ impl Editor {
                         .max_w(px(FORM_WIDTH))
                         .mx_auto()
                         .child(
-                            section("Text & timing", p)
+                            section("Caption", p)
                                 .border_t_0()
                                 .pt_0()
                                 .child(self.inspector.input(Field::Text).h(px(72.0)))
@@ -627,264 +486,36 @@ impl Editor {
                                         )),
                                 ),
                         )
-                        .child(
-                            section("Typography", p)
-                                .child(
-                                    Select::new(&self.inspector.font)
-                                        .w_full()
-                                        .placeholder("Font family")
-                                        .search_placeholder("Find a font"),
-                                )
-                                .child(choice_row("Formatting", p).child(
-                                    div().flex().gap(px(4.0)).children([
-                                        emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
-                                        emphasis(
-                                            "italic",
-                                            "Italic",
-                                            cue.italic,
-                                            |cue| &mut cue.italic,
-                                            cx,
-                                        ),
-                                        emphasis(
-                                            "underline",
-                                            "Underline",
-                                            cue.underline,
-                                            |cue| &mut cue.underline,
-                                            cx,
-                                        ),
-                                        emphasis(
-                                            "strikethrough",
-                                            "Strikethrough",
-                                            cue.strike,
-                                            |cue| &mut cue.strike,
-                                            cx,
-                                        ),
-                                    ]),
-                                ))
-                                .child(self.property_row(cue, Property::Size, cx))
-                                .child(self.property_row(cue, Property::FillColor, cx)),
-                        )
-                        .child(
-                            section("Layout", p)
-                                .children(
-                                    [Property::X, Property::Y, Property::Width]
-                                        .map(|property| self.property_row(cue, property, cx)),
-                                )
-                                .child(self.alignment_controls(cue, cx))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .pt(px(4.0))
-                                        .child(
-                                            button(
-                                                "center-in-frame",
-                                                "Center in frame",
-                                                false,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.change_placement(false, window, cx)
-                                                }),
-                                                cx,
-                                            )
-                                            .flex_1()
-                                            .px(px(5.0))
-                                            .border_1()
-                                            .border_color(rgb(p.line)),
-                                        )
-                                        .child(
-                                            button(
-                                                "reset-placement",
-                                                "Reset placement",
-                                                false,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.change_placement(true, window, cx)
-                                                }),
-                                                cx,
-                                            )
-                                            .flex_1()
-                                            .px(px(5.0))
-                                            .border_1()
-                                            .border_color(rgb(p.line)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            section("Appearance", p)
-                                .child(self.property_row(cue, Property::StrokeColor, cx))
-                                .children(
-                                    [Property::Outline, Property::Opacity]
-                                        .map(|property| self.property_row(cue, property, cx)),
-                                ),
-                        )
-                        .child(
-                            section_frame(p)
-                                .child(
-                                    div().flex().child(
-                                        Button::new("advanced-properties")
-                                            .small()
-                                            .ghost()
-                                            .w_full()
-                                            .justify_start()
-                                            .px(px(6.0))
-                                            .icon(
-                                                icon(if self.inspector.advanced {
-                                                    "chevron-down"
-                                                } else {
-                                                    "chevron-right"
-                                                })
-                                                .text_color(rgb(p.muted)),
-                                            )
-                                            .child(button_label("Advanced", p.text))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.inspector.advanced = !this.inspector.advanced;
-                                                cx.notify();
-                                            })),
-                                    ),
-                                )
-                                .when(self.inspector.advanced, |element| {
-                                    element
-                                        .child(
-                                            section("Text and metadata", p)
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_wrap()
-                                                        .gap(px(5.0))
-                                                        .child(button(
-                                                            "wrap",
-                                                            format!(
-                                                                "Wrap: {}",
-                                                                [
-                                                                    "Smart top",
-                                                                    "Word",
-                                                                    "Manual",
-                                                                    "Smart bottom"
-                                                                ][usize::from(
-                                                                    cue.layout.wrap.min(3)
-                                                                )]
-                                                            ),
-                                                            false,
-                                                            cx.listener(|this, _, _, cx| {
-                                                                if let Some(cue) = this.cue_mut() {
-                                                                    cue.layout.wrap =
-                                                                        (cue.layout.wrap + 1) % 4;
-                                                                    this.note_change(cx);
-                                                                }
-                                                            }),
-                                                            cx,
-                                                        ))
-                                                        .child(button(
-                                                            "border-style",
-                                                            if cue.layout.border_style == 3 {
-                                                                "Box"
-                                                            } else {
-                                                                "Outline"
-                                                            },
-                                                            false,
-                                                            cx.listener(|this, _, _, cx| {
-                                                                if let Some(cue) = this.cue_mut() {
-                                                                    cue.layout.border_style =
-                                                                        if cue.layout.border_style
-                                                                            == 3
-                                                                        {
-                                                                            1
-                                                                        } else {
-                                                                            3
-                                                                        };
-                                                                    this.note_change(cx);
-                                                                }
-                                                            }),
-                                                            cx,
-                                                        )),
-                                                )
-                                                .child(time_field(
-                                                    "Layer",
-                                                    self.inspector.input(Field::Layer),
-                                                    p,
-                                                ))
-                                                .child(time_field(
-                                                    "Speaker",
-                                                    self.inspector.input(Field::Actor),
-                                                    p,
-                                                ))
-                                                .child(time_field(
-                                                    "ASS effect",
-                                                    self.inspector.input(Field::Effect),
-                                                    p,
-                                                )),
-                                        )
-                                        .child(
-                                            section("Advanced transform", p).children(
-                                                Property::TRANSFORM[3..]
-                                                    .iter()
-                                                    .copied()
-                                                    .map(|p| self.property_row(cue, p, cx)),
-                                            ),
-                                        )
-                                        .child(
-                                            section("Clipping", p)
-                                                .children(
-                                                    Property::CLIP
-                                                        .iter()
-                                                        .copied()
-                                                        .map(|p| self.property_row(cue, p, cx)),
-                                                )
-                                                .child(button(
-                                                    "invert-clip",
-                                                    "Invert clip",
-                                                    cue.layout.inverse_clip,
-                                                    cx.listener(|this, _, _, cx| {
-                                                        if let Some(cue) = this.cue_mut() {
-                                                            cue.layout.inverse_clip =
-                                                                !cue.layout.inverse_clip;
-                                                            this.note_change(cx);
-                                                        }
-                                                    }),
-                                                    cx,
-                                                ))
-                                                .child(button(
-                                                    "clear-clip",
-                                                    "Clear clip",
-                                                    false,
-                                                    cx.listener(|this, _, _, cx| {
-                                                        if let Some(cue) = this.cue_mut() {
-                                                            cue.layout.inverse_clip = false;
-                                                            for property in Property::CLIP {
-                                                                cue.tracks.remove(property);
-                                                            }
-                                                            this.key = None;
-                                                            this.note_change(cx);
-                                                        }
-                                                    }),
-                                                    cx,
-                                                )),
-                                        )
-                                        .child(
-                                            section("Advanced style", p)
-                                                .child(self.property_row(
-                                                    cue,
-                                                    Property::SecondaryColor,
-                                                    cx,
-                                                ))
-                                                .child(self.property_row(
-                                                    cue,
-                                                    Property::ShadowColor,
-                                                    cx,
-                                                ))
-                                                .child(self.property_row(
-                                                    cue,
-                                                    Property::Spacing,
-                                                    cx,
-                                                ))
-                                                .children(
-                                                    Property::EFFECTS[2..]
-                                                        .iter()
-                                                        .copied()
-                                                        .map(|p| self.property_row(cue, p, cx)),
-                                                ),
-                                        )
-                                }),
-                        )
+                        .child(self.text_controls(cue, cx))
+                        .child(self.appearance_controls(cue, cx))
+                        .child(self.placement_controls(cue, cx))
+                        .child(self.clipping_controls(cue, cx))
+                        .child(section_frame(p).child(self.details(
+                            Details::Cue,
+                            "Cue details",
+                            cx,
+                            |_| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(7.0))
+                                    .child(time_field(
+                                        "Layer",
+                                        self.inspector.input(Field::Layer),
+                                        p,
+                                    ))
+                                    .child(time_field(
+                                        "Speaker",
+                                        self.inspector.input(Field::Actor),
+                                        p,
+                                    ))
+                                    .child(time_field(
+                                        "ASS effect",
+                                        self.inspector.input(Field::Effect),
+                                        p,
+                                    ))
+                            },
+                        )))
                         .child(
                             div().flex().child(
                                 Button::new("remove-cue")
@@ -961,46 +592,279 @@ impl Editor {
         }
     }
 
-    fn alignment_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+    fn text_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        use Property::{Size, Spacing};
+
+        let p = palette(cx);
+        let emphasis =
+            |glyph, label, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
+                choice_button(glyph, label, active, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(cue) = this.cue_mut() {
+                            let value = field(cue);
+                            *value = !*value;
+                            this.note_change(cx);
+                        }
+                    },
+                ))
+            };
+        let alignment = cue.layout.alignment.clamp(1, 9) - 1;
+        let horizontal = (alignment / 3) * 3;
+        section("Text", p)
+            .child(self.inspector.font.view(&cue.font, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex().gap(px(3.0)).children([
+                        emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
+                        emphasis("italic", "Italic", cue.italic, |cue| &mut cue.italic, cx),
+                        emphasis(
+                            "underline",
+                            "Underline",
+                            cue.underline,
+                            |cue| &mut cue.underline,
+                            cx,
+                        ),
+                        emphasis(
+                            "strikethrough",
+                            "Strikethrough",
+                            cue.strike,
+                            |cue| &mut cue.strike,
+                            cx,
+                        ),
+                    ]))
+                    .child(div().w(px(1.0)).h(px(16.0)).bg(rgb(p.line)))
+                    .child(self.alignment_buttons(
+                        alignment,
+                        [
+                            ("align-left", "Align text left", horizontal),
+                            ("align-center", "Center text", horizontal + 1),
+                            ("align-right", "Align text right", horizontal + 2),
+                        ],
+                        cx,
+                    )),
+            )
+            .child(self.properties(cue, &[Size, Spacing], cx))
+    }
+
+    fn appearance_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        use Property::*;
+
+        let p = palette(cx);
+        section("Appearance", p)
+            .child(self.properties(cue, &[FillColor, StrokeColor, Outline, Opacity], cx))
+            .child(
+                self.details(Details::Appearance, "Fill, stroke & shadow", cx, |cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(group_label("Fill", p))
+                        .child(self.properties(
+                            cue,
+                            &[FillOpacity, SecondaryColor, SecondaryOpacity],
+                            cx,
+                        ))
+                        .child(group_label("Stroke", p))
+                        .child(self.properties(cue, &[StrokeOpacity, OutlineX, OutlineY], cx))
+                        .child(div().flex().child(button(
+                            "border-style",
+                            if cue.layout.border_style == 3 {
+                                "Border: Box"
+                            } else {
+                                "Border: Outline"
+                            },
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(cue) = this.cue_mut() {
+                                    cue.layout.border_style =
+                                        if cue.layout.border_style == 3 { 1 } else { 3 };
+                                    this.note_change(cx);
+                                }
+                            }),
+                            cx,
+                        )))
+                        .child(group_label("Shadow and blur", p))
+                        .child(self.properties(
+                            cue,
+                            &[ShadowColor, ShadowOpacity, ShadowX, ShadowY, Blur, EdgeBlur],
+                            cx,
+                        ))
+                }),
+            )
+    }
+
+    fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let alignment = cue.layout.alignment.clamp(1, 9) - 1;
-        let group = |label: &'static str, choices: [(&'static str, &'static str, u8); 3]| {
-            choice_row(label, p).child(div().flex().gap(px(4.0)).children(choices.map(
-                |(glyph, label, value)| {
-                    choice_button(glyph, label, alignment == value, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
+        let vertical = alignment % 3;
+        section("Placement", p)
+            .child(self.properties(cue, &[Property::X, Property::Y, Property::Width], cx))
+            .child(
+                choice_row("Vertical anchor", p).child(self.alignment_buttons(
+                    alignment,
+                    [
+                        ("layout-align-top", "Anchor at top", vertical + 6),
+                        ("layout-align-middle", "Anchor at middle", vertical + 3),
+                        ("layout-align-bottom", "Anchor at bottom", vertical),
+                    ],
+                    cx,
+                )),
+            )
+            .child(
+                div().flex().gap(px(6.0)).pt(px(4.0)).children(
+                    [
+                        ("center-in-frame", "Center in frame", false),
+                        ("reset-placement", "Reset placement", true),
+                    ]
+                    .map(|(id, label, reset)| {
+                        button(
+                            id,
+                            label,
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                this.change_placement(reset, window, cx);
+                            }),
+                            cx,
+                        )
+                        .flex_1()
+                        .px(px(5.0))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                    }),
+                ),
+            )
+            .child(
+                self.details(Details::Transform, "Transform & wrapping", cx, |cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.0))
+                        .child(self.properties(cue, &Property::TRANSFORM[3..], cx))
+                        .child(div().flex().child(button(
+                            "wrap",
+                            format!(
+                                "Wrap: {}",
+                                ["Smart top", "Word", "Manual", "Smart bottom"]
+                                    [usize::from(cue.layout.wrap.min(3))]
+                            ),
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(cue) = this.cue_mut() {
+                                    cue.layout.wrap = (cue.layout.wrap + 1) % 4;
+                                    this.note_change(cx);
+                                }
+                            }),
+                            cx,
+                        )))
+                }),
+            )
+    }
+
+    fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        section_frame(palette(cx)).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
+            div().child(self.properties(cue, Property::CLIP, cx)).child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(button(
+                        "invert-clip",
+                        "Invert clip",
+                        cue.layout.inverse_clip,
+                        cx.listener(|this, _, _, cx| {
                             if let Some(cue) = this.cue_mut() {
-                                cue.layout.alignment = value + 1;
+                                cue.layout.inverse_clip = !cue.layout.inverse_clip;
                                 this.note_change(cx);
                             }
-                        },
+                        }),
+                        cx,
                     ))
-                },
-            )))
-        };
-        let horizontal = (alignment / 3) * 3;
-        let vertical = alignment % 3;
+                    .child(button(
+                        "clear-clip",
+                        "Clear clip",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(cue) = this.cue_mut() {
+                                cue.layout.inverse_clip = false;
+                                for property in Property::CLIP {
+                                    cue.tracks.remove(property);
+                                }
+                                this.key = None;
+                                this.note_change(cx);
+                            }
+                        }),
+                        cx,
+                    )),
+            )
+        }))
+    }
+
+    fn alignment_buttons(
+        &self,
+        alignment: u8,
+        choices: [(&'static str, &'static str, u8); 3],
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex()
-            .flex_col()
-            .gap(px(5.0))
-            .pt(px(3.0))
-            .child(group(
-                "Text alignment",
-                [
-                    ("align-left", "Align text left", horizontal),
-                    ("align-center", "Center text", horizontal + 1),
-                    ("align-right", "Align text right", horizontal + 2),
-                ],
-            ))
-            .child(group(
-                "Vertical anchor",
-                [
-                    ("layout-align-top", "Anchor at top", vertical + 6),
-                    ("layout-align-middle", "Anchor at middle", vertical + 3),
-                    ("layout-align-bottom", "Anchor at bottom", vertical),
-                ],
-            ))
+            .gap(px(3.0))
+            .children(choices.map(|(glyph, label, value)| {
+                choice_button(glyph, label, alignment == value, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(cue) = this.cue_mut() {
+                            cue.layout.alignment = value + 1;
+                            this.note_change(cx);
+                        }
+                    },
+                ))
+            }))
+    }
+
+    fn details(
+        &self,
+        group: Details,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        content: impl FnOnce(&mut Context<Self>) -> Div,
+    ) -> Div {
+        let p = palette(cx);
+        let index = group as usize;
+        let expanded = self.inspector.expanded[index];
+        div()
+            .child(
+                Button::new(("property-details", index))
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .px(px(3.0))
+                    .icon(
+                        icon(if expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        })
+                        .text_color(rgb(p.muted)),
+                    )
+                    .child(button_label(label, p.text))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.inspector.expanded[index] = !this.inspector.expanded[index];
+                        cx.notify();
+                    })),
+            )
+            .when(expanded, |section| {
+                section.child(div().pt(px(6.0)).child(content(cx)))
+            })
+    }
+
+    fn properties(&self, cue: &Cue, properties: &[Property], cx: &mut Context<Self>) -> Div {
+        div().children(
+            properties
+                .iter()
+                .map(|&property| self.property_row(cue, property, cx)),
+        )
     }
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1008,12 +872,13 @@ impl Editor {
         let corners = radii(cx);
         let active = self.property == property;
         let key_here = self.key_at_frame(property, self.time).is_some();
+        let show_key = key_here && self.show_playhead_keys();
         let toggle_enabled = key_here || (cue.start..=cue.end).contains(&self.time);
         let key_button = |action, glyph, label, enabled: bool| {
             Button::new((action, property as usize))
                 .small()
                 .ghost()
-                .w(px(20.0))
+                .w(px(18.0))
                 .px(px(0.0))
                 .icon(icon(glyph))
                 .disabled(!enabled)
@@ -1050,34 +915,16 @@ impl Editor {
                 .border_color(rgb(p.line))
                 .into_any_element()
         } else {
-            self.inspector
-                .input(Field::Value(property))
-                .small()
-                .w_full()
-                .suffix(
-                    div()
-                        .id(("scrub-value", property as usize))
-                        .flex()
-                        .items_center()
-                        .h(px(20.0))
-                        .text_size(px(10.0))
-                        .text_color(rgb(p.muted))
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(move |style| style.text_color(rgb(p.accent_text())))
-                        .when_else(
-                            unit.is_empty(),
-                            |suffix| suffix.child(icon("arrows-move").size(px(11.0))),
-                            |suffix| suffix.child(unit),
-                        )
-                        .capture_any_mouse_down(cx.listener(
-                            move |this, event: &MouseDownEvent, window, cx| {
-                                if event.button == MouseButton::Left {
-                                    this.begin_property_scrub(property, event, window, cx);
-                                }
-                            },
-                        )),
-                )
-                .into_any_element()
+            scrub::numeric_input(
+                self.inspector.input(Field::Value(property)).w_full(),
+                ("scrub-value", property as usize),
+                unit,
+                cx.listener(move |this, event, window, cx| {
+                    this.begin_property_scrub(property, event, window, cx);
+                }),
+                cx,
+            )
+            .into_any_element()
         };
         div()
             .id(("property-row", property as usize))
@@ -1086,26 +933,13 @@ impl Editor {
             .min_h(px(30.0))
             .gap(px(6.0))
             .pr(px(4.0))
-            .rounded(corners.control)
-            .bg(rgb(if active { p.selected() } else { p.panel }))
             .child(
                 div()
-                    .id(("property-label", property as usize))
                     .flex_1()
                     .min_w_0()
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .pl(px(7.0))
-                    .cursor_pointer()
                     .truncate()
                     .text_size(px(12.0))
-                    .text_color(rgb(if active { p.accent_text() } else { p.text }))
-                    .hover(move |style| style.text_color(rgb(p.accent_text())))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window);
-                        this.choose_property(property, cx);
-                    }))
+                    .text_color(rgb(p.text))
                     .child(property.label()),
             )
             .child(
@@ -1143,7 +977,7 @@ impl Editor {
                     .child(
                         key_button(
                             "toggle-key",
-                            if key_here {
+                            if show_key {
                                 "keyframe-filled"
                             } else {
                                 "keyframe"
@@ -1178,9 +1012,34 @@ impl Editor {
                                 this.adjacent_key(true, window, cx);
                             },
                         )),
+                    )
+                    .child(
+                        Button::new(("show-curve", property as usize))
+                            .small()
+                            .ghost()
+                            .w(px(18.0))
+                            .px(px(0.0))
+                            .when(active, |button| button.selected(true))
+                            .icon(icon("chart-line").text_color(rgb(if active {
+                                p.accent_text()
+                            } else {
+                                p.muted
+                            })))
+                            .tooltip(format!("Show {} curve", property.label().to_lowercase()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                this.choose_property(property, cx);
+                            })),
                     ),
             )
     }
+}
+
+fn group_label(label: &'static str, p: Palette) -> Div {
+    div()
+        .text_size(px(11.0))
+        .text_color(rgb(p.muted))
+        .child(label)
 }
 
 fn choice_row(label: &'static str, p: Palette) -> Div {
@@ -1204,7 +1063,7 @@ fn choice_button(glyph: &'static str, label: &'static str, active: bool, cx: &Ap
     let border = if active { p.accent } else { p.line };
     Button::new(glyph)
         .small()
-        .size(px(29.0))
+        .size(px(27.0))
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(rgb(background).into())
@@ -1261,21 +1120,4 @@ fn format_value(property: Property, value: f64) -> String {
         value
     };
     format!("{value:.2}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Edge, px};
-
-    #[test]
-    fn reaching_an_edge_repeats_until_direction_reverses() {
-        let at = |x, previous, edge| Edge::at(px(x), px(previous), px(800.0), edge);
-        assert_eq!(at(798.0, 760.0, None), Some(Edge::Right));
-        assert_eq!(at(798.0, 798.0, Some(Edge::Right)), Some(Edge::Right));
-        assert_eq!(at(797.0, 798.0, Some(Edge::Right)), None);
-        assert_eq!(at(2.0, 20.0, None), Some(Edge::Left));
-        assert_eq!(at(2.0, 2.0, Some(Edge::Left)), Some(Edge::Left));
-        assert_eq!(at(3.0, 2.0, Some(Edge::Left)), None);
-        assert_eq!(at(2.0, 2.0, None), None);
-    }
 }

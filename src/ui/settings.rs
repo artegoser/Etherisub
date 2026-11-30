@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Root, Sizable, TitleBar};
+use gpui_component::{Root, Sizable};
 use serde::{Deserialize, Serialize};
 
 use super::scrolling::ScrollThumb;
 use super::theme::{Appearance, Palette, Radii, ThemeStyle, palette, radii};
+use super::window_chrome::{client_frame, client_title_bar, round_surface, window_corners};
 use super::{APP_ID, Editor, button_label, icon};
 use custom_theme::ThemeDraft;
 
@@ -142,6 +143,12 @@ impl Editor {
             let settings = cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window);
+                cx.observe_window_activation(window, |view: &mut SettingsView, window, cx| {
+                    if !window.is_window_active() {
+                        view.finish_radius_scrub(cx);
+                    }
+                })
+                .detach();
                 SettingsView {
                     focus,
                     error: None,
@@ -168,11 +175,13 @@ struct SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let client_title_bar = cfg!(target_os = "linux")
+        let show_title_bar = cfg!(target_os = "linux")
             && matches!(window.window_decorations(), Decorations::Client { .. });
         let p = palette(cx);
-        div()
+        let corners = window_corners(window, cx);
+        round_surface(div(), corners)
             .id("settings-view")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -191,9 +200,20 @@ impl Render for SettingsView {
                     cx.stop_propagation();
                 }
             }))
-            .when(client_title_bar, |view| {
+            .capture_any_mouse_up(cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left {
+                    view.finish_radius_scrub(cx);
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    view.finish_radius_scrub(cx);
+                }),
+            )
+            .when(show_title_bar, |view| {
                 view.child(
-                    TitleBar::new().child(
+                    client_title_bar(corners).child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Etherisub Settings"),
@@ -205,6 +225,13 @@ impl Render for SettingsView {
             } else {
                 self.theme_list(p, cx).into_any_element()
             })
+            .children(client_frame(window, corners, cx))
+            .child(super::scrub::capture(
+                cx.entity().downgrade(),
+                self.scrubbing_radius(),
+                Self::scrubbing_radius,
+                Self::move_radius_scrub,
+            ))
     }
 }
 
