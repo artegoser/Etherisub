@@ -1087,6 +1087,7 @@ impl Editor {
                     .flex()
                     .items_center()
                     .flex_none()
+                    .w(px(KEY_BUTTON_WIDTH * 4.0))
                     .child(
                         key_button(
                             "previous-key",
@@ -1151,24 +1152,26 @@ impl Editor {
                             },
                         )),
                     )
-                    .child(
-                        Button::new(("show-curve", property as usize))
-                            .small()
-                            .ghost()
-                            .w(px(KEY_BUTTON_WIDTH))
-                            .px(px(0.0))
-                            .when(active, |button| button.selected(true))
-                            .icon(icon("chart-line").text_color(rgb(if active {
-                                p.accent_text()
-                            } else {
-                                p.muted
-                            })))
-                            .tooltip(format!("Show {} curve", property.label().to_lowercase()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.focus.focus(window);
-                                this.choose_property(property, cx);
-                            })),
-                    ),
+                    .when(!matches!(property, Property::X | Property::Y), |actions| {
+                        actions.child(
+                            Button::new(("show-curve", property as usize))
+                                .small()
+                                .ghost()
+                                .w(px(KEY_BUTTON_WIDTH))
+                                .px(px(0.0))
+                                .when(active, |button| button.selected(true))
+                                .icon(icon("chart-line").text_color(rgb(if active {
+                                    p.accent_text()
+                                } else {
+                                    p.muted
+                                })))
+                                .tooltip(format!("Show {} curve", property.label().to_lowercase()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus.focus(window);
+                                    this.choose_property(property, cx);
+                                })),
+                        )
+                    }),
             )
     }
 }
