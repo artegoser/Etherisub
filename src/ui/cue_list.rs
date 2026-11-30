@@ -7,7 +7,8 @@ use gpui_component::{
 };
 
 use super::scrolling::THUMB_TARGET;
-use super::{ACCENT_BG, BASE, Editor, FIELD, LINE, MONO, MUTED, PANEL};
+use super::theme::{Palette, palette};
+use super::{Editor, MONO};
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 
 const CUE_ROW_HEIGHT: f32 = 31.0;
@@ -159,6 +160,7 @@ impl Editor {
                     .collect()
             })
             .clone();
+        let p = palette(cx);
         let selected = self.selected;
         let selected_row = selected.and_then(|id| {
             rows.iter()
@@ -181,10 +183,10 @@ impl Editor {
             .pl(px(12.0))
             .pr(px(THUMB_TARGET + 4.0))
             .gap(px(8.0))
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .text_color(rgb(MUTED))
+            .border_color(rgb(p.line))
+            .text_color(rgb(p.muted))
             .text_size(px(11.0))
             .child(div().w(cue_width).flex_none().child("Cue"))
             .child(div().w(speaker_width).flex_none().child("Speaker"))
@@ -195,7 +197,7 @@ impl Editor {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(BASE))
+            .bg(rgb(p.base))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -208,7 +210,7 @@ impl Editor {
                 element.child(
                     div()
                         .p(px(13.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .child("No subtitle cues"),
                 )
             })
@@ -231,11 +233,11 @@ impl Editor {
                             let selected = Some(id) == selected;
                             let edit = editing.as_ref().filter(|(active, _)| *active == id);
                             let color = if selected {
-                                ACCENT_BG
+                                p.selected()
                             } else if i % 2 == 0 {
-                                BASE
+                                p.base
                             } else {
-                                PANEL
+                                p.panel
                             };
                             let editor = editor.clone();
                             let menu_editor = editor.clone();
@@ -250,10 +252,16 @@ impl Editor {
                                 .pl(px(12.0))
                                 .pr(px(THUMB_TARGET + 4.0))
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(rgb(p.line))
                                 .bg(rgb(color))
                                 .when(edit.is_none(), |row| row.cursor_pointer())
-                                .hover(move |s| s.bg(rgb(if selected { 0x304c63 } else { FIELD })))
+                                .hover(move |s| {
+                                    s.bg(rgb(if selected {
+                                        p.selected_hover()
+                                    } else {
+                                        p.field
+                                    }))
+                                })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                                     let _ = menu_editor.update(cx, |editor, cx| {
@@ -277,7 +285,7 @@ impl Editor {
                                         .w(cue_width)
                                         .flex_none()
                                         .font_family(MONO)
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(p.muted))
                                         .child(id.to_string()),
                                 )
                                 .child(
@@ -285,10 +293,10 @@ impl Editor {
                                         .w(speaker_width)
                                         .flex_none()
                                         .truncate()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(p.muted))
                                         .child(speaker.clone()),
                                 )
-                                .child(reading_speed_cell(id, text, *duration))
+                                .child(reading_speed_cell(id, text, *duration, p))
                                 .child(div().flex_1().min_w_0().when_else(
                                     edit.is_some(),
                                     |cell| {
@@ -350,15 +358,15 @@ impl Editor {
     }
 }
 
-fn reading_speed_cell(id: u64, text: &str, duration: f64) -> Stateful<Div> {
+fn reading_speed_cell(id: u64, text: &str, duration: f64, p: Palette) -> Stateful<Div> {
     let count = character_count(text);
     let cps = count as f64 / duration;
     let (foreground, background) = if cps > READING_LIMIT {
-        (0xffb2b6, 0x4a252d)
+        (p.danger, p.danger_bg())
     } else if cps > READING_TARGET {
-        (0xffd48b, 0x453623)
+        (p.playhead, p.warning_bg())
     } else {
-        (MUTED, 0)
+        (p.muted, 0)
     };
     div().id(("reading-speed", id))
         .w(px(47.0)).flex_none().text_center()

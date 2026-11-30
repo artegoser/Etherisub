@@ -2,10 +2,13 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
-use super::{ACCENT, Editor, LINE, MONO, MUTED, Open, PANEL, Property, icon_button, rgb};
+use super::theme::palette;
+use super::{Editor, MONO, Open, Property, icon_button, rgb};
 use crate::model::{Cue, horizontal_anchor};
 
+// Canvas guides use stable colors against both bright footage and the black frame.
 const BLACK: u32 = 0x090a0d;
+pub(super) const GUIDE: u32 = 0x91c8ff;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
 const ZOOM_STEP: f32 = 1.10;
@@ -327,7 +330,7 @@ impl Shaped {
             rect(x, y, 1.0, h),
             rect(x + w, y, 1.0, h),
         ] {
-            fill_rect(window, bounds, rgb(ACCENT));
+            fill_rect(window, bounds, rgb(GUIDE));
         }
         if editing {
             return;
@@ -336,21 +339,21 @@ impl Shaped {
             fill_rect(
                 window,
                 rect(x - 3.0, y + h * 0.5 - 6.0, 7.0, 12.0),
-                rgb(ACCENT),
+                rgb(GUIDE),
             );
         }
         line(
             window,
             offset(bounds.center(), -4.0, 0.0),
             offset(bounds.center(), 4.0, 0.0),
-            ACCENT,
+            GUIDE,
             1.0,
         );
         line(
             window,
             offset(bounds.center(), 0.0, -4.0),
             offset(bounds.center(), 0.0, 4.0),
-            ACCENT,
+            GUIDE,
             1.0,
         );
     }
@@ -393,6 +396,7 @@ impl Editor {
         let renderer = self.ass_preview.clone();
         let ink = self.inline_ink.clone();
         let time = self.time;
+        let p = palette(cx);
         let height = self.project.height;
         let ratio = self.preview_ratio();
         let picture = self.picture.clone();
@@ -583,12 +587,12 @@ impl Editor {
                         .absolute()
                         .top(px(20.0))
                         .left(px(22.0))
-                        .bg(rgb(PANEL))
+                        .bg(rgb(p.panel))
                         .rounded(px(5.0))
                         .px(px(9.0))
                         .py(px(5.0))
                         .text_size(px(11.0))
-                        .text_color(rgb(ACCENT))
+                        .text_color(rgb(p.accent_text()))
                         .child("Click to place a subtitle"),
                 )
             })
@@ -603,19 +607,37 @@ impl Editor {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap(px(10.0))
+                        .px(px(16.0))
+                        .gap(px(8.0))
+                        .text_center()
                         .child(
                             div()
-                                .text_size(px(14.0))
-                                .text_color(rgb(MUTED))
+                                .text_size(px(20.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xecf1f7))
                                 .child(if loading {
                                     "Opening media…"
                                 } else {
-                                    "Open a video to start timing subtitles"
+                                    "Start editing"
                                 }),
                         )
-                        .when(empty, |element| {
-                            element.child(Self::open_button("media-preview", Open::Media, cx))
+                        .when(empty && !loading, |element| {
+                            element
+                                .child(div().text_color(rgb(0xb4bfcd)).child(
+                                    "Open media to time cues, or open an existing subtitle file.",
+                                ))
+                                .child(
+                                    div()
+                                        .mt(px(8.0))
+                                        .flex()
+                                        .gap(px(8.0))
+                                        .child(Self::open_button("media-preview", Open::Media, cx))
+                                        .child(Self::open_button(
+                                            "subtitles-preview",
+                                            Open::Project,
+                                            cx,
+                                        )),
+                                )
                         }),
                 )
             })
@@ -629,10 +651,10 @@ impl Editor {
                             .left(px(22.0))
                             .px(px(8.0))
                             .py(px(4.0))
-                            .bg(rgb(PANEL))
+                            .bg(rgb(p.panel))
                             .rounded(px(4.0))
                             .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(p.muted))
                             .child("Audio preview"),
                     )
                 },
@@ -640,6 +662,7 @@ impl Editor {
     }
 
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
         div()
             .absolute()
             .top(px(10.0))
@@ -649,9 +672,9 @@ impl Editor {
             .gap(px(3.0))
             .p(px(3.0))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(p.line))
             .rounded(px(6.0))
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(icon_button(
@@ -668,6 +691,7 @@ impl Editor {
                     }
                     cx.notify();
                 }),
+                cx,
             ))
             .child(icon_button(
                 "preview-zoom-out",
@@ -678,13 +702,14 @@ impl Editor {
                 cx.listener(|this, _, _, cx| {
                     this.zoom_preview(ZOOM_STEP.recip(), this.preview_area.get().center(), cx);
                 }),
+                cx,
             ))
             .child(
                 div()
                     .w(px(42.0))
                     .text_center()
                     .font_family(MONO)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .text_size(px(11.0))
                     .child(format!("{:.0}%", self.camera.zoom * 100.0)),
             )
@@ -697,6 +722,7 @@ impl Editor {
                 cx.listener(|this, _, _, cx| {
                     this.zoom_preview(ZOOM_STEP, this.preview_area.get().center(), cx);
                 }),
+                cx,
             ))
             .child(icon_button(
                 "preview-fit",
@@ -708,6 +734,7 @@ impl Editor {
                     this.camera = Camera::default();
                     cx.notify();
                 }),
+                cx,
             ))
     }
 

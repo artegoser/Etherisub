@@ -8,7 +8,10 @@ use gpui_component::Sizable;
 use crate::matroska::{self, SubtitleFormat, Track};
 use crate::video_export;
 
-use super::{Editor, MUTED, TEXT, button, file_picker, icon, unsaved};
+use gpui_component::button::Button;
+
+use super::theme::palette;
+use super::{Editor, button, file_picker, icon, unsaved};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Embedded {
@@ -220,7 +223,7 @@ impl Editor {
     pub(super) fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.render_prefs;
         unsaved::modal_backdrop().child(
-            unsaved::modal_panel(400.0)
+            unsaved::modal_panel(400.0, cx)
                 .gap(px(13.0))
                 .child(
                     div()
@@ -233,6 +236,7 @@ impl Editor {
                 )
                 .child(setting_row(
                     "Container",
+                    cx,
                     [
                         button(
                             "render-mp4",
@@ -242,6 +246,7 @@ impl Editor {
                                 this.render_prefs.mp4 = true;
                                 cx.notify();
                             }),
+                            cx,
                         ),
                         button(
                             "render-mkv",
@@ -251,11 +256,13 @@ impl Editor {
                                 this.render_prefs.mp4 = false;
                                 cx.notify();
                             }),
+                            cx,
                         ),
                     ],
                 ))
                 .child(setting_row(
                     "Height",
+                    cx,
                     [
                         ("render-height-source", "Source", None),
                         ("render-height-1080", "1080p", Some(1080)),
@@ -271,11 +278,13 @@ impl Editor {
                                 this.render_prefs.settings.height = choice;
                                 cx.notify();
                             }),
+                            cx,
                         )
                     }),
                 ))
                 .child(setting_row(
                     "Quality",
+                    cx,
                     [
                         ("render-quality-high", "High", 2),
                         ("render-quality-std", "Standard", 4),
@@ -290,11 +299,13 @@ impl Editor {
                                 this.render_prefs.settings.quality = choice;
                                 cx.notify();
                             }),
+                            cx,
                         )
                     }),
                 ))
                 .child(setting_row(
                     "Audio",
+                    cx,
                     [button(
                         "render-audio",
                         if prefs.settings.audio {
@@ -307,6 +318,7 @@ impl Editor {
                             this.render_prefs.settings.audio = !this.render_prefs.settings.audio;
                             cx.notify();
                         }),
+                        cx,
                     )],
                 ))
                 .child(
@@ -322,6 +334,7 @@ impl Editor {
                                 this.render_settings_open = false;
                                 cx.notify();
                             }),
+                            cx,
                         ))
                         .child(button(
                             "render-choose",
@@ -330,6 +343,7 @@ impl Editor {
                             cx.listener(|this, _, window, cx| {
                                 this.choose_render_file(window, cx);
                             }),
+                            cx,
                         )),
                 ),
         )
@@ -406,12 +420,13 @@ impl Editor {
     }
 }
 
-fn setting_row(label: &'static str, choices: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+fn setting_row(label: &'static str, cx: &App, choices: impl IntoIterator<Item = Button>) -> Div {
+    let p = palette(cx);
     div()
         .flex()
         .items_center()
         .gap(px(4.0))
-        .text_color(rgb(TEXT))
-        .child(div().w(px(75.0)).text_color(rgb(MUTED)).child(label))
+        .text_color(rgb(p.text))
+        .child(div().w(px(75.0)).text_color(rgb(p.muted)).child(label))
         .children(choices)
 }

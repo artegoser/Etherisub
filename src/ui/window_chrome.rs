@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, AssetSource, Context, Div, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, AssetSource, Context, Div, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Result, SharedString, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
     px, rgb,
 };
@@ -10,7 +10,8 @@ use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable, TITLE_BAR_HEIGHT, TitleBar};
 
-use super::{ACCENT, Editor, FIELD, LINE, MUTED, Open, PANEL, Redo, Save, TEXT, Tab, Undo};
+use super::theme::palette;
+use super::{Editor, Open, Redo, Save, Tab, Undo, button_label};
 use crate::formats::Format;
 use crate::matroska::SubtitleFormat;
 
@@ -79,32 +80,6 @@ pub(super) fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("tabler/{name}.svg"))
 }
 
-pub(super) fn toolbar_button(
-    id: &'static str,
-    glyph: &str,
-    label: &'static str,
-    cx: &App,
-) -> Button {
-    Button::new(id)
-        .small()
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(rgb(PANEL).into())
-                .foreground(rgb(TEXT).into())
-                .hover(rgb(FIELD).into())
-                .active(rgb(LINE).into()),
-        )
-        .icon(icon(glyph).text_color(rgb(MUTED)))
-        // Pin the label color across GPUI Component's button hover states.
-        .child(
-            div()
-                .flex_none()
-                .text_color(rgb(TEXT))
-                .line_height(px(13.0))
-                .child(label),
-        )
-}
-
 fn menu_trigger(
     id: &'static str,
     label: &'static str,
@@ -138,6 +113,12 @@ fn menu_item(
 
 impl Editor {
     pub(super) fn window_bar(&self, client: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let settings_color = if self.settings_open {
+            p.accent_text()
+        } else {
+            p.text
+        };
         let editor = cx.entity().downgrade();
         let file = editor.clone();
         let edit_focus = self.focus.clone();
@@ -298,15 +279,15 @@ impl Editor {
                         ))
                     })),
             )
-            .child(div().flex_1().min_w(px(12.0)))
             .child(
                 div()
                     .flex()
+                    .flex_1()
                     .min_w_0()
-                    .max_w(px(340.0))
                     .items_center()
+                    .justify_center()
                     .gap(px(8.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .text_size(px(12.0))
                     .child(div().min_w_0().truncate().child(title))
                     .when(self.dirty, |name| {
@@ -315,9 +296,36 @@ impl Editor {
                                 .size(px(6.0))
                                 .flex_none()
                                 .rounded_full()
-                                .bg(rgb(ACCENT)),
+                                .bg(rgb(p.accent)),
                         )
                     }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        Button::new("settings")
+                            .small()
+                            .ghost()
+                            .icon(icon("adjustments").text_color(rgb(settings_color)))
+                            .child(button_label("Settings", settings_color))
+                            .when(self.settings_open, |button| {
+                                button.custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .color(rgb(p.selected()).into())
+                                        .foreground(rgb(settings_color).into())
+                                        .hover(rgb(p.selected_hover()).into())
+                                        .active(rgb(p.selected_hover()).into()),
+                                )
+                            })
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.toggle_settings(window, cx);
+                            })),
+                    ),
             );
         if client {
             TitleBar::new().child(contents).into_any_element()
@@ -326,9 +334,9 @@ impl Editor {
                 .h(TITLE_BAR_HEIGHT)
                 .flex_none()
                 .pl(px(12.0))
-                .bg(rgb(PANEL))
+                .bg(rgb(p.panel))
                 .border_b_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(p.line))
                 .child(contents)
                 .into_any_element()
         }

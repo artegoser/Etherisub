@@ -2,7 +2,8 @@ use gpui::{prelude::*, *};
 
 use super::drawing::{contains, diamond, fill_rect, label, line, offset, text_run};
 use super::scrolling::THUMB_TARGET;
-use super::{ACCENT, BASE, Editor, LINE, MONO, MUTED, PANEL, PLAYHEAD, TEXT, icon_button};
+use super::theme::{Palette, palette};
+use super::{Editor, MONO, icon_button};
 use crate::model::{Cue, Keyframe, Property, Track, Value};
 
 pub(super) const GUTTER: f32 = 126.0;
@@ -384,7 +385,7 @@ impl CueRangeDrag {
         };
     }
 
-    pub fn paint(self, axis: Axis, top: Pixels, bottom: Pixels, window: &mut Window) {
+    pub fn paint(self, axis: Axis, top: Pixels, bottom: Pixels, window: &mut Window, p: Palette) {
         if self.start == self.end {
             return;
         }
@@ -393,10 +394,10 @@ impl CueRangeDrag {
         fill_rect(
             window,
             Bounds::from_corners(point(left, top), point(right, bottom)),
-            rgba(0xffcb8540),
+            rgba((p.playhead << 8) | 0x40),
         );
         for x in [left, right] {
-            line(window, point(x, top), point(x, bottom), PLAYHEAD, 1.0);
+            line(window, point(x, top), point(x, bottom), p.playhead, 1.0);
         }
     }
 }
@@ -511,7 +512,7 @@ impl<'a> Graph<'a> {
             .flat_map(|index| [(index, false), (index, true)])
     }
 
-    fn paint(&self, axis: Axis, time: f64, window: &mut Window) {
+    fn paint(&self, axis: Axis, time: f64, window: &mut Window, p: Palette) {
         let from = axis.x(self.cue.start).max(axis.start_x());
         let to = axis.x(self.cue.end).min(axis.end_x());
         if to > from {
@@ -524,7 +525,7 @@ impl<'a> Graph<'a> {
                         (axis.bounds.bottom() - axis.y(axis.graph_top())).max(px(0.0)),
                     ),
                 ),
-                rgb(0x1a2630),
+                rgb(p.cue()),
             );
         }
         for value in self.range.guides() {
@@ -533,7 +534,7 @@ impl<'a> Graph<'a> {
                 window,
                 point(axis.start_x(), y),
                 point(axis.end_x(), y),
-                LINE,
+                p.line,
                 1.0,
             );
         }
@@ -547,17 +548,17 @@ impl<'a> Graph<'a> {
                 },
             );
             if to > from {
-                line(window, point(from, y), point(to, y), ACCENT, 1.0);
+                line(window, point(from, y), point(to, y), p.accent, 1.0);
             }
             return;
         }
         let first = self.point(axis, 0);
         let last = self.point(axis, self.keys.len() - 1);
         if first.x > from {
-            line(window, point(from, first.y), first, ACCENT, 1.6);
+            line(window, point(from, first.y), first, p.accent, 1.6);
         }
         if last.x < to {
-            line(window, last, point(to, last.y), ACCENT, 1.6);
+            line(window, last, point(to, last.y), p.accent, 1.6);
         }
         for index in 0..self.keys.len() - 1 {
             let left = self.point(axis, index);
@@ -573,7 +574,7 @@ impl<'a> Graph<'a> {
                 self.handle(axis, index, true),
             );
             if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(ACCENT));
+                window.paint_path(path, rgb(p.accent));
             }
         }
         for (index, incoming) in self.handles() {
@@ -582,13 +583,13 @@ impl<'a> Graph<'a> {
                 window,
                 self.point(axis, index + usize::from(incoming)),
                 at,
-                0x6596bd,
+                p.cue_outline(),
                 1.0,
             );
             fill_rect(
                 window,
                 Bounds::new(offset(at, -3.5, -3.5), size(px(7.0), px(7.0))),
-                rgb(ACCENT),
+                rgb(p.accent),
             );
         }
         for (index, key) in self.keys.iter().enumerate() {
@@ -599,9 +600,9 @@ impl<'a> Graph<'a> {
                     at,
                     6.0,
                     if self.selected == Some(index) {
-                        PLAYHEAD
+                        p.playhead
                     } else {
-                        ACCENT
+                        p.accent
                     },
                 );
                 if self.property.is_color() {
@@ -613,6 +614,7 @@ impl<'a> Graph<'a> {
     }
 
     fn paint_scale(&self, axis: Axis, window: &mut Window, cx: &mut App) {
+        let p = palette(cx);
         let x = axis.bounds.left() + px(13.0);
         label(
             window,
@@ -620,7 +622,7 @@ impl<'a> Graph<'a> {
             point(x, axis.y(axis.graph_top() + 5.0)),
             self.property.label(),
             11.0,
-            TEXT,
+            p.text,
             false,
         );
         for value in self.range.guides() {
@@ -630,7 +632,7 @@ impl<'a> Graph<'a> {
                 format!("{value:.1}")
             };
             let text: SharedString = text.into();
-            let run = text_run(text.len(), font(MONO), rgb(MUTED).into());
+            let run = text_run(text.len(), font(MONO), rgb(p.muted).into());
             let shape = window
                 .text_system()
                 .shape_line(text, px(10.0), &[run], None);
@@ -645,7 +647,7 @@ impl<'a> Graph<'a> {
                 window,
                 point(axis.start_x() - px(5.0), y),
                 point(axis.start_x(), y),
-                LINE,
+                p.line,
                 1.0,
             );
         }
@@ -660,8 +662,13 @@ fn cue_rect(
     selected: bool,
     compact: bool,
 ) {
-    let fill_color = if selected { 0x2f5879 } else { 0x263d4d };
-    let border = if selected { ACCENT } else { 0x496171 };
+    let p = palette(cx);
+    let fill_color = if selected {
+        p.selected_hover()
+    } else {
+        p.cue()
+    };
+    let border = if selected { p.accent } else { p.cue_outline() };
     window.paint_quad(quad(
         bounds,
         px(3.0),
@@ -684,7 +691,7 @@ fn cue_rect(
                 offset(bounds.origin, 6.0, y),
                 label,
                 size,
-                TEXT,
+                p.text,
                 false,
             );
         });
@@ -692,6 +699,7 @@ fn cue_rect(
 }
 
 fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
+    let p = palette(cx);
     let scale = TickScale::new(axis);
     for (time, major) in scale.ticks(axis.view) {
         let x = axis.x(time);
@@ -708,11 +716,11 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
                 point(px(left), y),
                 size(px(factor.recip()), axis.bounds.bottom() - y),
             ),
-            rgb(if major { MUTED } else { 0x6e7c88 }),
+            rgb(if major { p.muted } else { p.scroll_thumb() }),
         );
         if major {
             let text = scale.label(time);
-            let run = text_run(text.len(), font(MONO), rgb(MUTED).into());
+            let run = text_run(text.len(), font(MONO), rgb(p.muted).into());
             let shape = window
                 .text_system()
                 .shape_line(text, px(10.5), &[run], None);
@@ -726,7 +734,7 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn grid(axis: Axis, window: &mut Window) {
+fn grid(axis: Axis, window: &mut Window, p: Palette) {
     for (time, _) in TickScale::new(axis)
         .ticks(axis.view)
         .filter(|(_, major)| *major)
@@ -736,13 +744,13 @@ fn grid(axis: Axis, window: &mut Window) {
             window,
             point(x, axis.bounds.top()),
             point(x, axis.bounds.bottom()),
-            LINE,
+            p.line,
             0.7,
         );
     }
 }
 
-fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
+fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window, p: Palette) {
     if time < axis.view.start || time > axis.view.end() {
         return;
     }
@@ -753,7 +761,7 @@ fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
         window,
         point(x, y),
         point(x, axis.bounds.bottom()),
-        PLAYHEAD,
+        p.playhead,
         1.3,
     );
     if ruler {
@@ -765,7 +773,7 @@ fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window) {
         path.line_to(point(x - px(5.0), y + px(5.0)));
         path.close();
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(PLAYHEAD));
+            window.paint_path(path, rgb(p.playhead));
         }
     }
 }
@@ -978,6 +986,7 @@ impl Editor {
     }
 
     pub(super) fn time_ruler(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
         let time = self.time;
@@ -985,9 +994,9 @@ impl Editor {
             .relative()
             .h(px(RULER_HEIGHT))
             .flex_none()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(p.line))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::ruler_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::ruler_down))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
@@ -1006,14 +1015,14 @@ impl Editor {
                             }),
                             |window| {
                                 ruler(axis, window, cx);
-                                playhead(axis, time, 0.0, window);
+                                playhead(axis, time, 0.0, window, p);
                             },
                         );
                         line(
                             window,
                             point(axis.start_x(), axis.bounds.top()),
                             point(axis.start_x(), axis.bounds.bottom()),
-                            LINE,
+                            p.line,
                             1.0,
                         );
                     },
@@ -1034,6 +1043,7 @@ impl Editor {
                         false,
                         true,
                         cx.listener(|this, _, window, cx| this.zoom_view(1.5, window, cx)),
+                        cx,
                     ))
                     .child(icon_button(
                         "ruler-zoom-in",
@@ -1042,6 +1052,7 @@ impl Editor {
                         false,
                         true,
                         cx.listener(|this, _, window, cx| this.zoom_view(1.0 / 1.5, window, cx)),
+                        cx,
                     ))
                     .child(icon_button(
                         "ruler-fit",
@@ -1052,6 +1063,7 @@ impl Editor {
                         cx.listener(|this, _, window, cx| {
                             this.toggle_timeline_fit(window, cx);
                         }),
+                        cx,
                     )),
             )
     }
@@ -1074,6 +1086,7 @@ impl Editor {
     }
 
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let (visible, cue_lanes) = clips(self.project.sorted(), self.view);
         self.cue_lanes.set(cue_lanes);
         let state = self.timeline_bounds.clone();
@@ -1101,7 +1114,7 @@ impl Editor {
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .bg(rgb(BASE))
+            .bg(rgb(p.base))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::timeline_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::timeline_down))
             .on_mouse_down(
@@ -1153,14 +1166,14 @@ impl Editor {
                                     axis.bounds.origin,
                                     size(px(GUTTER), axis.bounds.size.height),
                                 );
-                                fill_rect(window, left, rgb(PANEL));
+                                fill_rect(window, left, rgb(p.panel));
                                 label(
                                     window,
                                     cx,
                                     offset(axis.bounds.origin, 13.0, 8.0),
                                     "Subtitles",
                                     12.0,
-                                    TEXT,
+                                    p.text,
                                     false,
                                 );
                                 if let Some(cue) = &selected {
@@ -1176,11 +1189,11 @@ impl Editor {
                                                 ),
                                             ),
                                             rgb(if track == property {
-                                                0x23384a
+                                                p.selected()
                                             } else if row % 2 == 0 {
-                                                0x1d232a
+                                                p.panel
                                             } else {
-                                                0x20262d
+                                                p.field
                                             }),
                                         );
                                         label(
@@ -1189,14 +1202,18 @@ impl Editor {
                                             offset(axis.bounds.origin, 13.0, top + 2.0),
                                             track.label(),
                                             11.0,
-                                            if track == property { ACCENT } else { MUTED },
+                                            if track == property {
+                                                p.accent_text()
+                                            } else {
+                                                p.muted
+                                            },
                                             false,
                                         );
                                         line(
                                             window,
                                             point(axis.bounds.left(), axis.y(top)),
                                             point(axis.end_x(), axis.y(top)),
-                                            LINE,
+                                            p.line,
                                             1.0,
                                         );
                                     }
@@ -1206,12 +1223,12 @@ impl Editor {
                                         point(axis.bounds.left(), curve_top),
                                         axis.bounds.bottom_right(),
                                     );
-                                    fill_rect(window, bounds, rgb(0x12171c));
+                                    fill_rect(window, bounds, rgb(p.canvas()));
                                     line(
                                         window,
                                         bounds.origin,
                                         point(bounds.right(), curve_top),
-                                        LINE,
+                                        p.line,
                                         1.0,
                                     );
                                 }
@@ -1219,7 +1236,7 @@ impl Editor {
                                     window,
                                     point(axis.start_x(), axis.bounds.top()),
                                     point(axis.start_x(), axis.bounds.bottom()),
-                                    LINE,
+                                    p.line,
                                     1.0,
                                 );
                                 window.with_content_mask(
@@ -1227,7 +1244,7 @@ impl Editor {
                                         bounds: axis.audio_rect(),
                                     }),
                                     |window| {
-                                        grid(axis, window);
+                                        grid(axis, window, p);
                                         let selected_id = selected.as_ref().map(|cue| cue.id);
                                         let unselected = visible
                                             .iter()
@@ -1242,7 +1259,7 @@ impl Editor {
                                                         .map(|clip| (clip.start, clip.end)),
                                                     axis.y(6.0 + lane as f32 * axis.lane),
                                                     px((axis.lane - 9.0).max(3.0)),
-                                                    rgb(0x496171),
+                                                    rgb(p.cue_outline()),
                                                     window,
                                                 );
                                             }
@@ -1276,6 +1293,7 @@ impl Editor {
                                                 axis.bounds.top(),
                                                 axis.y(axis.key_lane_top(0)),
                                                 window,
+                                                p,
                                             );
                                         }
                                         if let Some(cue) = &selected {
@@ -1292,9 +1310,9 @@ impl Editor {
                                                         point(left, center),
                                                         point(right, center),
                                                         if track == property {
-                                                            0x4b7698
+                                                            p.cue_outline()
                                                         } else {
-                                                            LINE
+                                                            p.line
                                                         },
                                                         1.0,
                                                     );
@@ -1317,9 +1335,9 @@ impl Editor {
                                                             point(x, center),
                                                             if focused { 5.0 } else { 4.0 },
                                                             if focused || at_frame {
-                                                                PLAYHEAD
+                                                                p.playhead
                                                             } else {
-                                                                ACCENT
+                                                                p.accent
                                                             },
                                                         );
                                                     }
@@ -1336,10 +1354,10 @@ impl Editor {
                                             );
                                             window.with_content_mask(
                                                 Some(ContentMask { bounds }),
-                                                |window| graph.paint(axis, time, window),
+                                                |window| graph.paint(axis, time, window, p),
                                             );
                                         }
-                                        playhead(axis, time, 2.0, window);
+                                        playhead(axis, time, 2.0, window, p);
                                     },
                                 );
                                 if let Some(graph) = &graph {
@@ -1351,7 +1369,7 @@ impl Editor {
                                             point(axis.end_x() - px(42.0), curve_top + px(5.0)),
                                             "Fit Y",
                                             11.0,
-                                            ACCENT,
+                                            p.accent,
                                             false,
                                         );
                                     }

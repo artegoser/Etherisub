@@ -6,9 +6,10 @@ use gpui::{prelude::*, *};
 
 use crate::media::Waveform;
 
+use super::Editor;
 use super::drawing::{fill_rect, label, line, offset};
+use super::theme::{Appearance, Palette, palette};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
-use super::{ACCENT, ACCENT_BG, Editor, LINE, PANEL, PLAYHEAD, TEXT};
 
 pub(super) const HEIGHT: f32 = 90.0;
 
@@ -135,7 +136,7 @@ fn spectrum_texture(
     Some(image)
 }
 
-fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Window) {
+fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Window, p: Palette) {
     if end <= axis.view.start || start >= axis.view.end() {
         return;
     }
@@ -145,9 +146,9 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Windo
     let inside = left.max(area.left());
     let outside = right.min(area.right());
     let background = if selected {
-        rgba(0x68b7ed35)
+        rgba((p.accent << 8) | 0x35)
     } else {
-        rgba(0x88a5b31a)
+        rgba((p.muted << 8) | 0x1a)
     };
     fill_rect(
         window,
@@ -161,7 +162,7 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Windo
         .into_iter()
         .filter(|x| *x >= area.left() && *x <= area.right())
     {
-        let color = if selected { ACCENT } else { 0x607783 };
+        let color = if selected { p.accent } else { p.scroll_thumb() };
         line(
             window,
             point(x, area.top()),
@@ -178,7 +179,7 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Windo
                 px(2.0),
                 rgb(color),
                 px(1.0),
-                rgb(ACCENT_BG),
+                rgb(p.selected()),
                 BorderStyle::Solid,
             ));
         }
@@ -187,6 +188,7 @@ fn interval(axis: Axis, start: f64, end: f64, selected: bool, window: &mut Windo
 
 impl Editor {
     pub(super) fn waveform_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let audio = &self.audio_timeline;
         let bounds_cell = audio.bounds.clone();
         let cache = audio.cache.clone();
@@ -219,7 +221,7 @@ impl Editor {
             .flex_none()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x10171d))
+            .bg(rgb(p.canvas()))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::audio_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_timeline_pan))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::audio_end_here))
@@ -245,7 +247,7 @@ impl Editor {
                                 axis.bounds.origin,
                                 size(px(GUTTER), axis.bounds.size.height),
                             ),
-                            rgb(PANEL),
+                            rgb(p.panel),
                         );
                         label(
                             window,
@@ -253,14 +255,14 @@ impl Editor {
                             offset(axis.bounds.origin, 12.0, 5.0),
                             heading,
                             12.0,
-                            TEXT,
+                            p.text,
                             false,
                         );
                         line(
                             window,
                             point(axis.start_x(), axis.bounds.top()),
                             point(axis.start_x(), axis.bounds.bottom()),
-                            LINE,
+                            p.line,
                             1.0,
                         );
                         window.with_content_mask(
@@ -268,6 +270,12 @@ impl Editor {
                                 bounds: axis.audio_rect(),
                             }),
                             |window| {
+                                // The spectrogram is a dark raster in every theme.
+                                let p = if texture.is_some() {
+                                    Appearance::Dark.palette()
+                                } else {
+                                    p
+                                };
                                 if let Some(texture) = texture {
                                     let _ = window.paint_image(
                                         signal_bounds(axis),
@@ -282,6 +290,7 @@ impl Editor {
                                         signal_bounds(axis),
                                         &preview,
                                         window,
+                                        p,
                                     );
                                 }
                                 let unselected =
@@ -293,18 +302,18 @@ impl Editor {
                                         unselected.map(|clip| (clip.1, clip.2)),
                                         signal.top(),
                                         signal.size.height,
-                                        rgba(0x88a5b31a),
+                                        rgba((p.muted << 8) | 0x1a),
                                         window,
                                     );
                                 } else {
                                     for (_, start, end) in unselected {
-                                        interval(axis, *start, *end, false, window);
+                                        interval(axis, *start, *end, false, window, p);
                                     }
                                 }
                                 if let Some((_, start, end)) =
                                     clips.iter().find(|clip| Some(clip.0) == selected)
                                 {
-                                    interval(axis, *start, *end, true, window);
+                                    interval(axis, *start, *end, true, window, p);
                                 }
                                 if let Some(range) = draft {
                                     range.paint(
@@ -312,6 +321,7 @@ impl Editor {
                                         axis.bounds.top(),
                                         axis.bounds.bottom(),
                                         window,
+                                        p,
                                     );
                                 }
                                 if view.start <= time && time <= view.end() {
@@ -320,7 +330,7 @@ impl Editor {
                                         window,
                                         point(x, axis.y(0.0)),
                                         point(x, axis.y(HEIGHT)),
-                                        PLAYHEAD,
+                                        p.playhead,
                                         1.1,
                                     );
                                 }
@@ -329,14 +339,14 @@ impl Editor {
                                     window,
                                     point(border.left(), border.top()),
                                     point(border.right(), border.top()),
-                                    LINE,
+                                    p.line,
                                     1.0,
                                 );
                                 line(
                                     window,
                                     point(border.left(), border.bottom()),
                                     point(border.right(), border.bottom()),
-                                    LINE,
+                                    p.line,
                                     1.0,
                                 );
                             },
@@ -372,6 +382,7 @@ impl Editor {
                             this.audio_timeline.show_spectrum = !this.audio_timeline.show_spectrum;
                             cx.notify();
                         }),
+                        cx,
                     )),
             )
     }

@@ -10,6 +10,8 @@ mod media_workflows;
 mod pane_cursor;
 mod preview;
 mod scrolling;
+mod settings;
+mod theme;
 mod timeline;
 mod unsaved;
 mod waveform;
@@ -23,9 +25,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use gpui::{prelude::*, *};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui_component::{Root, Sizable, TITLE_BAR_HEIGHT, Theme, ThemeMode, window_paddings};
+use gpui_component::{Disableable, Root, Sizable, TITLE_BAR_HEIGHT, window_paddings};
+use theme::palette;
 use window_chrome::icon;
 
 use crate::debug_log;
@@ -35,17 +39,6 @@ use crate::model::{Cue, Project, Property, Value, timecode};
 use inspector::Inspector;
 use timeline::{TimelineDrag, View};
 
-const BASE: u32 = 0x16191d;
-const PANEL: u32 = 0x1d2126;
-const FIELD: u32 = 0x262c33;
-const LINE: u32 = 0x343d46;
-const SCROLL_THUMB: u32 = 0x697887;
-const TEXT: u32 = 0xecf1f5;
-const MUTED: u32 = 0xa5b0bb;
-const ACCENT: u32 = 0x8cc9ff;
-const ACCENT_BG: u32 = 0x263e54;
-const PLAYHEAD: u32 = 0xffcb85;
-const WAVE: u32 = 0x91cbd8;
 const FONT: &str = "Inter";
 const MONO: &str = "monospace";
 
@@ -111,22 +104,7 @@ pub fn run(path: Option<PathBuf>) {
                 ]);
             }
 
-            Theme::change(ThemeMode::Dark, None, cx);
-            let theme = Theme::global_mut(cx);
-            theme.font_family = FONT.into();
-            theme.colors.background = rgb(PANEL).into();
-            theme.colors.foreground = rgb(TEXT).into();
-            theme.colors.border = rgb(LINE).into();
-            theme.colors.input = rgb(LINE).into();
-            theme.colors.primary = rgb(ACCENT).into();
-            theme.colors.ring = rgb(ACCENT).into();
-            theme.colors.selection = rgb(0x2c5997).into();
-            theme.colors.title_bar = rgb(PANEL).into();
-            theme.colors.title_bar_border = rgb(LINE).into();
-            theme.colors.window_border = rgb(LINE).into();
-            theme.colors.scrollbar = transparent_black();
-            theme.colors.scrollbar_thumb = rgb(SCROLL_THUMB).into();
-            theme.colors.scrollbar_thumb_hover = rgb(0x94a5b5).into();
+            settings::load_theme().apply(None, cx);
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -206,6 +184,9 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
+    settings_open: bool,
+    settings_focus: FocusHandle,
+    settings_error: Option<String>,
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     portal_parent: Option<file_picker::PortalParent>,
@@ -308,6 +289,9 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
+            settings_open: false,
+            settings_focus: cx.focus_handle(),
+            settings_error: None,
             file_picker: None,
             #[cfg(target_os = "linux")]
             portal_parent: None,
@@ -1281,9 +1265,10 @@ impl Editor {
     }
 
     fn open_button(id: &'static str, kind: Open, cx: &mut Context<Self>) -> Div {
-        let (glyph, label) = match kind {
-            Open::Media => ("folder-open", "Open media"),
-            Open::Project => ("file-text", "Open subtitles"),
+        let p = palette(cx);
+        let (glyph, label, foreground) = match kind {
+            Open::Media => ("folder-open", "Open media", p.on_accent),
+            Open::Project => ("file-text", "Open subtitles", p.text),
         };
         div()
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -1295,15 +1280,17 @@ impl Editor {
                 cx.stop_propagation();
             })
             .child(
-                window_chrome::toolbar_button(id, glyph, label, cx).on_click(cx.listener(
-                    move |editor, _, window, cx| {
+                Button::new(id)
+                    .icon(icon(glyph).text_color(rgb(foreground)))
+                    .child(button_label(label, foreground))
+                    .when(matches!(kind, Open::Media), Button::primary)
+                    .on_click(cx.listener(move |editor, _, window, cx| {
                         debug_log::event(
                             "file.button.click",
                             format_args!("source={id} action={kind:?}"),
                         );
                         editor.open_dialog(kind, window, cx);
-                    },
-                )),
+                    })),
             )
     }
 
@@ -1499,6 +1486,9 @@ impl Editor {
             }
             return;
         }
+        if self.settings_open && self.settings_focus.contains_focused(window, cx) {
+            return;
+        }
         if self.cue_list_edit.is_some()
             && (key.key == "escape"
                 || (key.key == "enter" && (key.modifiers.control || key.modifiers.platform)))
@@ -1556,7 +1546,7 @@ impl Editor {
                 return;
             }
             match key.key.as_str() {
-                "space" => self.toggle_play(window, cx),
+                "space" if self.focus.is_focused(window) => self.toggle_play(window, cx),
                 "home" | "end" => {
                     let time = if key.key == "home" {
                         0.0
@@ -1608,6 +1598,7 @@ impl Editor {
     }
 
     fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let playing = self.clock.is_some();
         let width = self
             .info
@@ -1621,9 +1612,9 @@ impl Editor {
             .px(px(12.0))
             .gap(px(6.0))
             .flex_none()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_y_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(p.line))
             .child(icon_button(
                 "previous",
                 "player-track-prev",
@@ -1631,6 +1622,7 @@ impl Editor {
                 false,
                 true,
                 cx.listener(|this, _, window, cx| this.adjacent_cue(false, window, cx)),
+                cx,
             ))
             .child(icon_button(
                 "play",
@@ -1643,6 +1635,7 @@ impl Editor {
                 true,
                 true,
                 cx.listener(|this, _, window, cx| this.toggle_play(window, cx)),
+                cx,
             ))
             .child(icon_button(
                 "next",
@@ -1651,6 +1644,7 @@ impl Editor {
                 false,
                 true,
                 cx.listener(|this, _, window, cx| this.adjacent_cue(true, window, cx)),
+                cx,
             ))
             .child(
                 icon_button(
@@ -1664,23 +1658,23 @@ impl Editor {
                     self.loop_cue,
                     true,
                     cx.listener(|this, _, window, cx| this.toggle_cue_loop(window, cx)),
+                    cx,
                 )
-                .when(self.cue().is_none(), |button| {
-                    button.opacity(0.45).cursor_default()
-                }),
+                .disabled(self.cue().is_none())
+                .when(self.cue().is_none(), |button| button.opacity(0.55)),
             )
-            .child(div().h(px(19.0)).w(px(1.0)).mx(px(3.0)).bg(rgb(LINE)))
+            .child(div().h(px(19.0)).w(px(1.0)).mx(px(3.0)).bg(rgb(p.line)))
             .child(
                 div()
                     .font_family(MONO)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(PLAYHEAD))
+                    .text_color(rgb(p.playhead))
                     .child(timecode(self.time, '.', 3)),
             )
             .child(
                 div()
                     .font_family(MONO)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .text_size(px(11.0))
                     .child(format!("F {}", self.project.frame(self.time))),
             )
@@ -1691,7 +1685,7 @@ impl Editor {
                     .truncate()
                     .text_right()
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .children(width),
             )
             .child(icon_button(
@@ -1709,6 +1703,7 @@ impl Editor {
                     }
                     cx.notify();
                 }),
+                cx,
             ))
             .child(icon_button(
                 "transport-key",
@@ -1717,6 +1712,7 @@ impl Editor {
                 false,
                 compact,
                 cx.listener(|this, _, _, cx| this.toggle_key(this.property, cx)),
+                cx,
             ))
             .child(icon_button(
                 "record",
@@ -1728,6 +1724,7 @@ impl Editor {
                     this.auto_key = !this.auto_key;
                     cx.notify();
                 }),
+                cx,
             ))
     }
 
@@ -1741,6 +1738,7 @@ impl Editor {
     }
 
     fn workspace_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         div()
             .flex()
             .h(px(40.0))
@@ -1748,9 +1746,9 @@ impl Editor {
             .items_center()
             .px(px(10.0))
             .gap(px(6.0))
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(p.line))
             .child(icon_button(
                 "tab-timeline",
                 "timeline",
@@ -1760,6 +1758,7 @@ impl Editor {
                 cx.listener(|this, _, window, cx| {
                     this.show_tab(Tab::Timeline, window, cx);
                 }),
+                cx,
             ))
             .child(icon_button(
                 "tab-cues",
@@ -1770,21 +1769,23 @@ impl Editor {
                 cx.listener(|this, _, window, cx| {
                     this.show_tab(Tab::Cues, window, cx);
                 }),
+                cx,
             ))
             .child(div().flex_1())
-            .child(icon_button(
-                "add",
-                "plus",
-                "Add cue",
-                true,
-                false,
-                cx.listener(|this, _, window, cx| this.add_cue(window, cx)),
-            ))
+            .child(
+                Button::new("add")
+                    .small()
+                    .primary()
+                    .icon(icon("plus").text_color(rgb(p.on_accent)))
+                    .child(button_label("Add cue", p.on_accent))
+                    .on_click(cx.listener(|this, _, window, cx| this.add_cue(window, cx))),
+            )
     }
 }
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let client_title_bar = cfg!(target_os = "linux")
             && matches!(window.window_decorations(), Decorations::Client { .. });
         let paddings = window_paddings(window);
@@ -1831,8 +1832,8 @@ impl Render for Editor {
             .when(border_uses_restore_size, |content| {
                 content.block_mouse_except_scroll()
             })
-            .bg(rgb(BASE))
-            .text_color(rgb(TEXT))
+            .bg(rgb(p.base))
+            .text_color(rgb(p.text))
             .text_size(px(13.0))
             .font_family(FONT)
             .key_context(KEY_CONTEXT)
@@ -1911,7 +1912,7 @@ impl Render for Editor {
                                                             div()
                                                                 .h(px(1.0))
                                                                 .flex_none()
-                                                                .bg(rgb(LINE)),
+                                                                .bg(rgb(p.line)),
                                                         )
                                                         .child(match self.tab {
                                                             Tab::Timeline => {
@@ -1930,7 +1931,11 @@ impl Render for Editor {
                             resizable_panel()
                                 .size(px(properties_width))
                                 .size_range(px(MIN_PROPERTIES_WIDTH)..px(inspector::MAX_WIDTH))
-                                .child(self.inspector_view(cx)),
+                                .child(if self.settings_open {
+                                    self.settings_view(cx).into_any_element()
+                                } else {
+                                    self.inspector_view(cx).into_any_element()
+                                }),
                         ),
                 ),
             )
@@ -1942,19 +1947,19 @@ impl Render for Editor {
                     .px(px(13.0))
                     .h(px(STATUS_HEIGHT))
                     .flex_none()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(p.panel))
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(p.line))
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .child(
                         div()
                             .flex_1()
                             .truncate()
                             .text_color(rgb(if status.as_ref().is_some_and(|(_, error)| *error) {
-                                0xffadad
+                                p.danger
                             } else {
-                                MUTED
+                                p.muted
                             }))
                             .child(
                                 chooser_caption
@@ -1963,7 +1968,10 @@ impl Render for Editor {
                                     .unwrap_or_else(|| "No media loaded".into()),
                             ),
                     )
-                    .child(format!("{} cues", self.project.cues.len())),
+                    .child(match self.project.cues.len() {
+                        1 => "1 cue".into(),
+                        count => format!("{count} cues"),
+                    }),
             )
             .when(self.render_settings_open, |editor| {
                 editor.child(self.render_options(cx))
@@ -2025,15 +2033,17 @@ fn icon_button(
     active: bool,
     icon_only: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    button_base(id, active, click)
-        .gap(px(5.0))
-        .child(icon(glyph).small())
-        .when(!icon_only, |button| button.child(label))
-        .tooltip(move |_, cx| {
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(label))
-                .into()
+    cx: &App,
+) -> Button {
+    let p = palette(cx);
+    let foreground = if active { p.accent_text() } else { p.text };
+    button_base(id, active, p, foreground, cx)
+        .icon(icon(glyph).text_color(rgb(foreground)))
+        .when(!icon_only, |button| {
+            button.child(button_label(label, foreground))
         })
+        .tooltip(label)
+        .on_click(click)
 }
 
 fn button(
@@ -2041,29 +2051,39 @@ fn button(
     label: impl Into<SharedString>,
     active: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    button_base(id, active, click).child(label.into())
+    cx: &App,
+) -> Button {
+    let p = palette(cx);
+    let foreground = if active { p.accent_text() } else { p.text };
+    button_base(id, active, p, foreground, cx)
+        .child(button_label(label, foreground))
+        .on_click(click)
+}
+
+// Pin content color across the component's hover styles.
+fn button_label(label: impl Into<SharedString>, foreground: u32) -> Div {
+    div()
+        .flex_none()
+        .text_color(rgb(foreground))
+        .child(label.into())
 }
 
 fn button_base(
     id: &'static str,
     active: bool,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(4.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(12.0))
-        .cursor_pointer()
-        .bg(rgb(if active { ACCENT_BG } else { PANEL }))
-        .text_color(rgb(if active { ACCENT } else { TEXT }))
-        .hover(move |style| style.bg(rgb(if active { 0x30506c } else { FIELD })))
-        .active(|style| style.bg(rgb(0x35536d)))
-        .on_click(click)
+    p: theme::Palette,
+    foreground: u32,
+    cx: &App,
+) -> Button {
+    Button::new(id).small().custom(
+        ButtonCustomVariant::new(cx)
+            .color(if active {
+                rgb(p.selected()).into()
+            } else {
+                transparent_black()
+            })
+            .foreground(rgb(foreground).into())
+            .hover(rgb(if active { p.selected_hover() } else { p.field }).into())
+            .active(rgb(p.selected_hover()).into()),
+    )
 }

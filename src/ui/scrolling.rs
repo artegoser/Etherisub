@@ -9,7 +9,8 @@ use gpui::{
     Window, canvas, div, point, px, rgb, size,
 };
 
-use super::{ACCENT, Editor, SCROLL_THUMB};
+use super::Editor;
+use super::theme::palette;
 
 pub(super) const THUMB_WIDTH: f32 = 5.0;
 pub(super) const THUMB_TARGET: f32 = 12.0;
@@ -97,19 +98,20 @@ impl ScrollThumb {
                         size(px(THUMB_WIDTH), length),
                     ),
                 };
+                let p = palette(cx);
                 let dragging = style.get().is_some();
                 let mut element = div()
                     .id(("scroll-thumb", Rc::as_ptr(&style) as usize))
                     .w(thumb.size.width)
                     .h(thumb.size.height)
                     .rounded(px(THUMB_WIDTH / 2.0))
-                    .bg(rgb(if dragging { ACCENT } else { SCROLL_THUMB }))
+                    .bg(rgb(if dragging { p.accent } else { p.scroll_thumb() }))
                     .cursor(if dragging {
                         CursorStyle::ClosedHand
                     } else {
                         CursorStyle::OpenHand
                     })
-                    .hover(move |style| style.bg(rgb(if dragging { ACCENT } else { 0xa8bfd0 })))
+                    .hover(move |style| style.bg(rgb(if dragging { p.accent } else { p.muted })))
                     .on_hover(move |_, window, cx| {
                         cx.notify(view);
                         window.refresh();

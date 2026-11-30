@@ -4,8 +4,8 @@ use std::time::Instant;
 use gpui::{Bounds, PathBuilder, Pixels, Window, point, rgba};
 
 use super::drawing::line;
+use super::theme::Palette;
 use super::timeline::Axis;
-use super::{LINE, WAVE};
 use crate::media::Waveform;
 
 struct Envelope {
@@ -88,13 +88,14 @@ impl Renderer {
         signal: Bounds<Pixels>,
         source: &Waveform,
         window: &mut Window,
+        p: Palette,
     ) {
         let center = signal.center().y;
         line(
             window,
             point(signal.left(), center),
             point(signal.right(), center),
-            LINE,
+            p.line,
             1.0,
         );
         if source.peaks.is_empty() || source.bins_per_second <= 0.0 {
@@ -166,7 +167,7 @@ impl Renderer {
         }
         path.close();
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgba((WAVE << 8) | 0x99));
+            window.paint_path(path, rgba((p.wave << 8) | 0x99));
         }
     }
 }

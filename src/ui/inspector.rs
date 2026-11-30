@@ -9,7 +9,8 @@ use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, Sel
 use gpui_component::{Disableable, Sizable};
 
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
-use super::{ACCENT, ACCENT_BG, BASE, Editor, LINE, MONO, MUTED, PANEL, TEXT, button, icon};
+use super::theme::{Palette, palette};
+use super::{Editor, MONO, button, icon};
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
@@ -554,6 +555,7 @@ impl Editor {
     }
 
     pub(super) fn inspector_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let selected = self.cue();
         let header = div()
             .flex()
@@ -563,13 +565,13 @@ impl Editor {
             .h(px(39.0))
             .flex_none()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(p.line))
             .font_weight(FontWeight::SEMIBOLD)
             .child("Properties")
             .when_some(selected, |header, cue| {
                 header.child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .font_family(MONO)
                         .text_size(px(11.0))
                         .child(format!("Cue {}", cue.id)),
@@ -589,6 +591,7 @@ impl Editor {
                                 this.note_change(cx);
                             }
                         }),
+                        cx,
                     )
                     .flex_1()
                     .px(px(2.0))
@@ -607,7 +610,7 @@ impl Editor {
                         .max_w(px(FORM_WIDTH))
                         .mx_auto()
                         .child(
-                            section("Text & timing")
+                            section("Text & timing", p)
                                 .border_t_0()
                                 .pt_0()
                                 .child(self.inspector.input(Field::Text).h(px(72.0)))
@@ -618,19 +621,24 @@ impl Editor {
                                         .child(time_field(
                                             "Start",
                                             self.inspector.input(Field::Start),
+                                            p,
                                         ))
-                                        .child(time_field("End", self.inspector.input(Field::End))),
+                                        .child(time_field(
+                                            "End",
+                                            self.inspector.input(Field::End),
+                                            p,
+                                        )),
                                 ),
                         )
                         .child(
-                            section("Typography")
+                            section("Typography", p)
                                 .child(
                                     Select::new(&self.inspector.font)
                                         .w_full()
                                         .placeholder("Font family")
                                         .search_placeholder("Find a font"),
                                 )
-                                .child(control_group().children([
+                                .child(control_group(p).children([
                                     emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
                                     emphasis(
                                         "italic",
@@ -658,7 +666,7 @@ impl Editor {
                                 .child(self.property_row(cue, Property::FillColor, cx)),
                         )
                         .child(
-                            section("Layout")
+                            section("Layout", p)
                                 .children(
                                     [Property::X, Property::Y, Property::Width]
                                         .map(|property| self.property_row(cue, property, cx)),
@@ -677,10 +685,11 @@ impl Editor {
                                                 cx.listener(|this, _, window, cx| {
                                                     this.change_placement(false, window, cx)
                                                 }),
+                                                cx,
                                             )
                                             .flex_1()
                                             .border_1()
-                                            .border_color(rgb(LINE)),
+                                            .border_color(rgb(p.line)),
                                         )
                                         .child(
                                             button(
@@ -690,15 +699,16 @@ impl Editor {
                                                 cx.listener(|this, _, window, cx| {
                                                     this.change_placement(true, window, cx)
                                                 }),
+                                                cx,
                                             )
                                             .flex_1()
                                             .border_1()
-                                            .border_color(rgb(LINE)),
+                                            .border_color(rgb(p.line)),
                                         ),
                                 ),
                         )
                         .child(
-                            section("Appearance")
+                            section("Appearance", p)
                                 .child(self.property_row(cue, Property::StrokeColor, cx))
                                 .children(
                                     [Property::Outline, Property::Opacity]
@@ -706,7 +716,7 @@ impl Editor {
                                 ),
                         )
                         .child(
-                            section_frame()
+                            section_frame(p)
                                 .child(
                                     div().flex().child(
                                         Button::new("advanced-properties")
@@ -727,7 +737,7 @@ impl Editor {
                                 .when(self.inspector.advanced, |element| {
                                     element
                                         .child(
-                                            section("Text and metadata")
+                                            section("Text and metadata", p)
                                                 .child(
                                                     div()
                                                         .flex()
@@ -754,6 +764,7 @@ impl Editor {
                                                                     this.note_change(cx);
                                                                 }
                                                             }),
+                                                            cx,
                                                         ))
                                                         .child(button(
                                                             "border-style",
@@ -776,23 +787,27 @@ impl Editor {
                                                                     this.note_change(cx);
                                                                 }
                                                             }),
+                                                            cx,
                                                         )),
                                                 )
                                                 .child(time_field(
                                                     "Layer",
                                                     self.inspector.input(Field::Layer),
+                                                    p,
                                                 ))
                                                 .child(time_field(
                                                     "Speaker",
                                                     self.inspector.input(Field::Actor),
+                                                    p,
                                                 ))
                                                 .child(time_field(
                                                     "ASS effect",
                                                     self.inspector.input(Field::Effect),
+                                                    p,
                                                 )),
                                         )
                                         .child(
-                                            section("Advanced transform").children(
+                                            section("Advanced transform", p).children(
                                                 Property::TRANSFORM[3..]
                                                     .iter()
                                                     .copied()
@@ -800,7 +815,7 @@ impl Editor {
                                             ),
                                         )
                                         .child(
-                                            section("Clipping")
+                                            section("Clipping", p)
                                                 .children(
                                                     Property::CLIP
                                                         .iter()
@@ -818,6 +833,7 @@ impl Editor {
                                                             this.note_change(cx);
                                                         }
                                                     }),
+                                                    cx,
                                                 ))
                                                 .child(button(
                                                     "clear-clip",
@@ -833,10 +849,11 @@ impl Editor {
                                                             this.note_change(cx);
                                                         }
                                                     }),
+                                                    cx,
                                                 )),
                                         )
                                         .child(
-                                            section("Advanced style")
+                                            section("Advanced style", p)
                                                 .child(self.property_row(
                                                     cue,
                                                     Property::SecondaryColor,
@@ -866,13 +883,14 @@ impl Editor {
                             "Delete cue",
                             false,
                             cx.listener(|this, _, window, cx| this.delete_cue(window, cx)),
+                            cx,
                         ))),
                 )
                 .into_any_element()
         } else {
             div()
                 .p(px(16.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child("Select a subtitle to edit its properties.")
                 .into_any_element()
         };
@@ -881,9 +899,9 @@ impl Editor {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_l_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(p.line))
             .child(header)
             .child(
                 div()
@@ -926,6 +944,7 @@ impl Editor {
     }
 
     fn alignment_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
         let alignment = cue.layout.alignment.clamp(1, 9) - 1;
         let group = |label: &'static str, choices: [(&'static str, &'static str, u8); 3]| {
             div()
@@ -934,11 +953,11 @@ impl Editor {
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .text_size(px(11.0))
                         .child(label),
                 )
-                .child(control_group().children(choices.map(|(id, label, value)| {
+                .child(control_group(p).children(choices.map(|(id, label, value)| {
                     button(
                         id,
                         label,
@@ -949,6 +968,7 @@ impl Editor {
                                 this.note_change(cx);
                             }
                         }),
+                        cx,
                     )
                     .flex_1()
                 })))
@@ -978,6 +998,7 @@ impl Editor {
     }
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = palette(cx);
         let active = self.property == property;
         let key_here = self.key_at_frame(property, self.time).is_some();
         let toggle_enabled = key_here || (cue.start..=cue.end).contains(&self.time);
@@ -987,7 +1008,7 @@ impl Editor {
                 .ghost()
                 .w(px(20.0))
                 .px(px(0.0))
-                .icon(icon(glyph).text_color(rgb(if enabled { MUTED } else { 0x59636e })))
+                .icon(icon(glyph))
                 .disabled(!enabled)
                 .tooltip(label)
         };
@@ -1030,9 +1051,9 @@ impl Editor {
                         .items_center()
                         .h(px(20.0))
                         .text_size(px(10.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(|style| style.text_color(rgb(ACCENT)))
+                        .hover(move |style| style.text_color(rgb(p.accent_text())))
                         .when_else(
                             unit.is_empty(),
                             |suffix| suffix.child(icon("arrows-move").size(px(11.0))),
@@ -1056,7 +1077,7 @@ impl Editor {
             .gap(px(6.0))
             .pr(px(4.0))
             .rounded(px(4.0))
-            .bg(rgb(if active { ACCENT_BG } else { PANEL }))
+            .bg(rgb(if active { p.selected() } else { p.panel }))
             .child(
                 div()
                     .id(("property-label", property as usize))
@@ -1069,7 +1090,7 @@ impl Editor {
                     .cursor_pointer()
                     .truncate()
                     .text_size(px(12.0))
-                    .text_color(rgb(if active { ACCENT } else { TEXT }))
+                    .text_color(rgb(if active { p.accent_text() } else { p.text }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window);
                         this.choose_property(property, cx);
@@ -1151,39 +1172,39 @@ impl Editor {
     }
 }
 
-fn control_group() -> Div {
+fn control_group(p: Palette) -> Div {
     div()
         .flex()
         .gap(px(2.0))
         .p(px(2.0))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(p.line))
         .rounded(px(6.0))
-        .bg(rgb(BASE))
+        .bg(rgb(p.base))
 }
 
-fn section_frame() -> Div {
+fn section_frame(p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(6.0))
         .mb(px(12.0))
         .border_t_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(p.line))
         .pt(px(12.0))
 }
 
-fn section(title: &'static str) -> Div {
-    section_frame().child(
+fn section(title: &'static str, p: Palette) -> Div {
+    section_frame(p).child(
         div()
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(12.0))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(p.text))
             .child(title),
     )
 }
 
-fn time_field(title: &'static str, input: Input) -> Div {
+fn time_field(title: &'static str, input: Input, p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1193,7 +1214,7 @@ fn time_field(title: &'static str, input: Input) -> Div {
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(title),
         )
         .child(input.small())

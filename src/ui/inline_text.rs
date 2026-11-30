@@ -3,8 +3,8 @@ use std::ops::Range;
 use gpui::{prelude::*, *};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::ACCENT;
 use super::drawing::line;
+use super::preview::GUIDE;
 
 #[derive(Clone)]
 struct Row {
@@ -812,7 +812,7 @@ impl Render for InlineInput {
                                         window,
                                         point(rect.left(), rect.bottom()),
                                         point(rect.right(), rect.bottom()),
-                                        ACCENT,
+                                        GUIDE,
                                         1.0,
                                     );
                                 }

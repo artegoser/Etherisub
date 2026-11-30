@@ -6,7 +6,8 @@ use gpui_component::{Disableable, Sizable};
 
 use crate::matroska::Track;
 
-use super::{Editor, LINE, MUTED, PANEL, Save, TEXT, icon};
+use super::theme::palette;
+use super::{Editor, Save, icon};
 
 pub(super) enum Target {
     OpenProject(PathBuf),
@@ -108,6 +109,7 @@ impl Editor {
         confirmation: &Confirmation,
         cx: &mut Context<Self>,
     ) -> Div {
+        let p = palette(cx);
         let description = match confirmation.target {
             Target::OpenProject(_) => "Save your changes before opening another subtitle file.",
             Target::OpenTrack(_) => "Save your changes before switching subtitle tracks.",
@@ -115,7 +117,7 @@ impl Editor {
         let saving = confirmation.saving;
         let busy = self.embedded.is_some() && self.media_job.is_some();
         modal_backdrop().child(
-            modal_panel(416.0)
+            modal_panel(416.0, cx)
                 .id("unsaved")
                 .track_focus(&self.unsaved_focus)
                 .tab_group()
@@ -134,8 +136,8 @@ impl Editor {
                                 .justify_center()
                                 .items_center()
                                 .rounded(px(8.0))
-                                .bg(rgb(0x352d24))
-                                .text_color(rgb(0xffcb85))
+                                .bg(rgb(p.warning_bg()))
+                                .text_color(rgb(p.playhead))
                                 .child(icon("file-text")),
                         )
                         .child(
@@ -145,19 +147,19 @@ impl Editor {
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .text_color(rgb(TEXT))
+                                        .text_color(rgb(p.text))
                                         .text_size(px(16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child("Save subtitle changes?"),
                                 )
                                 .child(
                                     div()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(p.muted))
                                         .line_height(px(19.0))
                                         .child(description),
                                 )
                                 .when_some(confirmation.error.clone(), |body, message| {
-                                    body.child(div().text_color(rgb(0xffadad)).child(message))
+                                    body.child(div().text_color(rgb(p.danger)).child(message))
                                 }),
                         ),
                 )
@@ -184,10 +186,10 @@ impl Editor {
                                 .small()
                                 .custom(
                                     ButtonCustomVariant::new(cx)
-                                        .foreground(rgb(0xffadad).into())
-                                        .border(rgb(0x6b4449).into())
-                                        .hover(rgb(0x412a30).into())
-                                        .active(rgb(0x51323a).into()),
+                                        .foreground(rgb(p.danger).into())
+                                        .border(rgb(p.line).into())
+                                        .hover(rgb(p.danger_bg()).into())
+                                        .active(rgb(p.danger_bg()).into()),
                                 )
                                 .disabled(saving)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -224,15 +226,16 @@ pub(super) fn modal_backdrop() -> Div {
         .justify_center()
 }
 
-pub(super) fn modal_panel(width: f32) -> Div {
+pub(super) fn modal_panel(width: f32, cx: &App) -> Div {
+    let p = palette(cx);
     div()
         .w(px(width))
         .max_w(relative(0.94))
         .p(px(18.0))
         .flex()
         .flex_col()
-        .bg(rgb(PANEL))
+        .bg(rgb(p.panel))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(p.line))
         .rounded(px(12.0))
 }
