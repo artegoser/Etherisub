@@ -44,9 +44,9 @@ Use the Export menu or the convert command.
 
 `.ether` is the project format. It saves the media path, editable tracks, and editing data. The video and audio files stay separate. Use **Project → Edit ASS source** to edit with ASS syntax. The preview and video export use libass.
 
-`.eths` is the binary subtitle format. It stores subtitle timing, text, inline formatting, vector paths, styles, subtitle resources, and animation tracks with bitcode. It carries no project media path. Open it like any subtitle file or choose **File → Export → Etherisub subtitles (.eths)**.
+`.eths` is the binary subtitle format. It stores subtitle timing, text, inline formatting, vector paths, styles, subtitle resources, and animation tracks in CBOR. It carries no project media path. Open it like any subtitle file or choose **File → Export → Etherisub subtitles (.eths)**.
 
-An `.eths` file starts with the four bytes `ETHS` and a little-endian 16-bit version. Version 1 uses the wire layout in [eths.rs](src/formats/eths.rs) with bitcode 0.6.9.
+An `.eths` file starts with the four bytes `ETHS` and a little-endian 16-bit version. The version 2 payload is a CBOR map with named fields. Readers skip unknown fields and use defaults for omitted optional fields. Changes to required fields or variants need a new format version. To migrate a version 1 file, convert it to `.ether` with an earlier Etherisub build, then export it as `.eths` with the current build.
 
 The converter reads and writes ASS, WebVTT, and SubRip. ASS export preserves authored animation and samples edited Etherisub tracks at the project frame rate, subject to ASS timing precision. WebVTT and SubRip exports report when they omit styling, animation, or drawings.
 

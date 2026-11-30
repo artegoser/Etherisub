@@ -6,19 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod cue_tools;
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    bitcode::Encode,
-    bitcode::Decode,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Property {
     X,
@@ -231,9 +219,7 @@ impl Property {
     }
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Serialize, Deserialize, bitcode::Encode, bitcode::Decode,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Scalar(f64),
@@ -265,9 +251,7 @@ impl Value {
     }
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Serialize, Deserialize, bitcode::Encode, bitcode::Decode,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bezier {
     pub out: [f64; 2],
     pub incoming: [f64; 2],
@@ -361,7 +345,7 @@ impl Bezier {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bitcode::Encode, bitcode::Decode)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
     pub at: f64,
     pub value: Value,
@@ -369,7 +353,7 @@ pub struct Keyframe {
     pub curve: Bezier,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bitcode::Encode, bitcode::Decode)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub value: Value,
     #[serde(default, skip_serializing_if = "zero_offset")]
@@ -490,7 +474,7 @@ pub struct Cue {
 
 const PLACEMENT_PROPERTIES: [Property; 3] = [Property::X, Property::Y, Property::Width];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bitcode::Encode, bitcode::Decode)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Placement {
     alignment: u8,
     tracks: std::collections::BTreeMap<Property, Track>,

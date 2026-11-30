@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use bitcode::{Decode, Encode};
+use serde::{Deserialize, Serialize};
 
 use super::super::{
     ass,
@@ -8,7 +8,8 @@ use super::super::{
 };
 use crate::model::{AssOverride, Cue};
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Part {
     Text {
         text: String,
@@ -20,14 +21,15 @@ pub(super) enum Part {
     },
     Formatting {
         operations: Vec<Operation>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         comment: String,
     },
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Geometry(Vec<Segment>);
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Segment {
     command: Command,
     points: Vec<[f64; 2]>,
@@ -65,14 +67,17 @@ impl Geometry {
     }
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Operation {
     operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     arguments: Option<Argument>,
+    #[serde(default)]
     descendants: u32,
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Argument {
     Number(f64),
     Text(String),
@@ -83,7 +88,8 @@ enum Argument {
     Animation(Vec<Scalar>),
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Scalar {
     Number(f64),
     Text(String),

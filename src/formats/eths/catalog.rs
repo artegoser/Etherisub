@@ -1,22 +1,23 @@
 use std::fmt::Write as _;
 
-use bitcode::{Decode, Encode};
+use serde::{Deserialize, Serialize};
 
 use super::super::ass::{self, EVENT_FIELDS};
 use crate::model::{AssDocument, AssLine};
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct Catalog {
     sections: Vec<Section>,
 }
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
 struct Section {
     kind: SectionKind,
     entries: Vec<Entry>,
 }
 
-#[derive(Encode, Decode, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 enum SectionKind {
     Preamble,
     Settings,
@@ -73,24 +74,33 @@ impl SectionKind {
     }
 }
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Entry {
     Field(Field),
     Style(Vec<Field>),
-    Annotation { kind: String, fields: Vec<Field> },
-    Resource { name: String, bytes: Vec<u8> },
+    Annotation {
+        kind: String,
+        fields: Vec<Field>,
+    },
+    Resource {
+        name: String,
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+    },
     Cue(u64),
     Note(String),
     ExtensionText(String),
 }
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
 struct Field {
     name: String,
     value: FieldValue,
 }
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum FieldValue {
     Text(String),
     Number(f64),

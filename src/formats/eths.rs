@@ -6,40 +6,48 @@ use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use bitcode::{Decode, Encode};
+use serde::{Deserialize, Serialize};
 
 use self::catalog::Catalog;
 use self::content::Part;
 use super::ass::EVENT_FIELDS;
-use crate::model::{AssEvent, Cue, Placement, Project, Property, Track, timecode};
+use crate::model::{AssEvent, Cue, Layout, Placement, Project, Property, Track, timecode};
 
 const MAGIC: &[u8; 4] = b"ETHS";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
-// Field and enum ordering is part of version 1. New wire layouts require a
-// new version, independent of changes to the .ether project format.
-#[derive(Encode, Decode)]
-struct SubtitlesV1 {
+// The CBOR payload uses named maps. Optional additions use defaults, while
+// incompatible changes to existing fields require a new version.
+#[derive(Serialize, Deserialize)]
+struct Subtitles {
     canvas: [u32; 2],
     fps: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     catalog: Option<Catalog>,
     cues: Vec<Subtitle>,
 }
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
 struct Subtitle {
     id: u64,
     interval: [f64; 2],
+    #[serde(default)]
     layer: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     effect: String,
     content: Vec<Part>,
+    #[serde(default)]
     appearance: Appearance,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reset_placement: Option<Placement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     style: Option<StyleBinding>,
 }
 
-#[derive(Debug, PartialEq, Encode, Decode)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Appearance {
     font: String,
     emphasis: [bool; 4],
@@ -50,12 +58,30 @@ struct Appearance {
     tracks: BTreeMap<Property, Track>,
 }
 
-#[derive(Encode, Decode)]
+#[derive(Serialize, Deserialize)]
 struct StyleBinding {
     name: String,
+    #[serde(default)]
     margins: [i32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
     reference: Option<Appearance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attributes: Vec<(String, String)>,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        let layout = Layout::default();
+        Self {
+            font: String::new(),
+            emphasis: [false; 4],
+            alignment: layout.alignment,
+            wrapping: layout.wrap,
+            border_style: layout.border_style,
+            inverse_clip: layout.inverse_clip,
+            tracks: BTreeMap::new(),
+        }
+    }
 }
 
 impl Appearance {
@@ -191,7 +217,7 @@ impl StyleBinding {
 }
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<()> {
-    let subtitles = SubtitlesV1 {
+    let subtitles = Subtitles {
         canvas: [project.width, project.height],
         fps: project.fps,
         catalog: project.ass.as_deref().map(Catalog::from_document),
@@ -199,20 +225,25 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<()> {
     };
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
-    out.write_all(&bitcode::encode(&subtitles))?;
-    Ok(())
+    ciborium::into_writer(&subtitles, out).context("Encode ETHS subtitles")
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
     let payload = bytes
         .strip_prefix(MAGIC)
         .context("Invalid ETHS signature")?;
-    let (version, payload) = payload
+    let (version, mut payload) = payload
         .split_first_chunk::<2>()
         .context("Truncated ETHS header")?;
     let version = u16::from_le_bytes(*version);
+    ensure!(
+        version != 1,
+        "ETHS version 1 uses the previous encoding. Convert it to .ether with an earlier version of Etherisub to migrate it."
+    );
     ensure!(version == VERSION, "Unsupported ETHS version {version}");
-    let subtitles: SubtitlesV1 = bitcode::decode(payload).context("Decode ETHS subtitles")?;
+    let subtitles: Subtitles =
+        ciborium::from_reader(&mut payload).context("Decode ETHS subtitles")?;
+    ensure!(payload.is_empty(), "Trailing data in ETHS file");
     let [width, height] = subtitles.canvas;
     let cues: Vec<_> = subtitles.cues.into_iter().map(Subtitle::into_cue).collect();
     let events: HashMap<_, _> = cues
@@ -258,7 +289,7 @@ mod tests {
         cue.remember_placement();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        assert_eq!(&bytes[..6], b"ETHS\x01\x00");
+        assert_eq!(&bytes[..6], b"ETHS\x02\x00");
         assert!(
             !bytes
                 .windows(media.len())
@@ -270,8 +301,59 @@ mod tests {
         assert_eq!([reopened.width, reopened.height], [720, 480]);
         assert_eq!(reopened.fps, 23.976);
         assert!(read(&bytes[..bytes.len() - 1]).is_err());
-        bytes[4] = 2;
-        assert!(read(&bytes).unwrap_err().to_string().contains("version 2"));
+        bytes.push(0);
+        assert!(
+            read(&bytes)
+                .unwrap_err()
+                .to_string()
+                .contains("Trailing data")
+        );
+        bytes[4] = 3;
+        assert!(read(&bytes).unwrap_err().to_string().contains("version 3"));
+        assert!(
+            read(b"ETHS\x01\x00")
+                .unwrap_err()
+                .to_string()
+                .contains("migrate")
+        );
+    }
+
+    #[test]
+    fn named_fields_allow_reordering_and_compatible_additions() {
+        use ciborium::Value::{self as Cbor, Integer, Text};
+
+        fn fields(value: &mut Cbor) -> &mut Vec<(Cbor, Cbor)> {
+            match value {
+                Cbor::Map(fields) => fields,
+                _ => panic!("ETHS records must use CBOR maps"),
+            }
+        }
+
+        let mut project = Project::default();
+        project.add(1.0, 3.0, "Text");
+        let mut bytes = Vec::new();
+        write(&project, &mut bytes).unwrap();
+        let mut payload: Cbor = ciborium::from_reader(&bytes[6..]).unwrap();
+        let root = fields(&mut payload);
+        let Some((_, Cbor::Array(cues))) = root
+            .iter_mut()
+            .find(|(key, _)| key.as_text() == Some("cues"))
+        else {
+            panic!("missing cues");
+        };
+        let cue = fields(&mut cues[0]);
+        cue.retain(|(key, _)| !matches!(key.as_text(), Some("layer" | "appearance")));
+        cue.push((
+            Text("future_note".into()),
+            Text("A new optional field".into()),
+        ));
+        cue.reverse();
+        root.push((Text("future_flag".into()), Integer(1.into())));
+        root.reverse();
+        bytes.truncate(6);
+        ciborium::into_writer(&payload, &mut bytes).unwrap();
+        let restored = read(&bytes).unwrap();
+        assert_eq!(restored, project);
     }
 
     #[test]
