@@ -641,8 +641,10 @@ impl Cue {
     }
 
     pub fn center_in_frame(&mut self, time: f64, auto_key: bool) {
-        self.layout.alignment = ((self.layout.alignment.clamp(1, 9) - 1) / 3) * 3 + 2;
-        self.move_property(Property::X, time, 0.5, auto_key);
+        self.layout.alignment = 5;
+        for property in [Property::X, Property::Y] {
+            self.move_property(property, time, 0.5, auto_key);
+        }
     }
 
     pub fn wrap_center(&self, time: f64) -> f64 {

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, RenderImage, Window, point, px, size};
+use gpui::{Bounds, Pixels, Point, RenderImage, Window, point, px, size};
 
 use crate::libass;
 use crate::model::Project;
@@ -9,6 +9,7 @@ pub use crate::libass::snapshot;
 
 pub struct Renderer {
     ass: libass::Renderer,
+    picker: Option<libass::Renderer>,
     texture: Option<Arc<RenderImage>>,
     inverted: Option<Arc<RenderImage>>,
 }
@@ -17,6 +18,7 @@ impl Renderer {
     pub fn new() -> anyhow::Result<Self> {
         Ok(Self {
             ass: libass::Renderer::new(&[])?,
+            picker: None,
             texture: None,
             inverted: None,
         })
@@ -28,6 +30,7 @@ impl Renderer {
         window: &mut Window,
     ) -> anyhow::Result<()> {
         self.ass = libass::Renderer::new(fonts)?;
+        self.picker = None;
         self.clear_textures(window);
         Ok(())
     }
@@ -78,6 +81,53 @@ impl Renderer {
         })
     }
 
+    pub fn pick(
+        &mut self,
+        mut snapshot: Project,
+        time: f64,
+        raster: Bounds<Pixels>,
+        frame: Bounds<Pixels>,
+        position: Point<Pixels>,
+        scale: f32,
+    ) -> Option<u64> {
+        let dims = raster_dimensions(raster, scale);
+        if snapshot.cues.is_empty() || dims.0 == 0 || dims.1 == 0 {
+            return None;
+        }
+        let from = position - frame.origin;
+        let x = (from.x / frame.size.width * dims.0 as f32).floor() as i32;
+        let y = (from.y / frame.size.height * dims.1 as f32).floor() as i32;
+        let radius = (px(2.0) / frame.size.width * dims.0 as f32)
+            .ceil()
+            .clamp(1.0, 16.0) as i32;
+        if !self
+            .ass
+            .overlay()
+            .is_some_and(|overlay| overlay.hits(x, y, radius))
+        {
+            return None;
+        }
+        if self.picker.is_none() {
+            self.picker = self.ass.fork().ok();
+        }
+        let picker = self.picker.as_mut()?;
+        let mut cues = std::mem::take(&mut snapshot.cues);
+        cues.sort_unstable_by_key(|cue| (cue.render_layer(), cue.id));
+        for cue in cues.into_iter().rev() {
+            let id = cue.id;
+            snapshot.cues.clear();
+            snapshot.cues.push(cue);
+            if picker.render(&snapshot, time, dims).is_ok()
+                && picker
+                    .overlay()
+                    .is_some_and(|overlay| overlay.hits(x, y, radius))
+            {
+                return Some(id);
+            }
+        }
+        None
+    }
+
     pub fn render(
         &mut self,
         project: &Project,
@@ -86,10 +136,7 @@ impl Renderer {
         window: &mut Window,
     ) -> anyhow::Result<Option<(Arc<RenderImage>, Bounds<Pixels>)>> {
         let factor = window.scale_factor();
-        let dims = (
-            (f32::from(bounds.size.width) * factor).ceil() as u32,
-            (f32::from(bounds.size.height) * factor).ceil() as u32,
-        );
+        let dims = raster_dimensions(bounds, factor);
         if self.ass.render(project, time, dims)? {
             self.clear_textures(window);
             if let Some(overlay) = self.ass.overlay() {
@@ -115,4 +162,11 @@ impl Renderer {
                 (texture.clone(), bounds)
             }))
     }
+}
+
+fn raster_dimensions(bounds: Bounds<Pixels>, factor: f32) -> (u32, u32) {
+    (
+        (f32::from(bounds.size.width) * factor).ceil() as u32,
+        (f32::from(bounds.size.height) * factor).ceil() as u32,
+    )
 }

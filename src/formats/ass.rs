@@ -204,7 +204,6 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             }
             for (tag, value) in tags_iter(tags) {
                 match tag {
-                    "an" => alignment = value.parse::<u8>().unwrap_or(alignment),
                     "pos" | "move" => {
                         let args: Vec<_> = arguments(value).filter_map(number).collect();
                         if args.len() >= 2 {
@@ -309,7 +308,28 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
         }
         content.push_str(remainder);
         cue.text = plain_text(&content);
-        cue.layout.alignment = alignment.clamp(1, 9);
+        let alignment = cue
+            .layout
+            .ass_overrides
+            .iter()
+            .flat_map(|tag| tags_iter(&tag.code))
+            .find(|(name, _)| matches!(*name, "an" | "a"))
+            .and_then(|(name, value)| {
+                let value: u8 = value.trim().parse().ok()?;
+                if name == "an" {
+                    (1..=9).contains(&value).then_some(value)
+                } else {
+                    match value {
+                        1..=3 => Some(value),
+                        4 | 5 | 8 => Some(7),
+                        6 | 7 => Some(value + 2),
+                        9..=11 => Some(value - 5),
+                        _ => None,
+                    }
+                }
+            })
+            .unwrap_or(alignment.clamp(1, 9));
+        cue.layout.alignment = alignment;
         if !positioned {
             let x = match alignment % 3 {
                 1 => margin("MarginL"),
@@ -760,7 +780,15 @@ fn encode_source_cue(
     let generated = String::from_utf8(generated)?;
     let generated_lines: Vec<_> = generated.lines().collect();
     let changed = |property| cue.tracks.get(&property) != base.tracks.get(&property);
-    let position_changed = changed(Property::X) || changed(Property::Y);
+    let alignment_changed = cue.layout.alignment != base.layout.alignment;
+    let wrapping_changed = cue.layout.wrap != base.layout.wrap;
+    let position_changed =
+        changed(Property::X)
+            || changed(Property::Y)
+            || ((alignment_changed || changed(Property::Width))
+                && !cue.layout.ass_overrides.iter().any(|tag| {
+                    tags_iter(&tag.code).any(|(name, _)| matches!(name, "pos" | "move"))
+                }));
     let origin_changed = changed(Property::OriginX) || changed(Property::OriginY);
     let clip_changed = cue.layout.inverse_clip != base.layout.inverse_clip
         || Property::CLIP.iter().any(|&p| changed(p));
@@ -788,8 +816,8 @@ fn encode_source_cue(
                 .filter(|&(tag, value)| {
                     uses_editor_style
                         || match tag {
-                            "an" => cue.layout.alignment != base.layout.alignment,
-                            "q" => cue.layout.wrap != base.layout.wrap,
+                            "an" => alignment_changed,
+                            "q" => wrapping_changed,
                             "pos" => position_changed,
                             "org" => origin_changed,
                             "clip" | "iclip" => clip_changed,
@@ -817,6 +845,8 @@ fn encode_source_cue(
                 cue,
                 |tag| {
                     (position_changed && matches!(tag, "pos" | "move"))
+                        || (alignment_changed && matches!(tag, "an" | "a"))
+                        || (wrapping_changed && tag == "q")
                         || (origin_changed && tag == "org")
                         || (clip_changed && matches!(tag, "clip" | "iclip"))
                 },
@@ -1164,6 +1194,54 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,20,30,40,,{\an7\move(50,60,110,120)\k
         assert_eq!(cue.tracks, original);
         assert_eq!(cue.layout.alignment, original_alignment);
         assert!(!cue.layout.ass_overrides.is_empty());
+    }
+
+    #[test]
+    fn layout_edits_move_rendered_ink_over_imported_alignment_tags() {
+        let source = r"[Script Info]
+PlayResX: 640
+PlayResY: 480
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivot
+";
+        let (mut project, _) = decode(source).unwrap();
+        assert_eq!(project.cues[0].layout.alignment, 7);
+        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
+            return;
+        };
+        let bounds = |renderer: &mut crate::libass::Renderer, project: &Project| {
+            renderer.render(project, 0.0, (640, 480)).unwrap();
+            let overlay = renderer.overlay().unwrap();
+            [
+                overlay.x,
+                overlay.y,
+                overlay.x + overlay.width,
+                overlay.y + overlay.height,
+            ]
+        };
+
+        let original = bounds(&mut renderer, &project);
+        project.cues[0].layout.alignment = 9;
+        let aligned = bounds(&mut renderer, &project);
+        assert!(
+            aligned[2].abs_diff(115) <= 12 && aligned[0] + 25 < original[0],
+            "{aligned:?} {original:?}"
+        );
+
+        project.cues[0].center_in_frame(0.0, false);
+        let centered = bounds(&mut renderer, &project);
+        assert!(
+            ((centered[0] + centered[2]) / 2).abs_diff(320) <= 8,
+            "{centered:?}"
+        );
+        assert!(
+            ((centered[1] + centered[3]) / 2).abs_diff(240) <= 12,
+            "{centered:?}"
+        );
+
+        project.cues[0].reset_placement();
+        assert_eq!(bounds(&mut renderer, &project), original);
     }
 
     #[test]

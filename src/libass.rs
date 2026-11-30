@@ -213,6 +213,10 @@ impl Renderer {
         Ok(false)
     }
 
+    pub fn fork(&self) -> Result<Self> {
+        Self::new(&self.attached_fonts)
+    }
+
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref()
     }
@@ -249,6 +253,21 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    pub fn hits(&self, x: i32, y: i32, radius: i32) -> bool {
+        let x = x - self.x as i32;
+        let y = y - self.y as i32;
+        let left = (x - radius).max(0);
+        let right = (x + radius).min(self.width as i32 - 1);
+        let top = (y - radius).max(0);
+        let bottom = (y + radius).min(self.height as i32 - 1);
+        (top..=bottom).any(|y| {
+            (left..=right).any(|x| {
+                let offset = (y as usize * self.width as usize + x as usize) * 4;
+                self.bgra[offset + 3] >= 24
+            })
+        })
+    }
+
     pub fn blend_onto(&self, buffer: &mut [u8], stride: usize) {
         let width = self.width as usize * 4;
         for (index, row) in self.bgra.chunks_exact(width).enumerate() {

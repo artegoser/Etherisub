@@ -410,6 +410,7 @@ impl Editor {
         &mut self,
         frame: Bounds<Pixels>,
         event: &MouseDownEvent,
+        picked: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -469,7 +470,8 @@ impl Editor {
                 let handle = (Some(shape.id) == self.selected)
                     .then(|| shape.handle_at(at))
                     .flatten();
-                (handle.is_some() || shape.contains(at)).then_some((shape, handle))
+                let hits_body = picked.map_or_else(|| shape.contains(at), |id| id == shape.id);
+                (handle.is_some() || hits_body).then_some((shape, handle))
             })
             .max_by_key(|(shape, handle)| (handle.is_some(), shape.layer, shape.id));
         let Some((shape, handle)) = clip_handles.or(best) else {

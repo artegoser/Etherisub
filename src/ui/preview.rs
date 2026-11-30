@@ -1152,7 +1152,23 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if self.begin_vector(frame, event, window, cx) {
+        let picked = if self.preview_tool == Tool::Select {
+            let snapshot = super::ass_render::snapshot(&self.project, self.time);
+            let raster = fit(self.preview_area.get(), self.preview_ratio());
+            self.ass_preview.borrow_mut().as_mut().and_then(|renderer| {
+                renderer.pick(
+                    snapshot,
+                    self.time,
+                    raster,
+                    frame,
+                    event.position,
+                    window.scale_factor(),
+                )
+            })
+        } else {
+            None
+        };
+        if self.begin_vector(frame, event, picked, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1172,14 +1188,14 @@ impl Editor {
                 let bounds =
                     ink.map_or(shape.bounds, |ink| ink.controls(shape.bounds, shape.height));
                 let position = event.position;
-                let on_text = ink.is_some_and(|ink| {
-                    ink.bands
-                        .iter()
-                        .any(|band| band.dilate(px(4.0)).contains(&position))
-                });
-                let edge = if (event.click_count == 1 || !on_text)
-                    && (position.y - bounds.center().y).abs() <= px(12.0)
-                {
+                let on_text = picked == Some(cue.id)
+                    || (picked.is_none()
+                        && ink.is_some_and(|ink| {
+                            ink.bands
+                                .iter()
+                                .any(|band| band.dilate(px(4.0)).contains(&position))
+                        }));
+                let edge = if !on_text && (position.y - bounds.center().y).abs() <= px(12.0) {
                     if (position.x - bounds.left()).abs() <= px(9.0) {
                         -1
                     } else if (position.x - bounds.right()).abs() <= px(9.0) {
@@ -1190,13 +1206,22 @@ impl Editor {
                 } else {
                     0
                 };
-                (edge != 0 || on_text || contains(bounds, position))
-                    .then_some((cue.layer, caption, edge))
+                (edge != 0 || on_text || contains(bounds, position)).then_some((
+                    on_text,
+                    cue.render_layer(),
+                    caption,
+                    edge,
+                ))
             })
-            .max_by_key(|(layer, caption, _)| {
-                (Some(caption.id) == self.selected, *layer, caption.id)
+            .max_by_key(|(on_text, layer, caption, _)| {
+                (
+                    *on_text,
+                    Some(caption.id) == self.selected,
+                    *layer,
+                    caption.id,
+                )
             });
-        if let Some((_, caption, edge)) = hit {
+        if let Some((_, _, caption, edge)) = hit {
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
             }
