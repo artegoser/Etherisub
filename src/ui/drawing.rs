@@ -15,6 +15,55 @@ pub fn fill_rect(window: &mut Window, bounds: Bounds<Pixels>, color: impl Into<B
     }
 }
 
+fn pixel_snap(position: Pixels, factor: f32) -> Pixels {
+    px((f32::from(position) * factor).round() / factor)
+}
+
+pub fn snap_pixel(window: &Window, position: Pixels) -> Pixels {
+    pixel_snap(position, window.scale_factor())
+}
+
+pub fn snap_bounds(window: &Window, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let snap = |p: Point<Pixels>| p.map(|v| snap_pixel(window, v));
+    Bounds::from_corners(snap(bounds.origin), snap(bounds.bottom_right()))
+}
+
+pub fn pixel_line(
+    window: &mut Window,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    color: u32,
+    width: f32,
+) {
+    let bounds = pixel_line_bounds(from, to, width, window.scale_factor());
+    fill_rect(window, bounds, rgb(color));
+}
+
+fn pixel_line_bounds(
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    width: f32,
+    factor: f32,
+) -> Bounds<Pixels> {
+    let thickness = (width * factor).round().max(1.0);
+    let width = px(thickness / factor);
+    let edge = |position| pixel_snap(position - px((thickness - 1.0) / (2.0 * factor)), factor);
+    let from = from.map(|p| pixel_snap(p, factor));
+    let to = to.map(|p| pixel_snap(p, factor));
+    if from.x == to.x {
+        Bounds::new(
+            point(edge(from.x), from.y.min(to.y)),
+            size(width, (to.y - from.y).abs()),
+        )
+    } else {
+        debug_assert_eq!(from.y, to.y);
+        Bounds::new(
+            point(from.x.min(to.x), edge(from.y)),
+            size((to.x - from.x).abs(), width),
+        )
+    }
+}
+
 pub fn line(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, color: u32, width: f32) {
     let mut path = PathBuilder::stroke(px(width));
     path.move_to(from);
@@ -75,4 +124,33 @@ pub fn offset(at: Point<Pixels>, x: f32, y: f32) -> Point<Pixels> {
 
 pub fn contains(bounds: Bounds<Pixels>, at: Point<Pixels>) -> bool {
     bounds.contains(&at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pixel_line_bounds, point, px};
+
+    #[test]
+    fn timeline_rules_keep_integral_device_width_at_every_subpixel_phase() {
+        for factor in [1.0, 1.25, 1.5, 2.0] {
+            for width in [0.7_f32, 1.0, 1.7] {
+                let expected = (width * factor).round().max(1.0);
+                for step in 0..16 {
+                    let at = px(10.0 + step as f32 / 16.0);
+                    let vertical =
+                        pixel_line_bounds(point(at, px(1.0)), point(at, px(31.0)), width, factor);
+                    let horizontal =
+                        pixel_line_bounds(point(px(1.0), at), point(px(31.0), at), width, factor);
+                    for (origin, thickness) in [
+                        (vertical.origin.x, vertical.size.width),
+                        (horizontal.origin.y, horizontal.size.height),
+                    ] {
+                        let physical = f32::from(origin) * factor;
+                        assert!((physical - physical.round()).abs() < 1e-5);
+                        assert!((f32::from(thickness) * factor - expected).abs() < 1e-5);
+                    }
+                }
+            }
+        }
+    }
 }

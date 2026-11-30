@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, PathBuilder, Pixels, Window, point, rgba};
 
-use super::drawing::line;
+use super::drawing::pixel_line;
 use super::theme::Palette;
 use super::timeline::Axis;
 use crate::media::Waveform;
@@ -91,7 +91,7 @@ impl Renderer {
         p: Palette,
     ) {
         let center = signal.center().y;
-        line(
+        pixel_line(
             window,
             point(signal.left(), center),
             point(signal.right(), center),

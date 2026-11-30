@@ -7,7 +7,7 @@ use gpui::{prelude::*, *};
 use crate::media::Waveform;
 
 use super::Editor;
-use super::drawing::{fill_rect, label, line, offset};
+use super::drawing::{fill_rect, label, offset, pixel_line, snap_bounds, snap_pixel};
 use super::theme::{Palette, mix, palette, radii};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
 
@@ -143,8 +143,8 @@ fn interval(
         return;
     }
     let area = signal_bounds(axis);
-    let left = axis.x(start);
-    let right = axis.x(end);
+    let left = snap_pixel(window, axis.x(start));
+    let right = snap_pixel(window, axis.x(end));
     let inside = left.max(area.left());
     let outside = right.min(area.right());
     let background = if selected {
@@ -165,7 +165,7 @@ fn interval(
         .filter(|x| *x >= area.left() && *x <= area.right())
     {
         let color = if selected { p.accent } else { p.scroll_thumb() };
-        line(
+        pixel_line(
             window,
             point(x, area.top()),
             point(x, area.bottom()),
@@ -174,9 +174,12 @@ fn interval(
         );
         if selected {
             window.paint_quad(quad(
-                Bounds::new(
-                    point(x - px(3.5), area.center().y - px(10.0)),
-                    size(px(7.0), px(20.0)),
+                snap_bounds(
+                    window,
+                    Bounds::new(
+                        point(x - px(3.5), area.center().y - px(10.0)),
+                        size(px(7.0), px(20.0)),
+                    ),
                 ),
                 handle_radius,
                 rgb(color),
@@ -261,7 +264,7 @@ impl Editor {
                             p.text,
                             false,
                         );
-                        line(
+                        pixel_line(
                             window,
                             point(axis.start_x(), axis.bounds.top()),
                             point(axis.start_x(), axis.bounds.bottom()),
@@ -331,7 +334,7 @@ impl Editor {
                                 }
                                 if view.start <= time && time <= view.end() {
                                     let x = axis.x(time);
-                                    line(
+                                    pixel_line(
                                         window,
                                         point(x, axis.y(0.0)),
                                         point(x, axis.y(HEIGHT)),
@@ -340,14 +343,14 @@ impl Editor {
                                     );
                                 }
                                 let border = signal_bounds(axis);
-                                line(
+                                pixel_line(
                                     window,
                                     point(border.left(), border.top()),
                                     point(border.right(), border.top()),
                                     p.line,
                                     1.0,
                                 );
-                                line(
+                                pixel_line(
                                     window,
                                     point(border.left(), border.bottom()),
                                     point(border.right(), border.bottom()),

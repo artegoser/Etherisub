@@ -1,6 +1,9 @@
 use gpui::{prelude::*, *};
 
-use super::drawing::{contains, diamond, fill_rect, label, line, offset, text_run};
+use super::drawing::{
+    contains, diamond, fill_rect, label, line, offset, pixel_line, snap_bounds, snap_pixel,
+    text_run,
+};
 use super::scrolling::THUMB_TARGET;
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, icon_button};
@@ -395,15 +398,15 @@ impl CueRangeDrag {
         if self.start == self.end {
             return;
         }
-        let left = axis.x(self.start.min(self.end));
-        let right = axis.x(self.start.max(self.end));
+        let left = snap_pixel(window, axis.x(self.start.min(self.end)));
+        let right = snap_pixel(window, axis.x(self.start.max(self.end)));
         fill_rect(
             window,
             Bounds::from_corners(point(left, top), point(right, bottom)),
             rgba((p.playhead << 8) | 0x40),
         );
         for x in [left, right] {
-            line(window, point(x, top), point(x, bottom), p.playhead, 1.0);
+            pixel_line(window, point(x, top), point(x, bottom), p.playhead, 1.0);
         }
     }
 }
@@ -536,7 +539,7 @@ impl<'a> Graph<'a> {
         }
         for value in self.range.guides() {
             let y = self.range.y(axis, value);
-            line(
+            pixel_line(
                 window,
                 point(axis.start_x(), y),
                 point(axis.end_x(), y),
@@ -554,17 +557,17 @@ impl<'a> Graph<'a> {
                 },
             );
             if to > from {
-                line(window, point(from, y), point(to, y), p.accent, 1.0);
+                pixel_line(window, point(from, y), point(to, y), p.accent, 1.0);
             }
             return;
         }
         let first = self.point(axis, 0);
         let last = self.point(axis, self.keys.len() - 1);
         if first.x > from {
-            line(window, point(from, first.y), first, p.accent, 1.6);
+            pixel_line(window, point(from, first.y), first, p.accent, 1.6);
         }
         if last.x < to {
-            line(window, last, point(to, last.y), p.accent, 1.6);
+            pixel_line(window, last, point(to, last.y), p.accent, 1.6);
         }
         for index in 0..self.keys.len() - 1 {
             let left = self.point(axis, index);
@@ -649,7 +652,7 @@ impl<'a> Graph<'a> {
                 window,
                 cx,
             );
-            line(
+            pixel_line(
                 window,
                 point(axis.start_x() - px(5.0), y),
                 point(axis.start_x(), y),
@@ -669,6 +672,7 @@ fn cue_rect(
     compact: bool,
 ) {
     let p = palette(cx);
+    let bounds = snap_bounds(window, bounds);
     let fill_color = if selected {
         p.selected_hover()
     } else {
@@ -714,15 +718,12 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
         } else {
             RULER_HEIGHT - 6.0
         });
-        let factor = window.scale_factor();
-        let left = (f32::from(x) * factor).round() / factor;
-        fill_rect(
+        pixel_line(
             window,
-            Bounds::new(
-                point(px(left), y),
-                size(px(factor.recip()), axis.bounds.bottom() - y),
-            ),
-            rgb(if major { p.muted } else { p.scroll_thumb() }),
+            point(x, y),
+            point(x, axis.bounds.bottom()),
+            if major { p.muted } else { p.scroll_thumb() },
+            1.0 / window.scale_factor(),
         );
         if major {
             let text = scale.label(time);
@@ -733,7 +734,10 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
             let left = axis.start_x() + px(3.0);
             let right = axis.end_x() - shape.width - px(3.0);
             if right >= left {
-                let at = point((x - shape.width / 2.0).clamp(left, right), axis.y(1.0));
+                let at = point(
+                    snap_pixel(window, (x - shape.width / 2.0).clamp(left, right)),
+                    snap_pixel(window, axis.y(1.0)),
+                );
                 let _ = shape.paint(at, px(RULER_LABEL_HEIGHT), window, cx);
             }
         }
@@ -746,7 +750,7 @@ fn grid(axis: Axis, window: &mut Window, p: Palette) {
         .filter(|(_, major)| *major)
     {
         let x = axis.x(time);
-        line(
+        pixel_line(
             window,
             point(x, axis.bounds.top()),
             point(x, axis.bounds.bottom()),
@@ -760,10 +764,10 @@ fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window, p: Palette) {
     if time < axis.view.start || time > axis.view.end() {
         return;
     }
-    let x = axis.x(time);
+    let x = snap_pixel(window, axis.x(time));
     let ruler = top == 0.0;
     let y = axis.y(if ruler { RULER_LABEL_HEIGHT } else { top });
-    line(
+    pixel_line(
         window,
         point(x, y),
         point(x, axis.bounds.bottom()),
@@ -1024,7 +1028,7 @@ impl Editor {
                                 playhead(axis, time, 0.0, window, p);
                             },
                         );
-                        line(
+                        pixel_line(
                             window,
                             point(axis.start_x(), axis.bounds.top()),
                             point(axis.start_x(), axis.bounds.bottom()),
@@ -1216,7 +1220,7 @@ impl Editor {
                                             },
                                             false,
                                         );
-                                        line(
+                                        pixel_line(
                                             window,
                                             point(axis.bounds.left(), axis.y(top)),
                                             point(axis.end_x(), axis.y(top)),
@@ -1231,7 +1235,7 @@ impl Editor {
                                         axis.bounds.bottom_right(),
                                     );
                                     fill_rect(window, bounds, rgb(p.canvas()));
-                                    line(
+                                    pixel_line(
                                         window,
                                         bounds.origin,
                                         point(bounds.right(), curve_top),
@@ -1239,7 +1243,7 @@ impl Editor {
                                         1.0,
                                     );
                                 }
-                                line(
+                                pixel_line(
                                     window,
                                     point(axis.start_x(), axis.bounds.top()),
                                     point(axis.start_x(), axis.bounds.bottom()),
@@ -1312,7 +1316,7 @@ impl Editor {
                                                 let left = axis.x(cue.start).max(axis.start_x());
                                                 let right = axis.x(cue.end).min(axis.end_x());
                                                 if right > left {
-                                                    line(
+                                                    pixel_line(
                                                         window,
                                                         point(left, center),
                                                         point(right, center),
