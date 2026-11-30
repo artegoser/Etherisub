@@ -395,7 +395,7 @@ impl Editor {
             .iter()
             .filter(|cue| cue.contains(self.time))
             .collect();
-        captions.sort_by_key(|cue| (cue.layer, cue.id));
+        captions.sort_by_key(|cue| (cue.render_layer(), cue.id));
         let captions: Vec<_> = captions
             .into_iter()
             .filter(|cue| !ass_drawing::is_drawing(cue))
@@ -1106,7 +1106,9 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.preview_tool = Tool::Select;
         let start = self.project.snap(self.time);
-        let id = self.project.add(start, start + 2.0, "");
+        let id =
+            self.project
+                .add_layer_cue(start, start + 2.0, "", self.selected_layer.unwrap_or(0));
         let cue = self.project.cues.last_mut().unwrap();
         let x = f64::from((at.x - frame.left()) / frame.size.width);
         let y = f64::from((at.y - frame.top()) / frame.size.height);

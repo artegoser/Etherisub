@@ -85,6 +85,8 @@ impl Editor {
         };
         project.fps = self.project.fps;
         project.media.clone_from(&self.project.media);
+        project.layers.clone_from(&self.project.layers);
+        project.separate_layer_overlaps();
         self.project = project;
         self.close_ass_source(window, cx);
         if let Some(id) = self

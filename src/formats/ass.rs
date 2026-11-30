@@ -745,7 +745,7 @@ fn encode_source_cue(
         && body_unchanged
         && cue.start == base.start
         && cue.end == base.end
-        && cue.layer == base.layer
+        && cue.render_layer() == base.render_layer()
         && cue.layout.actor == base.layout.actor
         && cue.layout.effect == base.layout.effect
     {
@@ -827,7 +827,9 @@ fn encode_source_cue(
             .clone()
             .map(|(name, original)| {
                 match name.as_str() {
-                    "Layer" if cue.layer != base.layer => Some(cue.layer.to_string()),
+                    "Layer" if cue.render_layer() != base.render_layer() => {
+                        Some(cue.render_layer().to_string())
+                    }
                     "Start" if generated_lines.len() > 1 || cue.start != base.start => Some(
                         generated_field("Start")
                             .map_or_else(|| timecode(cue.start, '.', 2), str::to_owned),
@@ -1014,7 +1016,7 @@ fn encode_cue(
         writeln!(
             out,
             "Dialogue: {},{from},{to},{style},{actor},{margin},{margin},0,{effect},{{\\an{}\\pos({x:.2},{y:.2})\\q{}{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}}}{text}",
-            cue.layer,
+            cue.render_layer(),
             cue.layout.alignment,
             cue.layout.wrap,
             u8::from(cue.bold),

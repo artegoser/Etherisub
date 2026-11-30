@@ -157,7 +157,7 @@ impl Shape {
                     * 2.0_f64.powi(1 - i32::from(drawing.scale));
                 Self {
                     id: cue.id,
-                    layer: cue.layer,
+                    layer: cue.render_layer(),
                     projection,
                     drawing,
                 }
@@ -220,7 +220,7 @@ impl Shape {
     ) -> impl Iterator<Item = Self> + '_ {
         clip_drawings(cue).map(move |drawing| Self {
             id: cue.id,
-            layer: cue.layer,
+            layer: cue.render_layer(),
             projection: Projection::clip(frame, script, drawing.scale),
             drawing,
         })
@@ -727,11 +727,15 @@ impl Editor {
             .map(|cue| cue.layer)
             .max()
             .map_or(0, |layer| layer.saturating_add(1));
-        let id = self.project.add(start, start + 2.0, "");
+        let id = self.project.add_layer_cue(
+            start,
+            start + 2.0,
+            "",
+            self.selected_layer.unwrap_or(layer),
+        );
         let cue = self.project.cues.last_mut().expect("new vector cue");
         cue.shape = Some(shape);
         cue.layout.alignment = 7;
-        cue.layer = layer;
         cue.set_value(Property::X, start, min[0], false);
         cue.set_value(Property::Y, start, min[1], false);
         cue.set_value(Property::Outline, start, 0.0, false);

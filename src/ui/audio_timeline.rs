@@ -469,9 +469,8 @@ impl Editor {
         }
         let time = self.project.snap(at);
         let frame = 1.0 / self.project.fps;
-        if let Some(cue) = self.cue_mut() {
-            cue.end = time.max(cue.start + frame);
-            self.note_change(cx);
+        if let Some(cue) = self.cue() {
+            self.place_selected_cue(cue.layer, cue.start, time.max(cue.start + frame), cx);
         }
     }
 

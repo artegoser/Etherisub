@@ -123,11 +123,15 @@ impl AssSource {
         while let Some(mut cue) = parsed.next() {
             let first_id = cue.id;
             if let Some(&(id, count)) = retained.get(&original_index) {
+                let original = originals[&id];
                 if count > 1 {
-                    cue = (*originals[&id]).clone();
+                    cue = original.clone();
                     for _ in 1..count {
                         parsed.next();
                     }
+                } else if cue.render_layer() == original.render_layer() {
+                    cue.layer = original.layer;
+                    cue.source_layer = original.source_layer;
                 }
                 cue.id = id;
                 original_index += count;

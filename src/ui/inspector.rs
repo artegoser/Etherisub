@@ -565,11 +565,8 @@ impl Editor {
     }
 
     fn set_layer(&mut self, layer: i32, cx: &mut Context<Self>) {
-        if let Some(cue) = self.cue_mut()
-            && cue.layer != layer
-        {
-            cue.layer = layer;
-            self.note_change(cx);
+        if let Some(cue) = self.cue() {
+            self.place_selected_cue(layer, cue.start, cue.end, cx);
         }
     }
 
@@ -621,7 +618,7 @@ impl Editor {
         let reject = match field {
             Field::Start | Field::End => {
                 let time = parse_time(value);
-                if let Some(cue) = self.cue_mut() {
+                if let Some(cue) = self.cue() {
                     let old = if field == Field::Start {
                         cue.start
                     } else {
@@ -635,12 +632,12 @@ impl Editor {
                         field == Field::Start && time < cue.end
                             || field == Field::End && time > cue.start
                     }) {
-                        if field == Field::Start {
-                            cue.start = time;
+                        let (start, end) = if field == Field::Start {
+                            (time, cue.end)
                         } else {
-                            cue.end = time;
-                        }
-                        self.note_change(cx);
+                            (cue.start, time)
+                        };
+                        self.place_selected_cue(cue.layer, start, end, cx);
                         false
                     } else {
                         true
@@ -835,12 +832,14 @@ impl Editor {
                         .vertical(scroll.clone(), cx.entity_id(), |_| {}),
                 )
                 .into_any_element()
+        } else if let Some(layer) = self.selected_layer {
+            self.layer_controls(layer, cx).into_any_element()
         } else {
             div()
                 .p(px(FORM_PADDING))
                 .text_size(px(13.0))
                 .text_color(rgb(p.muted))
-                .child("Select a subtitle to edit its properties.")
+                .child("Select a clip or layer to edit its properties.")
                 .into_any_element()
         };
         div()
@@ -853,6 +852,72 @@ impl Editor {
             .border_color(rgb(p.line))
             .child(header)
             .child(content)
+    }
+
+    fn layer_controls(&self, layer: i32, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let move_button = |id, title, down, cx: &mut Context<Self>| {
+            let target = self.adjacent_layer(layer, down);
+            button(
+                id,
+                title,
+                false,
+                cx.listener(move |editor, _, window, cx| {
+                    if let Some(target) = target {
+                        editor.reorder_timeline_layer(layer, target, window, cx);
+                    }
+                }),
+                cx,
+            )
+            .disabled(target.is_none())
+            .flex_1()
+            .border_1()
+            .border_color(rgb(p.line))
+        };
+        form()
+            .p(px(FORM_PADDING))
+            .child(
+                section("Layer", p).child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.project.layer_label(layer)),
+                        )
+                        .child(button(
+                            "rename-active-layer",
+                            "Rename",
+                            false,
+                            cx.listener(move |editor, _, window, cx| {
+                                editor.rename_layer(layer, window, cx);
+                            }),
+                            cx,
+                        )),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(move_button("raise-active-layer", "Move up", false, cx))
+                    .child(move_button("lower-active-layer", "Move down", true, cx)),
+            )
+            .when(self.can_remove_layer(layer), |form| {
+                form.child(div().flex().child(button(
+                    "delete-active-layer",
+                    "Delete empty layer",
+                    false,
+                    cx.listener(move |editor, _, _, cx| {
+                        editor.remove_empty_layer(layer, cx);
+                    }),
+                    cx,
+                )))
+            })
     }
 
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {

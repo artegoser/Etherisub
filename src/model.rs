@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cue_tools;
+mod layers;
 pub mod vector;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -455,6 +456,8 @@ pub struct Cue {
     pub shape: Option<vector::Shape>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub layer: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_layer: Option<i32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub font: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -550,6 +553,7 @@ impl Cue {
             text: text.into(),
             shape: None,
             layer: 0,
+            source_layer: None,
             font: String::new(),
             bold: false,
             italic: false,
@@ -560,6 +564,10 @@ impl Cue {
             ass_event: None,
             original_placement: None,
         }
+    }
+
+    pub fn render_layer(&self) -> i32 {
+        self.source_layer.unwrap_or(self.layer)
     }
 
     pub fn remember_placement(&mut self) {
@@ -769,6 +777,8 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<PathBuf>,
     pub cues: Vec<Cue>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layers: std::collections::BTreeMap<i32, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ass: Option<Arc<AssDocument>>,
 }
@@ -782,6 +792,7 @@ impl Default for Project {
             fps: 24.0,
             media: None,
             cues: Vec::new(),
+            layers: Default::default(),
             ass: None,
         }
     }

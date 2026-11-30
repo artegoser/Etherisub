@@ -25,6 +25,8 @@ struct Subtitles {
     #[serde(skip_serializing_if = "Option::is_none")]
     catalog: Option<Catalog>,
     cues: Vec<Subtitle>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    layers: BTreeMap<i32, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,6 +35,8 @@ struct Subtitle {
     interval: [f64; 2],
     #[serde(default)]
     layer: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_layer: Option<i32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     author: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -135,6 +139,7 @@ impl Subtitle {
             id: cue.id,
             interval: [cue.start, cue.end],
             layer: cue.layer,
+            source_layer: cue.source_layer,
             author: cue.layout.actor.clone(),
             effect: cue.layout.effect.clone(),
             content: content::from_cue(cue),
@@ -148,6 +153,7 @@ impl Subtitle {
         let [start, end] = self.interval;
         let mut cue = Cue::new(self.id, start, end, "");
         cue.layer = self.layer;
+        cue.source_layer = self.source_layer;
         cue.layout.actor = self.author;
         cue.layout.effect = self.effect;
         cue.original_placement = self.reset_placement;
@@ -186,7 +192,7 @@ impl StyleBinding {
             .map(|s| (*s).to_owned())
             .collect();
         let mut values = vec![
-            cue.layer.to_string(),
+            cue.render_layer().to_string(),
             timecode(cue.start, '.', 2),
             timecode(
                 cue.end.max((cue.start * 100.0).round() / 100.0 + 0.01),
@@ -224,6 +230,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<()> {
         fps: project.fps,
         catalog: project.ass.as_deref().map(Catalog::from_document),
         cues: project.cues.iter().map(Subtitle::from_cue).collect(),
+        layers: project.layers.clone(),
     };
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
@@ -260,6 +267,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         height,
         fps: subtitles.fps,
         cues,
+        layers: subtitles.layers,
         ass,
         ..Project::default()
     };
@@ -356,6 +364,44 @@ mod tests {
         ciborium::into_writer(&payload, &mut bytes).unwrap();
         let restored = read(&bytes).unwrap();
         assert_eq!(restored, project);
+    }
+
+    #[test]
+    fn editor_layers_preserve_original_ass_compositing_in_eths() {
+        let source = concat!(
+            "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\n",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+            "Dialogue: 4,0:00:00.00,0:00:04.00,Default,,0,0,0,,First\n",
+            "Dialogue: 4,0:00:01.00,0:00:05.00,Default,,0,0,0,,Second\n",
+            "Dialogue: 5,0:00:01.00,0:00:05.00,Default,,0,0,0,,Third\n",
+        );
+        let (mut project, _) = crate::formats::ass::decode(source).unwrap();
+        project.layers.insert(4, "Dialogue".into());
+        project.separate_layer_overlaps();
+        assert_eq!(project.layer_ids(), [6, 5, 4]);
+        let mut bytes = Vec::new();
+        write(&project, &mut bytes).unwrap();
+        let restored = read(&bytes).unwrap();
+        assert_eq!(restored.layer_ids(), project.layer_ids());
+        assert_eq!(restored.layers, project.layers);
+        assert_eq!(
+            restored
+                .cues
+                .iter()
+                .map(Cue::render_layer)
+                .collect::<Vec<_>>(),
+            [4, 4, 5]
+        );
+        let ass = crate::formats::ass_source(&restored).unwrap().text;
+        let (exported, _) = crate::formats::ass::decode(&ass).unwrap();
+        assert_eq!(
+            exported
+                .cues
+                .iter()
+                .map(|cue| cue.layer)
+                .collect::<Vec<_>>(),
+            [4, 4, 5]
+        );
     }
 
     #[test]

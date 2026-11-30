@@ -124,7 +124,9 @@ impl Editor {
                                 project.height = info.height;
                             }
                         }
+                        project.separate_layer_overlaps();
                         editor.path = None;
+                        editor.timeline_y = px(0.0);
                         editor.project = project;
                         editor.cue_list_rows.get_mut().take();
                         editor.embedded = Some(Embedded {

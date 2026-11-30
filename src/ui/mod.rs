@@ -9,6 +9,7 @@ mod history;
 mod inline_text;
 mod inspector;
 mod inspector_font;
+mod layers;
 mod media_workflows;
 mod number_input;
 mod pane_cursor;
@@ -179,6 +180,8 @@ enum CueAction {
     Edit,
     AutoSplit,
     Duplicate,
+    MoveUp,
+    MoveDown,
     Delete,
 }
 
@@ -207,6 +210,8 @@ struct Editor {
     unsaved_focus: FocusHandle,
     dirty: bool,
     selected: Option<u64>,
+    selected_layer: Option<i32>,
+    layer_edit: Option<layers::LayerEdit>,
     skipped_playback_cue: Option<u64>,
     loop_cue: bool,
     property: Property,
@@ -323,6 +328,8 @@ impl Editor {
             unsaved_focus: cx.focus_handle(),
             dirty: false,
             selected: None,
+            selected_layer: None,
+            layer_edit: None,
             skipped_playback_cue: None,
             loop_cue: false,
             property: Property::X,
@@ -479,6 +486,7 @@ impl Editor {
         };
         let media_changed = previous.media != self.project.media;
         self.project = previous;
+        self.selected_layer = self.cue().map(|cue| cue.layer);
         self.cue_list_rows.get_mut().take();
         self.dirty = self.history.dirty(&self.project);
         if media_changed {
@@ -506,6 +514,7 @@ impl Editor {
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.selected_layer = None;
         self.loop_cue = false;
         self.key = None;
         self.graph_range = None;
@@ -607,6 +616,7 @@ impl Editor {
             self.key = None;
             self.graph_range = None;
         }
+        self.selected_layer = self.cue().map(|cue| cue.layer);
         if seek && let Some(time) = self.cue().map(|cue| cue.start) {
             self.resume_cue_follow();
             self.seek(time, window, cx);
@@ -619,8 +629,13 @@ impl Editor {
     fn add_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = self.project.snap(self.time);
         let end = start + 2.0;
-        let id = self.project.add(start, end, "");
+        let id = self
+            .project
+            .add_layer_cue(start, end, "", self.selected_layer.unwrap_or(0));
         self.select(id, true, window, cx);
+        if let Some(layer) = self.selected_layer {
+            self.reveal_layer(layer);
+        }
         self.note_change(cx);
         self.inspector.focus_text(window, cx);
     }
@@ -655,10 +670,22 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_timeline_menu(position, window, cx, move |menu, editor| {
+            Self::cue_menu(menu, editor, id)
+        });
+    }
+
+    fn open_timeline_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(PopupMenu, WeakEntity<Self>) -> PopupMenu,
+    ) {
         let editor = cx.entity().downgrade();
         let focus = self.focus.clone();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            Self::cue_menu(menu.action_context(focus), editor, id)
+            build(menu.action_context(focus), editor)
         });
         let dismiss = cx.subscribe_in(&menu, window, |editor, _, _: &DismissEvent, _, cx| {
             editor.cue_popup = None;
@@ -679,6 +706,16 @@ impl Editor {
             ("Edit properties", "adjustments", CueAction::Edit),
             ("Auto split", "timeline", CueAction::AutoSplit),
             ("Duplicate cue", "copy", CueAction::Duplicate),
+            (
+                "Move clip up · Alt+↑",
+                "layout-align-top",
+                CueAction::MoveUp,
+            ),
+            (
+                "Move clip down · Alt+↓",
+                "layout-align-bottom",
+                CueAction::MoveDown,
+            ),
             ("Delete cue", "trash", CueAction::Delete),
         ] {
             let editor = editor.clone();
@@ -693,10 +730,24 @@ impl Editor {
                             CueAction::Edit => {}
                             CueAction::AutoSplit => editor.split_cue(id, None, window, cx),
                             CueAction::Delete => editor.delete_cue(window, cx),
+                            CueAction::MoveUp | CueAction::MoveDown => editor.nudge_layer(
+                                matches!(action, CueAction::MoveDown),
+                                false,
+                                window,
+                                cx,
+                            ),
                             CueAction::Duplicate => {
                                 let mut cue = editor.cue().unwrap().clone();
-                                let id = editor.project.add(cue.start, cue.end, "");
+                                let id = editor.project.add_layer_cue(
+                                    cue.start,
+                                    cue.end,
+                                    "",
+                                    cue.layer.saturating_add(1),
+                                );
+                                let layer = editor.project.cues.last().unwrap().layer;
                                 cue.id = id;
+                                cue.layer = layer;
+                                cue.source_layer = None;
                                 *editor.project.cues.last_mut().unwrap() = cue;
                                 editor.select(id, false, window, cx);
                                 editor.note_change(cx);
@@ -955,7 +1006,7 @@ impl Editor {
             .cues
             .iter()
             .filter(|cue| cue.contains(self.time))
-            .max_by_key(|cue| (cue.layer, cue.id))
+            .max_by_key(|cue| (cue.render_layer(), cue.id))
             .map(|cue| cue.id)
     }
 
@@ -1253,6 +1304,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.finish_inline(false, window, cx);
+        self.finish_layer_edit(false, window, cx);
         let format = Format::from_path(&path)?;
         let (project, warnings) = formats::read(&path)?;
         let parent = path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
@@ -1267,11 +1319,14 @@ impl Editor {
         } else {
             project
         };
+        self.project.separate_layer_overlaps();
+        self.timeline_y = px(0.0);
         self.cue_list_rows.get_mut().take();
         self.path = (!importing).then_some(path);
         self.embedded = None;
         self.dirty = importing;
         self.selected = None;
+        self.selected_layer = None;
         self.loop_cue = false;
         self.key = None;
         if !importing {
@@ -1528,6 +1583,14 @@ impl Editor {
             }
             return;
         }
+        if self.layer_edit.is_some() {
+            if key.key == "escape" {
+                self.finish_layer_edit(true, window, cx);
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
         if self.cue_list_edit.is_some()
             && (key.key == "escape"
                 || (key.key == "enter" && (key.modifiers.control || key.modifiers.platform)))
@@ -1638,8 +1701,15 @@ impl Editor {
                 "v" => self.choose_preview_tool(vector_preview::Tool::Select, window, cx),
                 "h" => self.choose_preview_tool(vector_preview::Tool::Pan, window, cx),
                 "escape" if self.key.is_some() || self.timeline_drag.is_some() => {
-                    self.finish_timeline_drag(MouseButton::Left, window, cx);
-                    self.finish_timeline_drag(MouseButton::Middle, window, cx);
+                    if matches!(
+                        self.timeline_drag,
+                        Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
+                    ) {
+                        self.timeline_drag = None;
+                    } else {
+                        self.finish_timeline_drag(MouseButton::Left, window, cx);
+                        self.finish_timeline_drag(MouseButton::Middle, window, cx);
+                    }
                     self.key = None;
                     self.finish_history();
                     cx.notify();
@@ -1657,6 +1727,10 @@ impl Editor {
                     window,
                     cx,
                 ),
+                "l" if key.modifiers.alt => self.add_timeline_layer(window, cx),
+                "up" | "down" if key.modifiers.alt => {
+                    self.nudge_layer(key.key == "down", key.modifiers.shift, window, cx);
+                }
                 "up" => self.adjacent_cue(false, window, cx),
                 "down" => self.adjacent_cue(true, window, cx),
                 "delete" | "backspace" if self.graph_key(true).is_some() => {
