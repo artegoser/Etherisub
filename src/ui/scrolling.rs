@@ -32,7 +32,7 @@ impl ScrollThumb {
         handle: ScrollHandle,
         view: EntityId,
         on_drag: impl Fn(&mut App) + Clone + 'static,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + Styled {
         let scroll = handle.clone();
         self.overlay(
             Axis::Vertical,
@@ -87,16 +87,19 @@ impl ScrollThumb {
                 }
                 let top = start + travel * (offset / limit).clamp(0.0, 1.0) as f32;
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
-                let inset = px((THUMB_TARGET - THUMB_WIDTH) / 2.0);
+                let breadth = match axis {
+                    Axis::Horizontal => bounds.size.height,
+                    Axis::Vertical => bounds.size.width,
+                };
+                let thickness = px(THUMB_WIDTH).min(breadth / 2.0);
+                let inset = (breadth - thickness) / 2.0;
                 let thumb = match axis {
-                    Axis::Horizontal => Bounds::new(
-                        point(top, bounds.top() + inset),
-                        size(length, px(THUMB_WIDTH)),
-                    ),
-                    Axis::Vertical => Bounds::new(
-                        point(bounds.left() + inset, top),
-                        size(px(THUMB_WIDTH), length),
-                    ),
+                    Axis::Horizontal => {
+                        Bounds::new(point(top, bounds.top() + inset), size(length, thickness))
+                    }
+                    Axis::Vertical => {
+                        Bounds::new(point(bounds.left() + inset, top), size(thickness, length))
+                    }
                 };
                 let p = palette(cx);
                 let dragging = style.get().is_some();
@@ -104,7 +107,7 @@ impl ScrollThumb {
                     .id(("scroll-thumb", Rc::as_ptr(&style) as usize))
                     .w(thumb.size.width)
                     .h(thumb.size.height)
-                    .rounded(px(THUMB_WIDTH / 2.0))
+                    .rounded(thickness / 2.0)
                     .bg(rgb(if dragging { p.accent } else { p.scroll_thumb() }))
                     .cursor(if dragging {
                         CursorStyle::ClosedHand

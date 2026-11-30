@@ -1,8 +1,9 @@
 use gpui::{prelude::*, *};
-use gpui_component::{Sizable, scroll::ScrollableElement};
+use gpui_component::Sizable;
 
 use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
+use super::scrolling::ScrollThumb;
 use super::theme::{mix, palette, radii};
 use super::vector_preview::{Shape as VectorShape, Tool};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
@@ -384,7 +385,7 @@ impl Editor {
         div()
             .size_full()
             .flex()
-            .child(self.preview_toolbar(cx))
+            .child(self.preview_toolbar(window, cx))
             .child(self.preview_stage(window, cx))
     }
 
@@ -795,8 +796,10 @@ impl Editor {
         }
     }
 
-    fn preview_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn preview_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let padding = px(6.0);
+        let scroll = window.use_state(cx, |_, _| (ScrollHandle::default(), ScrollThumb::default()));
         let button = |tool, id, icon, title, cx: &mut Context<Self>| {
             icon_button(
                 id,
@@ -812,13 +815,12 @@ impl Editor {
             .with_size(px(28.0))
         };
         let tools = div()
-            .w_full()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(2.0))
             .py(px(6.0))
-            .pr(px(10.0))
+            .px(padding)
             .child(button(
                 Tool::Select,
                 "preview-select",
@@ -870,15 +872,28 @@ impl Editor {
                 cx,
             ));
 
+        let (scroll, thumb) = scroll.read(cx);
         div()
             .id("preview-tools")
+            .relative()
             .h_full()
-            .w(px(52.0))
             .flex_none()
             .bg(rgb(p.panel))
             .border_r_1()
             .border_color(rgb(p.line))
-            .child(div().child(tools).overflow_y_scrollbar())
+            .child(
+                div()
+                    .id("preview-tool-list")
+                    .h_full()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(tools),
+            )
+            .child(
+                thumb
+                    .vertical(scroll.clone(), cx.entity_id(), |_| {})
+                    .w(padding),
+            )
     }
 
     fn preview_controls(&self, cx: &mut Context<Self>) -> Div {
