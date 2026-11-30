@@ -1,6 +1,7 @@
 mod ass;
 pub(crate) mod ass_drawing;
 pub(crate) mod ass_inline;
+mod eths;
 
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -13,6 +14,7 @@ use crate::model::{AssLine, Project, parse_time, timecode};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Project,
+    Eths,
     Srt,
     Vtt,
     Ass,
@@ -27,10 +29,11 @@ impl Format {
             .as_deref()
         {
             Some("ether" | "json") => Ok(Self::Project),
+            Some("eths") => Ok(Self::Eths),
             Some("srt") => Ok(Self::Srt),
             Some("vtt") => Ok(Self::Vtt),
             Some("ass" | "ssa") => Ok(Self::Ass),
-            _ => bail!("Use .ether, .srt, .vtt, or .ass"),
+            _ => bail!("Use .ether, .eths, .srt, .vtt, or .ass"),
         }
     }
 }
@@ -155,8 +158,14 @@ impl AssSource {
 }
 
 pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {
+    let format = Format::from_path(path)?;
+    if format == Format::Eths {
+        let bytes = fs::read(path).with_context(|| format!("Read {}", path.display()))?;
+        let project = eths::read(&bytes).with_context(|| format!("Parse {}", path.display()))?;
+        return Ok((project, Vec::new()));
+    }
     let content = fs::read_to_string(path).with_context(|| format!("Read {}", path.display()))?;
-    decode(Format::from_path(path)?, &content).with_context(|| format!("Parse {}", path.display()))
+    decode(format, &content).with_context(|| format!("Parse {}", path.display()))
 }
 
 pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
@@ -182,6 +191,7 @@ fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     let text = text.trim_start_matches('\u{feff}');
     let (project, warnings) = match format {
         Format::Project => (serde_json::from_str(text)?, Vec::new()),
+        Format::Eths => bail!("ETHS requires binary input"),
         Format::Ass => ass::decode(&text.replace('\r', ""))?,
         Format::Srt | Format::Vtt => read_timed_text(format, text)?,
     };
@@ -195,6 +205,10 @@ fn encode(project: &Project, format: Format, out: &mut impl Write) -> Result<Vec
         Format::Project => {
             serde_json::to_writer_pretty(&mut *out, project)?;
             writeln!(out)?;
+            Ok(Vec::new())
+        }
+        Format::Eths => {
+            eths::write(project, out)?;
             Ok(Vec::new())
         }
         Format::Ass => ass::encode(project, out, false),

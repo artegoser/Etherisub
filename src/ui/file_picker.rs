@@ -269,6 +269,7 @@ async fn portal_pick(
                 "*.[sS][rR][tT]",
                 "*.[vV][tT][tT]",
                 "*.[eE][tT][hH][eE][rR]",
+                "*.[eE][tT][hH][sS]",
                 "*.[jJ][sS][oO][nN]",
             ]
             .map(|pattern| (0_u32, pattern));

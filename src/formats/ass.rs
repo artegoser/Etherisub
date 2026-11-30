@@ -9,7 +9,7 @@ use crate::model::{
     AssDocument, AssEvent, AssLine, AssOverride, Cue, Project, Property, Value, timecode,
 };
 
-const EVENT_FIELDS: [&str; 10] = [
+pub(super) const EVENT_FIELDS: [&str; 10] = [
     "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text",
 ];
 
@@ -348,7 +348,7 @@ fn number(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-fn color(code: &str) -> Option<u32> {
+pub(super) fn color(code: &str) -> Option<u32> {
     let code = code.trim().trim_end_matches('&');
     if let Some(hex) = code.strip_prefix("&H").or_else(|| code.strip_prefix("&h")) {
         u32::from_str_radix(hex, 16).ok()
@@ -392,7 +392,8 @@ pub(super) fn tags_iter(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
             "alpha", "iclip", "clip", "org", "fscx", "fscy", "xbord", "ybord", "xshad", "yshad",
             "move", "bord", "shad", "blur", "pos", "fad", "fax", "fay", "frx", "fry", "frz", "fsp",
             "1c", "2c", "3c", "4c", "1a", "2a", "3a", "4a", "an", "fs", "fn", "be", "fr", "q", "t",
-            "pbo", "p", "r", "i", "c", "b", "u", "s",
+            "pbo", "p", "r", "i", "c", "b", "u", "s", "fade", "fe", "fsc", "kf", "ko", "kt", "K",
+            "k", "a",
         ]
         .into_iter()
         .find(|name| {
@@ -1067,7 +1068,7 @@ fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str) -> Stri
     output
 }
 
-fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {
+pub(super) fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {
     let mut spacing = HashMap::new();
     let Some(event) = &cue.ass_event else {
         return spacing;

@@ -431,6 +431,7 @@ fn export_menu(
 ) -> PopupMenu {
     for (label, format) in [
         ("Project (.ether)", Format::Project),
+        ("Etherisub subtitles (.eths)", Format::Eths),
         ("SubRip (.srt)", Format::Srt),
         ("WebVTT (.vtt)", Format::Vtt),
         ("Advanced SubStation Alpha (.ass)", Format::Ass),

@@ -38,9 +38,15 @@ Run `ETHERISUB_DEBUG=1 cargo run --locked` and reproduce the issue. The terminal
 Use the Export menu or the convert command.
 
     ./Etherisub convert input.ass output.ether
+    ./Etherisub convert input.ass output.eths
+    ./Etherisub convert input.eths output.ass
     ./Etherisub convert input.ether output.vtt
 
-The .ether project format keeps editable tracks and the imported ASS document, including script settings, styles, comments, attachments, and inline overrides. Use **Project → Edit ASS source** to edit the document with ASS syntax. The preview and video export use libass to render those features.
+`.ether` is the project format. It saves the media path, editable tracks, and editing data. The video and audio files stay separate. Use **Project → Edit ASS source** to edit with ASS syntax. The preview and video export use libass.
+
+`.eths` is the binary subtitle format. It stores subtitle timing, text, inline formatting, vector paths, styles, subtitle resources, and animation tracks with bitcode. It carries no project media path. Open it like any subtitle file or choose **File → Export → Etherisub subtitles (.eths)**.
+
+An `.eths` file starts with the four bytes `ETHS` and a little-endian 16-bit version. Version 1 uses the wire layout in [eths.rs](src/formats/eths.rs) with bitcode 0.6.9.
 
 The converter reads and writes ASS, WebVTT, and SubRip. ASS export preserves authored animation and samples edited Etherisub tracks at the project frame rate, subject to ASS timing precision. WebVTT and SubRip exports report when they omit styling, animation, or drawings.
 

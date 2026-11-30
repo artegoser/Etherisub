@@ -1,10 +1,11 @@
+use bitcode::{Decode, Encode};
 use std::borrow::Cow;
 use std::ops::Range;
 
 use super::ass::tags_iter;
 use crate::model::Cue;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Command {
     Move,
     MoveOpen,
@@ -16,6 +17,18 @@ pub enum Command {
 }
 
 impl Command {
+    pub(super) fn token(self) -> char {
+        match self {
+            Self::Move => 'm',
+            Self::MoveOpen => 'n',
+            Self::Line => 'l',
+            Self::Bezier => 'b',
+            Self::Spline => 's',
+            Self::Extend => 'p',
+            Self::Close => 'c',
+        }
+    }
+
     fn parse(token: &str) -> Option<Self> {
         Some(match token {
             "m" => Self::Move,

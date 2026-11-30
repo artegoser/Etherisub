@@ -1410,6 +1410,7 @@ impl Editor {
         let directory = self.file_directory(false);
         let extension = match kind {
             Save::Project | Save::Export(Format::Project) => "ether",
+            Save::Export(Format::Eths) => "eths",
             Save::Export(Format::Srt) => "srt",
             Save::Export(Format::Vtt) => "vtt",
             Save::Export(Format::Ass) => "ass",
