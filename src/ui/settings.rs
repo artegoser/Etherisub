@@ -10,7 +10,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, Sizable};
 use serde::{Deserialize, Serialize};
 
-use super::scrolling::ScrollThumb;
+use super::scrolling::{ScrollThumb, WheelScroll};
 use super::theme::{Appearance, Palette, Radii, ThemeStyle, palette, radii};
 use super::window_chrome::{client_frame, client_title_bar, round_surface, window_corners};
 use super::{APP_ID, Editor, button_label, icon};
@@ -146,6 +146,8 @@ impl Editor {
                 cx.observe_window_activation(window, |view: &mut SettingsView, window, cx| {
                     if !window.is_window_active() {
                         view.finish_radius_scrub(cx);
+                        view.wheel_scroll.cancel();
+                        view.scroll_thumb.cancel();
                     }
                 })
                 .detach();
@@ -155,6 +157,7 @@ impl Editor {
                     draft: None,
                     scroll: ScrollHandle::new(),
                     scroll_thumb: ScrollThumb::default(),
+                    wheel_scroll: WheelScroll::default(),
                 }
             });
             cx.new(|cx| Root::new(settings, window, cx))
@@ -171,6 +174,7 @@ struct SettingsView {
     draft: Option<ThemeDraft>,
     scroll: ScrollHandle,
     scroll_thumb: ScrollThumb,
+    wheel_scroll: WheelScroll,
 }
 
 impl Render for SettingsView {
@@ -224,7 +228,8 @@ impl Render for SettingsView {
             .child(if let Some(draft) = self.draft.as_ref() {
                 self.theme_editor(draft, p, cx).into_any_element()
             } else {
-                self.theme_list(p, cx).into_any_element()
+                self.theme_list(p, corners.bottom_right, cx)
+                    .into_any_element()
             })
             .children(client_frame(window, corners, cx))
             .child(super::number_input::capture(
@@ -238,7 +243,7 @@ impl Render for SettingsView {
 }
 
 impl SettingsView {
-    fn theme_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn theme_list(&self, p: Palette, corner: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = cx.global::<Settings>().clone();
         let is_custom = matches!(settings.theme, ThemeSelection::Custom { .. });
         let content = div()
@@ -337,16 +342,28 @@ impl SettingsView {
                     )
                 }),
             );
-        self.scroll_pane("appearance-preferences", content, cx)
+        self.scroll_pane("appearance-preferences", content, corner, cx)
     }
 
-    fn scroll_pane(&self, id: &'static str, content: impl IntoElement, cx: &Context<Self>) -> Div {
+    fn scroll_pane(
+        &self,
+        id: &'static str,
+        content: impl IntoElement,
+        corner: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        let wheel = self.wheel_scroll.clone();
         div()
             .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .overflow_hidden()
+            .child(
+                self.wheel_scroll
+                    .scrollable(self.scroll.clone(), cx.entity_id(), |_| {}),
+            )
             .child(
                 div()
                     .id(id)
@@ -360,8 +377,18 @@ impl SettingsView {
             )
             .child(
                 self.scroll_thumb
-                    .vertical(self.scroll.clone(), cx.entity_id(), |_| {}),
+                    .vertical(self.scroll.clone(), cx.entity_id(), move |_| wheel.cancel())
+                    .top(px(4.0))
+                    .bottom(corner.max(px(4.0)))
+                    .right(px(1.0))
+                    .h_auto(),
             )
+    }
+
+    fn reset_theme_scroll(&self) {
+        self.wheel_scroll.cancel();
+        self.scroll_thumb.cancel();
+        self.scroll.set_offset(Point::default());
     }
 
     fn commit_settings(&mut self, settings: Settings, cx: &mut Context<Self>) -> bool {

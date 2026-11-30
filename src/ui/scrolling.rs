@@ -37,8 +37,8 @@ impl ScrollThumb {
         self.overlay(
             Axis::Vertical,
             view,
-            move |bounds| {
-                let extent = f64::from(f32::from(bounds.size.height));
+            move |_| {
+                let extent = f64::from(f32::from(handle.bounds().size.height));
                 (
                     extent,
                     extent + f64::from(f32::from(handle.max_offset().height)),

@@ -103,7 +103,7 @@ impl SettingsView {
             .collect();
 
         self.error = None;
-        self.scroll.set_offset(Point::default());
+        self.reset_theme_scroll();
         self.draft = Some(ThemeDraft {
             id,
             style,
@@ -120,7 +120,7 @@ impl SettingsView {
 
     pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = None;
-        self.scroll.set_offset(Point::default());
+        self.reset_theme_scroll();
         self.error = None;
         self.focus.focus(window);
         cx.notify();
@@ -393,7 +393,7 @@ impl SettingsView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.scroll_pane("theme-editor-scroll", content, cx))
+            .child(self.scroll_pane("theme-editor-scroll", content, px(0.0), cx))
             .child(
                 div()
                     .flex_none()
