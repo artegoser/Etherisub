@@ -16,6 +16,18 @@ const FORM_PADDING: f32 = 12.0;
 const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
 const VALUE_WIDTH: f32 = 92.0;
+const KEY_BUTTON_WIDTH: f32 = 20.0;
+
+actions!(inspector, [FocusNextField, FocusPreviousField]);
+
+pub(super) fn init(cx: &mut App) {
+    // The multiline input normally binds Tab to indentation.
+    let context = Some("SubtitleCaption > Input");
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNextField, context),
+        KeyBinding::new("shift-tab", FocusPreviousField, context),
+    ]);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Field {
@@ -78,6 +90,25 @@ enum Details {
     Cue,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InspectorTab {
+    Caption,
+    Style,
+    Layout,
+}
+
+impl InspectorTab {
+    const ALL: [Self; 3] = [Self::Caption, Self::Style, Self::Layout];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Caption => "Caption",
+            Self::Style => "Style",
+            Self::Layout => "Layout",
+        }
+    }
+}
+
 pub struct Inspector {
     inputs: Vec<(Field, Entity<InputState>)>,
     numbers: Vec<(Field, number_input::NumberInput)>,
@@ -85,7 +116,8 @@ pub struct Inspector {
     colors: [Entity<ColorInput>; 4],
     _subscriptions: Vec<Subscription>,
     expanded: [bool; 4],
-    scroll: ScrollHandle,
+    tab: InspectorTab,
+    scroll: [ScrollHandle; InspectorTab::ALL.len()],
     thumb: ScrollThumb,
     value_drag: Option<number_input::Scrub<(Field, u64)>>,
 }
@@ -141,7 +173,10 @@ impl Inspector {
                 let state = cx.new(|cx| {
                     let state = InputState::new(window, cx);
                     if field == Field::Text {
-                        state.multi_line(true).rows(3).placeholder("Subtitle text")
+                        state
+                            .multi_line(true)
+                            .rows(4)
+                            .placeholder("Enter subtitle text")
                     } else {
                         state
                     }
@@ -210,7 +245,8 @@ impl Inspector {
             colors,
             _subscriptions: subscriptions,
             expanded: [false; 4],
-            scroll: ScrollHandle::new(),
+            tab: InspectorTab::Caption,
+            scroll: Default::default(),
             thumb: Default::default(),
             value_drag: None,
         }
@@ -248,7 +284,9 @@ impl Inspector {
                 .any(|state| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    pub fn focus_text(&self, window: &mut Window, cx: &mut App) {
+    pub fn focus_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.tab = InspectorTab::Caption;
+        self.scroll[self.tab as usize].set_offset(point(px(0.0), px(0.0)));
         self.field(Field::Text)
             .update(cx, |input, cx| input.focus(window, cx));
     }
@@ -301,6 +339,25 @@ impl Inspector {
 }
 
 impl Editor {
+    fn select_inspector_tab(
+        &mut self,
+        tab: InspectorTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inspector.tab != tab {
+            if self.inspector.has_focus(window, cx) {
+                self.focus.focus(window);
+            }
+            self.set_font_picker_open(false, window, cx);
+            self.inspector.close_colors(window, cx);
+            self.inspector.cancel_scroll_drag();
+            self.wheel_scroll.cancel();
+            self.inspector.tab = tab;
+            cx.notify();
+        }
+    }
+
     fn begin_property_scrub(
         &mut self,
         field: Field,
@@ -498,114 +555,101 @@ impl Editor {
     pub(super) fn inspector_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let selected = self.cue();
+        let tab = self.inspector.tab;
+        let scroll = &self.inspector.scroll[tab as usize];
         let header = div()
             .flex()
-            .justify_between()
-            .items_center()
-            .px(px(15.0))
-            .h(px(39.0))
+            .flex_col()
             .flex_none()
+            .pl(px(FORM_PADDING))
+            .pr(px(SCROLL_PADDING))
             .border_b_1()
             .border_color(rgb(p.line))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child("Properties")
-            .when_some(selected, |header, cue| {
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .h(px(39.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.0))
+                            .child("Properties"),
+                    )
+                    .when_some(selected, |header, cue| {
+                        header.child(
+                            div()
+                                .text_color(rgb(p.muted))
+                                .font_family(MONO)
+                                .text_size(px(11.0))
+                                .child(format!("Cue {}", cue.id)),
+                        )
+                    }),
+            )
+            .when(selected.is_some(), |header| {
                 header.child(
                     div()
-                        .text_color(rgb(p.muted))
-                        .font_family(MONO)
-                        .text_size(px(11.0))
-                        .child(format!("Cue {}", cue.id)),
+                        .id("inspector-tabs")
+                        .flex()
+                        .gap(px(4.0))
+                        .pb(px(8.0))
+                        .children(InspectorTab::ALL.map(|target| {
+                            button(
+                                target.label(),
+                                target.label(),
+                                tab == target,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.select_inspector_tab(target, window, cx);
+                                }),
+                                cx,
+                            )
+                            .flex_1()
+                            .h(px(28.0))
+                        })),
                 )
             });
         let content = if let Some(cue) = selected {
+            let fields = match tab {
+                InspectorTab::Caption => self.caption_controls(cx),
+                InspectorTab::Style => form()
+                    .child(self.typography_controls(cue, cx))
+                    .child(self.appearance_controls(cue, cx)),
+                InspectorTab::Layout => form()
+                    .child(self.placement_controls(cue, cx))
+                    .child(self.clipping_controls(cue, cx)),
+            };
             div()
-                .id("properties")
+                .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.inspector.scroll)
-                .p(px(FORM_PADDING))
-                .pr(px(SCROLL_PADDING))
+                .child(
+                    self.wheel_scroll
+                        .scrollable(scroll.clone(), cx.entity_id(), |_| {}),
+                )
                 .child(
                     div()
-                        .w_full()
-                        .max_w(px(FORM_WIDTH))
-                        .mx_auto()
-                        .child(
-                            section("Caption", p)
-                                .border_t_0()
-                                .pt_0()
-                                .child(self.inspector.input(Field::Text).h(px(72.0)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(8.0))
-                                        .child(time_field(
-                                            "Start",
-                                            self.inspector.input(Field::Start),
-                                            p,
-                                        ))
-                                        .child(time_field(
-                                            "End",
-                                            self.inspector.input(Field::End),
-                                            p,
-                                        )),
-                                ),
-                        )
-                        .child(self.text_controls(cue, cx))
-                        .child(self.appearance_controls(cue, cx))
-                        .child(self.placement_controls(cue, cx))
-                        .child(self.clipping_controls(cue, cx))
-                        .child(section_frame(p).child(self.details(
-                            Details::Cue,
-                            "Cue details",
-                            cx,
-                            |cx| {
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(7.0))
-                                    .child(time_field(
-                                        "Layer",
-                                        self.numeric_field(Field::Layer, "scrub-layer", cx),
-                                        p,
-                                    ))
-                                    .child(time_field(
-                                        "Speaker",
-                                        self.inspector.input(Field::Actor),
-                                        p,
-                                    ))
-                                    .child(time_field(
-                                        "ASS effect",
-                                        self.inspector.input(Field::Effect),
-                                        p,
-                                    ))
-                            },
-                        )))
-                        .child(
-                            div().flex().child(
-                                Button::new("remove-cue")
-                                    .small()
-                                    .px(px(6.0))
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .foreground(rgb(p.danger).into())
-                                            .hover(rgb(p.danger_bg()).into())
-                                            .active(rgb(p.danger_bg()).into()),
-                                    )
-                                    .icon(icon("trash").text_color(rgb(p.danger)))
-                                    .child(button_label("Delete cue", p.danger))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.delete_cue(window, cx);
-                                    })),
-                            ),
-                        ),
+                        .id(("properties", tab as usize))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .p(px(FORM_PADDING))
+                        .pr(px(SCROLL_PADDING))
+                        .child(fields),
+                )
+                .child(
+                    self.inspector
+                        .thumb
+                        .vertical(scroll.clone(), cx.entity_id(), |_| {}),
                 )
                 .into_any_element()
         } else {
             div()
-                .p(px(16.0))
+                .p(px(FORM_PADDING))
+                .text_size(px(13.0))
                 .text_color(rgb(p.muted))
                 .child("Select a subtitle to edit its properties.")
                 .into_any_element()
@@ -619,28 +663,78 @@ impl Editor {
             .border_l_1()
             .border_color(rgb(p.line))
             .child(header)
+            .child(content)
+    }
+
+    fn caption_controls(&self, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        form()
             .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .when(selected.is_some(), |panel| {
-                        panel.child(self.wheel_scroll.scrollable(
-                            self.inspector.scroll.clone(),
-                            cx.entity_id(),
-                            |_| {},
+                section("Subtitle text", p).child(
+                    div()
+                        .key_context("SubtitleCaption")
+                        .on_action(|_: &FocusNextField, window, _| window.focus_next())
+                        .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
+                        .child(self.inspector.input(Field::Text).h(px(100.0))),
+                ),
+            )
+            .child(
+                section("Timing", p).child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(labeled_input(
+                            "Start",
+                            self.inspector.input(Field::Start).font_family(MONO),
+                            p,
                         ))
-                    })
-                    .child(content)
-                    .when(selected.is_some(), |panel| {
-                        panel.child(self.inspector.thumb.vertical(
-                            self.inspector.scroll.clone(),
-                            cx.entity_id(),
-                            |_| {},
+                        .child(labeled_input(
+                            "End",
+                            self.inspector.input(Field::End).font_family(MONO),
+                            p,
+                        )),
+                ),
+            )
+            .child(
+                section_break(p).child(self.details(Details::Cue, "Cue details", cx, |cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(labeled_input(
+                            "Layer",
+                            self.numeric_field(Field::Layer, "scrub-layer", cx),
+                            p,
                         ))
-                    }),
+                        .child(labeled_input(
+                            "Speaker",
+                            self.inspector.input(Field::Actor),
+                            p,
+                        ))
+                        .child(labeled_input(
+                            "ASS effect",
+                            self.inspector.input(Field::Effect),
+                            p,
+                        ))
+                })),
+            )
+            .child(
+                div().flex().child(
+                    Button::new("remove-cue")
+                        .small()
+                        .px(px(6.0))
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .foreground(rgb(p.danger).into())
+                                .hover(rgb(p.danger_bg()).into())
+                                .active(rgb(p.danger_bg()).into()),
+                        )
+                        .icon(icon("trash").text_color(rgb(p.danger)))
+                        .child(button_label("Delete cue", p.danger))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.delete_cue(window, cx);
+                        })),
+                ),
             )
     }
 
@@ -659,7 +753,7 @@ impl Editor {
         }
     }
 
-    fn text_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+    fn typography_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         use Property::{Size, Spacing};
 
         let p = palette(cx);
@@ -675,44 +769,26 @@ impl Editor {
                     },
                 ))
             };
-        let alignment = cue.layout.alignment.clamp(1, 9) - 1;
-        let horizontal = (alignment / 3) * 3;
-        section("Text", p)
+        section("Typography", p)
             .child(self.inspector.font.view(&cue.font, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().flex().gap(px(3.0)).children([
-                        emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
-                        emphasis("italic", "Italic", cue.italic, |cue| &mut cue.italic, cx),
-                        emphasis(
-                            "underline",
-                            "Underline",
-                            cue.underline,
-                            |cue| &mut cue.underline,
-                            cx,
-                        ),
-                        emphasis(
-                            "strikethrough",
-                            "Strikethrough",
-                            cue.strike,
-                            |cue| &mut cue.strike,
-                            cx,
-                        ),
-                    ]))
-                    .child(div().w(px(1.0)).h(px(16.0)).bg(rgb(p.line)))
-                    .child(self.alignment_buttons(
-                        alignment,
-                        [
-                            ("align-left", "Align text left", horizontal),
-                            ("align-center", "Center text", horizontal + 1),
-                            ("align-right", "Align text right", horizontal + 2),
-                        ],
-                        cx,
-                    )),
-            )
+            .child(div().flex().items_center().gap(px(4.0)).children([
+                emphasis("bold", "Bold", cue.bold, |cue| &mut cue.bold, cx),
+                emphasis("italic", "Italic", cue.italic, |cue| &mut cue.italic, cx),
+                emphasis(
+                    "underline",
+                    "Underline",
+                    cue.underline,
+                    |cue| &mut cue.underline,
+                    cx,
+                ),
+                emphasis(
+                    "strikethrough",
+                    "Strikethrough",
+                    cue.strike,
+                    |cue| &mut cue.strike,
+                    cx,
+                ),
+            ]))
             .child(self.properties(cue, &[Size, Spacing], cx))
     }
 
@@ -721,44 +797,51 @@ impl Editor {
 
         let p = palette(cx);
         section("Appearance", p)
+            .border_t_1()
+            .border_color(rgb(p.line))
+            .pt(px(12.0))
             .child(self.properties(cue, &[FillColor, StrokeColor, Outline, Opacity], cx))
             .child(
                 self.details(Details::Appearance, "Fill, stroke & shadow", cx, |cx| {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
-                        .child(group_label("Fill", p))
+                        .gap(px(8.0))
                         .child(self.properties(
                             cue,
                             &[FillOpacity, SecondaryColor, SecondaryOpacity],
                             cx,
                         ))
-                        .child(group_label("Stroke", p))
-                        .child(self.properties(cue, &[StrokeOpacity, OutlineX, OutlineY], cx))
-                        .child(div().flex().child(button(
-                            "border-style",
-                            if cue.layout.border_style == 3 {
-                                "Border: Box"
-                            } else {
-                                "Border: Outline"
-                            },
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(cue) = this.cue_mut() {
-                                    cue.layout.border_style =
-                                        if cue.layout.border_style == 3 { 1 } else { 3 };
-                                    this.note_change(cx);
-                                }
-                            }),
-                            cx,
-                        )))
-                        .child(group_label("Shadow and blur", p))
-                        .child(self.properties(
+                        .child(
+                            labeled_group("Stroke", p)
+                                .child(self.properties(
+                                    cue,
+                                    &[StrokeOpacity, OutlineX, OutlineY],
+                                    cx,
+                                ))
+                                .child(div().flex().child(button(
+                                    "border-style",
+                                    if cue.layout.border_style == 3 {
+                                        "Border: Box"
+                                    } else {
+                                        "Border: Outline"
+                                    },
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(cue) = this.cue_mut() {
+                                            cue.layout.border_style =
+                                                if cue.layout.border_style == 3 { 1 } else { 3 };
+                                            this.note_change(cx);
+                                        }
+                                    }),
+                                    cx,
+                                ))),
+                        )
+                        .child(labeled_group("Shadow and blur", p).child(self.properties(
                             cue,
                             &[ShadowColor, ShadowOpacity, ShadowX, ShadowY, Blur, EdgeBlur],
                             cx,
-                        ))
+                        )))
                 }),
             )
     }
@@ -766,9 +849,21 @@ impl Editor {
     fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let alignment = cue.layout.alignment.clamp(1, 9) - 1;
+        let horizontal = (alignment / 3) * 3;
         let vertical = alignment % 3;
         section("Placement", p)
             .child(self.properties(cue, &[Property::X, Property::Y, Property::Width], cx))
+            .child(
+                choice_row("Horizontal alignment", p).child(self.alignment_buttons(
+                    alignment,
+                    [
+                        ("align-left", "Align text left", horizontal),
+                        ("align-center", "Center text", horizontal + 1),
+                        ("align-right", "Align text right", horizontal + 2),
+                    ],
+                    cx,
+                )),
+            )
             .child(
                 choice_row("Vertical anchor", p).child(self.alignment_buttons(
                     alignment,
@@ -781,7 +876,7 @@ impl Editor {
                 )),
             )
             .child(
-                div().flex().gap(px(6.0)).pt(px(4.0)).children(
+                div().flex().gap(px(8.0)).pt(px(4.0)).children(
                     [
                         ("center-in-frame", "Center in frame", false),
                         ("reset-placement", "Reset placement", true),
@@ -808,7 +903,7 @@ impl Editor {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(7.0))
+                        .gap(px(8.0))
                         .child(self.properties(cue, &Property::TRANSFORM[3..], cx))
                         .child(div().flex().child(button(
                             "wrap",
@@ -831,40 +926,45 @@ impl Editor {
     }
 
     fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
-        section_frame(palette(cx)).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
-            div().child(self.properties(cue, Property::CLIP, cx)).child(
-                div()
-                    .flex()
-                    .gap(px(6.0))
-                    .child(button(
-                        "invert-clip",
-                        "Invert clip",
-                        cue.layout.inverse_clip,
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(cue) = this.cue_mut() {
-                                cue.layout.inverse_clip = !cue.layout.inverse_clip;
-                                this.note_change(cx);
-                            }
-                        }),
-                        cx,
-                    ))
-                    .child(button(
-                        "clear-clip",
-                        "Clear clip",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(cue) = this.cue_mut() {
-                                cue.layout.inverse_clip = false;
-                                for property in Property::CLIP {
-                                    cue.tracks.remove(property);
+        section_break(palette(cx)).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(self.properties(cue, Property::CLIP, cx))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(button(
+                            "invert-clip",
+                            "Invert clip",
+                            cue.layout.inverse_clip,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(cue) = this.cue_mut() {
+                                    cue.layout.inverse_clip = !cue.layout.inverse_clip;
+                                    this.note_change(cx);
                                 }
-                                this.key = None;
-                                this.note_change(cx);
-                            }
-                        }),
-                        cx,
-                    )),
-            )
+                            }),
+                            cx,
+                        ))
+                        .child(button(
+                            "clear-clip",
+                            "Clear clip",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(cue) = this.cue_mut() {
+                                    cue.layout.inverse_clip = false;
+                                    for property in Property::CLIP {
+                                        cue.tracks.remove(property);
+                                    }
+                                    this.key = None;
+                                    this.note_change(cx);
+                                }
+                            }),
+                            cx,
+                        )),
+                )
         }))
     }
 
@@ -876,7 +976,7 @@ impl Editor {
     ) -> Div {
         div()
             .flex()
-            .gap(px(3.0))
+            .gap(px(4.0))
             .children(choices.map(|(glyph, label, value)| {
                 choice_button(glyph, label, alignment == value, cx).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -904,9 +1004,10 @@ impl Editor {
                 Button::new(("property-details", index))
                     .small()
                     .ghost()
+                    .h(px(28.0))
                     .w_full()
                     .justify_start()
-                    .px(px(3.0))
+                    .px(px(4.0))
                     .icon(
                         icon(if expanded {
                             "chevron-down"
@@ -922,7 +1023,7 @@ impl Editor {
                     })),
             )
             .when(expanded, |section| {
-                section.child(div().pt(px(6.0)).child(content(cx)))
+                section.child(div().pt(px(8.0)).child(content(cx)))
             })
     }
 
@@ -944,7 +1045,7 @@ impl Editor {
             Button::new((action, property as usize))
                 .small()
                 .ghost()
-                .w(px(18.0))
+                .w(px(KEY_BUTTON_WIDTH))
                 .px(px(0.0))
                 .icon(if playing {
                     icon(glyph).text_color(rgb(p.muted))
@@ -969,33 +1070,23 @@ impl Editor {
             .id(("property-row", property as usize))
             .flex()
             .items_center()
-            .min_h(px(30.0))
-            .gap(px(6.0))
-            .pr(px(4.0))
+            .min_h(px(32.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .line_height(px(14.0))
                     .text_size(px(12.0))
-                    .text_color(rgb(p.text))
+                    .text_color(rgb(if active { p.accent_text() } else { p.text }))
                     .child(property.label()),
             )
+            .child(div().w(px(VALUE_WIDTH)).flex_none().child(input))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .flex_none()
-                    .gap(px(1.0))
-                    .child(
-                        div()
-                            .w(px(VALUE_WIDTH))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .child(input)
-                            .mr(px(4.0)),
-                    )
                     .child(
                         key_button(
                             "previous-key",
@@ -1064,7 +1155,7 @@ impl Editor {
                         Button::new(("show-curve", property as usize))
                             .small()
                             .ghost()
-                            .w(px(18.0))
+                            .w(px(KEY_BUTTON_WIDTH))
                             .px(px(0.0))
                             .when(active, |button| button.selected(true))
                             .icon(icon("chart-line").text_color(rgb(if active {
@@ -1082,11 +1173,12 @@ impl Editor {
     }
 }
 
-fn group_label(label: &'static str, p: Palette) -> Div {
+fn labeled_group(label: &'static str, p: Palette) -> Div {
     div()
-        .text_size(px(11.0))
-        .text_color(rgb(p.muted))
-        .child(label)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(field_label(label, p))
 }
 
 fn choice_row(label: &'static str, p: Palette) -> Div {
@@ -1095,12 +1187,7 @@ fn choice_row(label: &'static str, p: Palette) -> Div {
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(rgb(p.muted))
-                .child(label),
-        )
+        .child(field_label(label, p))
 }
 
 fn choice_button(glyph: &'static str, label: &'static str, active: bool, cx: &App) -> Button {
@@ -1123,19 +1210,22 @@ fn choice_button(glyph: &'static str, label: &'static str, active: bool, cx: &Ap
         .tooltip(label)
 }
 
-fn section_frame(p: Palette) -> Div {
+fn form() -> Div {
     div()
+        .w_full()
+        .max_w(px(FORM_WIDTH))
+        .mx_auto()
         .flex()
         .flex_col()
-        .gap(px(7.0))
-        .mb(px(14.0))
-        .border_t_1()
-        .border_color(rgb(p.line))
-        .pt(px(14.0))
+        .gap(px(16.0))
+}
+
+fn section_break(p: Palette) -> Div {
+    div().border_t_1().border_color(rgb(p.line)).pt(px(8.0))
 }
 
 fn section(title: &'static str, p: Palette) -> Div {
-    section_frame(p).child(
+    div().flex().flex_col().gap(px(8.0)).child(
         div()
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(13.0))
@@ -1144,18 +1234,20 @@ fn section(title: &'static str, p: Palette) -> Div {
     )
 }
 
-fn time_field(title: &'static str, input: Input, p: Palette) -> Div {
+fn field_label(title: &'static str, p: Palette) -> Div {
+    div()
+        .text_size(px(12.0))
+        .text_color(rgb(p.muted))
+        .child(title)
+}
+
+fn labeled_input(title: &'static str, input: Input, p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .gap(px(4.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(rgb(p.muted))
-                .child(title),
-        )
-        .child(input.small())
+        .child(field_label(title, p))
+        .child(input.small().h(px(28.0)))
 }

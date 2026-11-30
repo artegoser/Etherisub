@@ -277,18 +277,27 @@ impl Render for ColorInput {
                 Button::new("color-swatch")
                     .small()
                     .outline()
-                    .size(px(28.0))
-                    .rounded(Radii::new(corners.compact).containing(px(4.0)))
-                    .p_0()
+                    .w_full()
+                    .h(px(26.0))
+                    .px(px(6.0))
+                    .rounded(Radii::new(corners.compact).containing(px(3.0)))
                     .child(
                         div()
-                            .size(px(20.0))
+                            .flex_none()
+                            .size(px(14.0))
                             .rounded(corners.compact)
                             .bg(rgb(color))
                             .border_1()
                             .border_color(rgb(p.line)),
                     )
-                    .when(!self.open, |button| button.tooltip(format!("#{color:06X}")))
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(11.0))
+                            .text_color(rgb(p.text))
+                            .child(format!("#{color:06X}")),
+                    )
+                    .when(!self.open, |button| button.tooltip("Edit color"))
                     .on_click(cx.listener(|picker, event, window, cx| {
                         if matches!(event, ClickEvent::Keyboard(_)) {
                             picker.set_open(true, window, cx);

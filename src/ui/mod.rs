@@ -84,6 +84,7 @@ pub fn run(path: Option<PathBuf>) {
                 .detach();
             }
             gpui_component::init(cx);
+            inspector::init(cx);
             use gpui_component::input::{MoveToEnd, MoveToStart, SelectToEnd, SelectToStart};
             cx.bind_keys([
                 KeyBinding::new("ctrl-home", MoveToStart, Some("Input")),
