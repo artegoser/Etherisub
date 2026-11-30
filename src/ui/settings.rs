@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use gpui::{prelude::*, *};
-use gpui_component::Sizable;
-use gpui_component::button::Button;
+use gpui_component::{Root, Sizable, TitleBar};
 use serde::{Deserialize, Serialize};
 
 use super::theme::{Appearance, Palette, palette};
-use super::{Editor, button_label, icon};
+use super::{APP_ID, Editor, icon};
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -62,88 +61,90 @@ fn save_theme(path: &Path, theme: Appearance) -> Result<()> {
 }
 
 impl Editor {
-    pub(super) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.settings_open {
-            self.finish_inline(false, window, cx);
-            self.finish_cue_list_edit(false, window, cx);
-            self.cue_popup = None;
-        }
-        self.settings_open = !self.settings_open;
-        if self.settings_open {
-            self.settings_focus.focus(window);
-        } else {
-            self.focus.focus(window);
-        }
-        cx.notify();
-    }
-
-    fn select_theme(&mut self, choice: Appearance, window: &mut Window, cx: &mut Context<Self>) {
-        if choice == Appearance::active(cx) {
-            self.settings_error = None;
-            cx.notify();
+    pub(super) fn open_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
             return;
         }
-        let result = settings_path()
-            .context("No settings directory is available")
-            .and_then(|path| save_theme(&path, choice));
-        match result {
-            Ok(()) => {
-                choice.apply(Some(window), cx);
-                self.settings_error = None;
-            }
-            Err(error) => {
-                self.settings_error = Some(format!("Couldn’t save the theme. {error:#}."));
-            }
-        }
-        cx.notify();
-    }
 
-    pub(super) fn settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let display_id = window.display(cx).map(|display| display.id());
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Etherisub Settings".into()),
+                ..Default::default()
+            }),
+            display_id,
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                display_id,
+                size(px(460.0), px(640.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(360.0), px(600.0))),
+            app_id: Some(APP_ID.into()),
+            window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+            ..Default::default()
+        };
+        match cx.open_window(options, |window, cx| {
+            let settings = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window);
+                SettingsView { focus, error: None }
+            });
+            cx.new(|cx| Root::new(settings, window, cx))
+        }) {
+            Ok(handle) => self.settings_window = Some(handle),
+            Err(error) => self.report(format!("Couldn’t open Settings. {error:#}."), cx),
+        }
+    }
+}
+
+struct SettingsView {
+    focus: FocusHandle,
+    error: Option<String>,
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let client_title_bar = cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. });
         let current = Appearance::active(cx);
         let p = palette(cx);
         div()
             .id("settings-view")
             .size_full()
-            .min_h_0()
+            .flex()
+            .flex_col()
             .bg(rgb(p.panel))
-            .track_focus(&self.settings_focus)
+            .text_size(px(13.0))
+            .line_height(px(18.0))
+            .track_focus(&self.focus)
             .tab_group()
-            .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    editor.toggle_settings(window, cx);
+                    window.remove_window();
                     cx.stop_propagation();
                 }
-            }))
-            .overflow_y_scroll()
-            .p(px(16.0))
+            })
+            .when(client_title_bar, |view| {
+                view.child(
+                    TitleBar::new().child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Etherisub Settings"),
+                    ),
+                )
+            })
             .child(
                 div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .text_size(px(20.0))
-                                    .line_height(px(28.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Settings"),
-                            )
-                            .child(
-                                Button::new("settings-done")
-                                    .small()
-                                    .child(button_label("Done", p.text))
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.toggle_settings(window, cx);
-                                    })),
-                            ),
-                    )
+                    .id("appearance-preferences")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(22.0))
+                    .py(px(16.0))
                     .child(
                         div()
                             .flex()
@@ -156,7 +157,8 @@ impl Editor {
                                     .gap(px(4.0))
                                     .child(
                                         div()
-                                            .text_size(px(16.0))
+                                            .text_size(px(22.0))
+                                            .line_height(px(28.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child("Appearance"),
                                     )
@@ -164,16 +166,63 @@ impl Editor {
                                         "Choose a theme. Your choice is saved automatically.",
                                     )),
                             )
-                            .child(div().flex().flex_col().gap(px(6.0)).children(
-                                Appearance::ALL.into_iter().map(|theme| {
-                                    Self::theme_option(theme, current == theme, p, cx)
-                                }),
-                            ))
-                            .children(self.settings_error.as_ref().map(|message| {
+                            .children(self.error.as_ref().map(|message| {
                                 div().text_color(rgb(p.danger)).child(message.clone())
-                            })),
+                            }))
+                            .children([("Dark themes", true), ("Light themes", false)].map(
+                                |(label, dark)| {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_color(rgb(p.muted))
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .mb(px(2.0))
+                                                .child(label),
+                                        )
+                                        .children(
+                                            Appearance::ALL
+                                                .into_iter()
+                                                .filter(|theme| theme.is_dark() == dark)
+                                                .map(|theme| {
+                                                    Self::theme_option(
+                                                        theme,
+                                                        current == theme,
+                                                        p,
+                                                        cx,
+                                                    )
+                                                }),
+                                        )
+                                },
+                            )),
                     ),
             )
+    }
+}
+
+impl SettingsView {
+    fn select_theme(&mut self, choice: Appearance, cx: &mut Context<Self>) {
+        if choice == Appearance::active(cx) {
+            self.error = None;
+            cx.notify();
+            return;
+        }
+        let result = settings_path()
+            .context("No settings directory is available")
+            .and_then(|path| save_theme(&path, choice));
+        match result {
+            Ok(()) => {
+                choice.apply(cx);
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(format!("Couldn’t save the theme. {error:#}."));
+            }
+        }
+        cx.notify();
     }
 
     fn theme_option(
@@ -196,9 +245,9 @@ impl Editor {
             .items_center()
             .gap(px(10.0))
             .w_full()
-            .min_h(px(58.0))
+            .min_h(px(46.0))
             .px(px(10.0))
-            .py(px(6.0))
+            .py(px(5.0))
             .rounded(px(6.0))
             .border_1()
             .border_color(rgb(border))
@@ -218,11 +267,12 @@ impl Editor {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(px(1.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(theme.name()))
                     .child(
                         div()
                             .text_size(px(12.0))
+                            .line_height(px(16.0))
                             .text_color(rgb(p.muted))
                             .child(theme.description()),
                     ),
@@ -230,15 +280,15 @@ impl Editor {
             .when(selected, |row| {
                 row.child(icon("check").small().flex_none().text_color(rgb(p.accent)))
             })
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                editor.select_theme(theme, window, cx);
+            .on_click(cx.listener(move |settings, _, _, cx| {
+                settings.select_theme(theme, cx);
             }))
     }
 }
 
 fn theme_swatch(sample: Palette) -> Div {
     div()
-        .size(px(36.0))
+        .size(px(31.0))
         .flex_none()
         .rounded(px(5.0))
         .border_1()

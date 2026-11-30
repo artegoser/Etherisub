@@ -6,7 +6,7 @@ use gpui::{
     ParentElement, Result, SharedString, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
     px, rgb,
 };
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable, TITLE_BAR_HEIGHT, TitleBar};
 
@@ -114,11 +114,6 @@ fn menu_item(
 impl Editor {
     pub(super) fn window_bar(&self, client: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let settings_color = if self.settings_open {
-            p.accent_text()
-        } else {
-            p.text
-        };
         let editor = cx.entity().downgrade();
         let file = editor.clone();
         let edit_focus = self.focus.clone();
@@ -311,19 +306,10 @@ impl Editor {
                         Button::new("settings")
                             .small()
                             .ghost()
-                            .icon(icon("adjustments").text_color(rgb(settings_color)))
-                            .child(button_label("Settings", settings_color))
-                            .when(self.settings_open, |button| {
-                                button.custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(rgb(p.selected()).into())
-                                        .foreground(rgb(settings_color).into())
-                                        .hover(rgb(p.selected_hover()).into())
-                                        .active(rgb(p.selected_hover()).into()),
-                                )
-                            })
+                            .icon(icon("adjustments").text_color(rgb(p.text)))
+                            .child(button_label("Settings", p.text))
                             .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.toggle_settings(window, cx);
+                                editor.open_settings(window, cx);
                             })),
                     ),
             );

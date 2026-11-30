@@ -1,4 +1,4 @@
-use gpui::{App, Global, Window, px, rgb, transparent_black};
+use gpui::{App, Global, px, rgb, transparent_black};
 use gpui_component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,10 @@ pub(super) enum Appearance {
     Light,
     Nord,
     CatppuccinLatte,
+    CatppuccinMocha,
+    Dracula,
+    GruvboxDark,
+    SolarizedLight,
 }
 
 impl Global for Appearance {}
@@ -77,7 +81,23 @@ fn mix(from: u32, to: u32, percent: u32) -> u32 {
 }
 
 impl Appearance {
-    pub(super) const ALL: [Self; 4] = [Self::Dark, Self::Light, Self::Nord, Self::CatppuccinLatte];
+    pub(super) const ALL: [Self; 8] = [
+        Self::Dark,
+        Self::CatppuccinMocha,
+        Self::Dracula,
+        Self::Nord,
+        Self::GruvboxDark,
+        Self::Light,
+        Self::CatppuccinLatte,
+        Self::SolarizedLight,
+    ];
+
+    pub(super) fn is_dark(self) -> bool {
+        !matches!(
+            self,
+            Self::Light | Self::CatppuccinLatte | Self::SolarizedLight
+        )
+    }
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -85,27 +105,35 @@ impl Appearance {
             Self::Light => "Light",
             Self::Nord => "Nord",
             Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::Dracula => "Dracula",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::SolarizedLight => "Solarized Light",
         }
     }
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Dark => "Charcoal and blue",
+            Self::Dark => "Near-black and blue",
             Self::Light => "Soft gray and blue",
             Self::Nord => "Cool slate and frost",
             Self::CatppuccinLatte => "Lilac gray and mauve",
+            Self::CatppuccinMocha => "Deep slate and mauve",
+            Self::Dracula => "Ink and pink",
+            Self::GruvboxDark => "Warm charcoal and amber",
+            Self::SolarizedLight => "Cream and teal",
         }
     }
 
     pub(super) fn palette(self) -> Palette {
         match self {
             Self::Dark => Palette {
-                base: 0x171a1f,
-                panel: 0x20242a,
-                field: 0x2a3038,
-                line: 0x3a424d,
+                base: 0x09090b,
+                panel: 0x111114,
+                field: 0x1b1b20,
+                line: 0x303037,
                 text: 0xecf1f7,
-                muted: 0xadb8c6,
+                muted: 0xa9abb5,
                 accent: 0x91c8ff,
                 on_accent: 0x142334,
                 playhead: 0xffcd92,
@@ -153,6 +181,62 @@ impl Appearance {
                 wave: 0x166779,
                 danger: 0xa32347,
             },
+            // https://catppuccin.com/palette/#mocha
+            Self::CatppuccinMocha => Palette {
+                base: 0x181825,
+                panel: 0x1e1e2e,
+                field: 0x313244,
+                line: 0x45475a,
+                text: 0xcdd6f4,
+                muted: 0xbac2de,
+                accent: 0xcba6f7,
+                on_accent: 0x181825,
+                playhead: 0xf9e2af,
+                wave: 0x94e2d5,
+                danger: 0xf38ba8,
+            },
+            // https://spec.draculatheme.com/
+            Self::Dracula => Palette {
+                base: 0x21222c,
+                panel: 0x282a36,
+                field: 0x343746,
+                line: 0x50546a,
+                text: 0xf8f8f2,
+                muted: 0xc6c8d7,
+                accent: 0xff79c6,
+                on_accent: 0x21222c,
+                playhead: 0xffb86c,
+                wave: 0x8be9fd,
+                danger: 0xff929b,
+            },
+            // https://github.com/morhetz/gruvbox
+            Self::GruvboxDark => Palette {
+                base: 0x1d2021,
+                panel: 0x282828,
+                field: 0x3c3836,
+                line: 0x504945,
+                text: 0xebdbb2,
+                muted: 0xc7b89e,
+                accent: 0xfabd2f,
+                on_accent: 0x1d2021,
+                playhead: 0xfe8019,
+                wave: 0x8ec07c,
+                danger: 0xfb9687,
+            },
+            // https://ethanschoonover.com/solarized/
+            Self::SolarizedLight => Palette {
+                base: 0xeee8d5,
+                panel: 0xfdf6e3,
+                field: 0xe9e1cb,
+                line: 0xc9bfaa,
+                text: 0x073642,
+                muted: 0x455c5e,
+                accent: 0x146c68,
+                on_accent: 0xfffaf0,
+                playhead: 0x8c480c,
+                wave: 0x256b7b,
+                danger: 0x982820,
+            },
         }
     }
 
@@ -160,10 +244,11 @@ impl Appearance {
         *cx.global::<Self>()
     }
 
-    pub(super) fn apply(self, window: Option<&mut Window>, cx: &mut App) {
-        let mode = match self {
-            Self::Dark | Self::Nord => ThemeMode::Dark,
-            Self::Light | Self::CatppuccinLatte => ThemeMode::Light,
+    pub(super) fn apply(self, cx: &mut App) {
+        let mode = if self.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
         };
         let p = self.palette();
         cx.set_global(self);
@@ -204,9 +289,7 @@ impl Appearance {
         theme.colors.scrollbar = transparent_black();
         theme.colors.scrollbar_thumb = rgb(p.scroll_thumb()).into();
         theme.colors.scrollbar_thumb_hover = rgb(p.muted).into();
-        if let Some(window) = window {
-            window.refresh();
-        }
+        cx.refresh_windows();
     }
 }
 

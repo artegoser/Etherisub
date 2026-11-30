@@ -39,6 +39,7 @@ use crate::model::{Cue, Project, Property, Value, timecode};
 use inspector::Inspector;
 use timeline::{TimelineDrag, View};
 
+const APP_ID: &str = "com.artegoser.Etherisub";
 const FONT: &str = "Inter";
 const MONO: &str = "monospace";
 
@@ -104,13 +105,7 @@ pub fn run(path: Option<PathBuf>) {
                 ]);
             }
 
-            settings::load_theme().apply(None, cx);
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+            settings::load_theme().apply(cx);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Etherisub".into()),
@@ -122,7 +117,7 @@ pub fn run(path: Option<PathBuf>) {
                     cx,
                 ))),
                 window_min_size: Some(size(px(880.0), px(620.0))),
-                app_id: Some("com.artegoser.Etherisub".into()),
+                app_id: Some(APP_ID.into()),
                 // GNOME Wayland relies on clients to provide window decorations.
                 window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
                 ..Default::default()
@@ -132,11 +127,24 @@ pub fn run(path: Option<PathBuf>) {
                 let editor = cx.new(|cx| Editor::new(path, window, cx));
                 cx.new(|cx| Root::new(editor, window, cx))
             });
-            if let Err(error) = result {
-                eprintln!("Open Etherisub: {error:#}");
-                cx.quit();
-            } else {
-                cx.activate(true);
+            match result {
+                Ok(main_window) => {
+                    cx.on_window_closed(move |cx| {
+                        if !cx.windows().contains(&main_window.into()) {
+                            // X11 still holds its client state during the close callback.
+                            cx.spawn(async |cx| {
+                                let _ = cx.update(|cx| cx.quit());
+                            })
+                            .detach();
+                        }
+                    })
+                    .detach();
+                    cx.activate(true);
+                }
+                Err(error) => {
+                    eprintln!("Open Etherisub: {error:#}");
+                    cx.quit();
+                }
             }
         });
 }
@@ -184,9 +192,7 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
-    settings_open: bool,
-    settings_focus: FocusHandle,
-    settings_error: Option<String>,
+    settings_window: Option<WindowHandle<Root>>,
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     portal_parent: Option<file_picker::PortalParent>,
@@ -289,9 +295,7 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
-            settings_open: false,
-            settings_focus: cx.focus_handle(),
-            settings_error: None,
+            settings_window: None,
             file_picker: None,
             #[cfg(target_os = "linux")]
             portal_parent: None,
@@ -1487,9 +1491,6 @@ impl Editor {
             }
             return;
         }
-        if self.settings_open && self.settings_focus.contains_focused(window, cx) {
-            return;
-        }
         if self.cue_list_edit.is_some()
             && (key.key == "escape"
                 || (key.key == "enter" && (key.modifiers.control || key.modifiers.platform)))
@@ -1537,6 +1538,7 @@ impl Editor {
                 "s" => self.save(Save::Project, window, cx),
                 "o" if key.modifiers.shift => self.open_dialog(Open::Media, window, cx),
                 "o" => self.open_dialog(Open::Project, window, cx),
+                "," => self.open_settings(window, cx),
                 _ => return,
             }
         } else {
@@ -1932,11 +1934,7 @@ impl Render for Editor {
                             resizable_panel()
                                 .size(px(properties_width))
                                 .size_range(px(MIN_PROPERTIES_WIDTH)..px(inspector::MAX_WIDTH))
-                                .child(if self.settings_open {
-                                    self.settings_view(cx).into_any_element()
-                                } else {
-                                    self.inspector_view(cx).into_any_element()
-                                }),
+                                .child(self.inspector_view(cx)),
                         ),
                 ),
             )
