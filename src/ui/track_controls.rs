@@ -213,12 +213,13 @@ impl Editor {
                         format!("Audio {name}")
                     },
                 );
-            let width = px(if compact { 98.0 } else { 136.0 });
             let list = info.audio_tracks.clone();
-            let select = selection_field("audio-track-select", name, width - px(35.0), cx)
+            let label_width = px(if compact { 126.0 } else { 248.0 });
+            let select = selection_field("audio-track-select", name, label_width, cx)
+                .w(auto())
                 .disabled(working)
                 .dropdown_menu(move |mut menu, _, _| {
-                    menu = menu.scrollable(true).max_h(px(240.0));
+                    menu = menu.min_w(px(216.0)).scrollable(true).max_h(px(240.0));
                     for track in &list {
                         let index = track.index;
                         menu = menu.item(
@@ -242,7 +243,7 @@ impl Editor {
                     .min_w_0()
                     .items_center()
                     .gap(px(2.0))
-                    .child(div().w(width).child(select))
+                    .child(select)
                     .when(supported, |group| {
                         group.child(
                             icon_button(

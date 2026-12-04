@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Sizable,
+    Side, Sizable,
     input::{Input, InputEvent, InputState},
     menu::DropdownMenu,
 };
 
 use super::{
     Editor,
-    window_chrome::{menu_item, selection_field},
+    window_chrome::{icon, menu_item, selection_field},
 };
 
 pub(super) struct Speakers {
@@ -104,21 +104,23 @@ impl Editor {
                 })
                 .unwrap_or_default();
             menu = menu
+                .min_w(px(192.0))
                 .scrollable(true)
                 .max_h(px(280.0))
-                .item(menu_item(
-                    &target,
-                    "Add speaker…",
-                    move |editor, window, cx| {
-                        editor.begin_speaker_name(batch, window, cx);
-                    },
-                ))
+                .check_side(Side::Right)
                 .item(
-                    menu_item(&target, "No speaker", move |editor, window, cx| {
+                    menu_item(&target, "Add speaker…", move |editor, window, cx| {
+                        editor.begin_speaker_name(batch, window, cx);
+                    })
+                    .icon(icon("plus")),
+                )
+                .item(
+                    menu_item(&target, "Clear speaker", move |editor, window, cx| {
                         let ids = editor.speaker_target(batch);
                         editor.set_selected_speaker(&ids, "", window, cx);
                     })
-                    .checked(current.as_deref() == Some("")),
+                    .icon(icon("x"))
+                    .disabled(current.as_deref() == Some("")),
                 );
             if !names.is_empty() {
                 menu = menu.separator();

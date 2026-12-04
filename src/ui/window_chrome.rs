@@ -5,8 +5,8 @@ use std::path::Path;
 use gpui::{
     AnyElement, App, AssetSource, BorderStyle, Context, Corners, Decorations, Div, Edges,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Result, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
-    px, quad, rgb, transparent_black,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, font,
+    prelude::FluentBuilder, px, quad, rgb, transparent_black,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -125,17 +125,32 @@ pub(super) fn selection_field(
     cx: &App,
 ) -> Button {
     let p = palette(cx);
+    let label = label.into();
+    let font = font(super::FONT);
+    let font_size = px(14.0);
+    let mut runs = vec![super::drawing::text_run(
+        label.len(),
+        font.clone(),
+        rgb(p.text).into(),
+    )];
+    let label = cx
+        .text_system()
+        .line_wrapper(font, font_size)
+        .truncate_line(label, label_width, "…", &mut runs);
     Button::new(id)
         .small()
+        .compact()
         .outline()
         .w_full()
+        .justify_start()
         .overflow_hidden()
         .child(
             div()
                 .min_w_0()
                 .max_w(label_width)
+                .text_size(font_size)
                 .truncate()
-                .child(label.into()),
+                .child(label),
         )
         .child(icon("chevron-down").xsmall().text_color(rgb(p.muted)))
 }
