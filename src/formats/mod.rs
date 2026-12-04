@@ -209,7 +209,11 @@ fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     Ok((project, warnings))
 }
 
-fn encode(project: &Project, format: Format, out: &mut impl Write) -> Result<Vec<&'static str>> {
+pub(crate) fn encode(
+    project: &Project,
+    format: Format,
+    out: &mut impl Write,
+) -> Result<Vec<&'static str>> {
     project.validate()?;
     match format {
         Format::Project => {
@@ -481,7 +485,7 @@ fn write_timed_text(
     Ok(warnings)
 }
 
-pub(super) fn note(warnings: &mut Vec<&'static str>, warning: &'static str) {
+pub(crate) fn note(warnings: &mut Vec<&'static str>, warning: &'static str) {
     if !warnings.contains(&warning) {
         warnings.push(warning);
     }

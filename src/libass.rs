@@ -102,13 +102,13 @@ pub struct Renderer {
     script: Vec<u8>,
     size: (i32, i32),
     overlay: Option<Overlay>,
-    attached_fonts: Vec<crate::matroska::Font>,
+    attached_fonts: Vec<crate::subtitle_tracks::Font>,
     document: Option<Arc<AssDocument>>,
     has_document_fonts: bool,
 }
 
 impl Renderer {
-    pub fn new(fonts: &[crate::matroska::Font]) -> Result<Self> {
+    pub fn new(fonts: &[crate::subtitle_tracks::Font]) -> Result<Self> {
         let api = Api::load()?;
         // SAFETY: The library is live and each successful constructor is matched by its destructor.
         unsafe {

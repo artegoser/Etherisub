@@ -1,9 +1,9 @@
 mod debug_log;
 mod formats;
 mod libass;
-mod matroska;
 mod media;
 mod model;
+mod subtitle_tracks;
 mod ui;
 mod video_export;
 
@@ -25,21 +25,40 @@ enum Command {
     Open { path: Option<PathBuf> },
     /// Convert between Etherisub, SRT, WebVTT and ASS
     Convert { input: PathBuf, output: PathBuf },
-    /// List editable subtitle streams in an MKV
+    /// List editable subtitle streams in a media container
     Tracks { input: PathBuf },
-    /// Extract an MKV subtitle stream by index
+    /// Extract an embedded subtitle stream by index
     ExtractTrack {
         input: PathBuf,
         index: usize,
         output: PathBuf,
     },
-    /// Replace a subtitle stream in the original MKV
+    /// Replace a subtitle stream in the original media file
     ReplaceTrack {
         input: PathBuf,
         index: usize,
         subtitles: PathBuf,
         #[arg(long, value_enum)]
-        format: Option<matroska::SubtitleFormat>,
+        format: Option<subtitle_tracks::SubtitleFormat>,
+    },
+    /// Add a new subtitle track to an MKV, MP4, MOV, or WebM file
+    AppendTrack {
+        input: PathBuf,
+        subtitles: PathBuf,
+        #[arg(long, value_enum)]
+        format: Option<subtitle_tracks::SubtitleFormat>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Copy media into a container with an additional subtitle track
+    MuxSubtitles {
+        input: PathBuf,
+        subtitles: PathBuf,
+        output: PathBuf,
+        #[arg(long, value_enum)]
+        format: Option<subtitle_tracks::SubtitleFormat>,
+        #[arg(long)]
+        title: Option<String>,
     },
     /// Render subtitles into a new video
     Render {
@@ -67,7 +86,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Tracks { input }) => {
-            for track in matroska::tracks(&input)? {
+            for track in subtitle_tracks::tracks(&input)? {
                 println!("{}", track.label());
             }
             Ok(())
@@ -77,7 +96,7 @@ fn main() -> Result<()> {
             index,
             output,
         }) => {
-            for warning in matroska::convert_extract(&input, index, &output)? {
+            for warning in subtitle_tracks::convert_extract(&input, index, &output)? {
                 eprintln!("{warning}");
             }
             Ok(())
@@ -89,7 +108,45 @@ fn main() -> Result<()> {
             format,
         }) => {
             let (project, mut warnings) = formats::read(&subtitles)?;
-            warnings.extend(matroska::replace(&input, index, &project, format)?);
+            warnings.extend(subtitle_tracks::replace(&input, index, &project, format)?);
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
+            Ok(())
+        }
+        Some(Command::AppendTrack {
+            input,
+            subtitles,
+            format,
+            title,
+        }) => {
+            let (project, mut warnings) = formats::read(&subtitles)?;
+            warnings.extend(subtitle_tracks::append(
+                &input,
+                &project,
+                format,
+                title.as_deref(),
+            )?);
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
+            Ok(())
+        }
+        Some(Command::MuxSubtitles {
+            input,
+            subtitles,
+            output,
+            format,
+            title,
+        }) => {
+            let (project, mut warnings) = formats::read(&subtitles)?;
+            warnings.extend(subtitle_tracks::export(
+                &input,
+                &output,
+                &project,
+                format,
+                title.as_deref(),
+            )?);
             for warning in warnings {
                 eprintln!("{warning}");
             }

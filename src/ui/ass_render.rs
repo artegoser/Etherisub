@@ -26,7 +26,7 @@ impl Renderer {
 
     pub fn use_fonts(
         &mut self,
-        fonts: &[crate::matroska::Font],
+        fonts: &[crate::subtitle_tracks::Font],
         window: &mut Window,
     ) -> anyhow::Result<()> {
         self.ass = libass::Renderer::new(fonts)?;

@@ -8,8 +8,8 @@ use ff::{Rational, Rescale, codec, decoder, encoder, format, frame};
 use ffmpeg_next as ff;
 
 use crate::libass;
-use crate::matroska::{copy_metadata, copy_stream, origin, read_packet, write_packet};
 use crate::model::Project;
+use crate::subtitle_tracks::{copy_metadata, copy_stream, origin, read_packet, write_packet};
 
 const TIME_BASE: Rational = Rational(1, 1000);
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
@@ -81,7 +81,7 @@ pub fn render(
     let video_id = source_video.index();
     let input_origin = origin(&input);
     let duration = input.duration().max(0) as f64 / 1_000_000.0;
-    let fonts = crate::matroska::fonts(&input);
+    let fonts = crate::subtitle_tracks::fonts(&input);
     let mut pipeline = Pipeline::new(&source_video, &mut output, input_origin, settings, &fonts)?;
     let mut copied = vec![None; input.nb_streams() as usize];
     if settings.audio {
@@ -165,7 +165,7 @@ impl Pipeline {
         output: &mut format::context::Output,
         origin: i64,
         settings: Settings,
-        fonts: &[crate::matroska::Font],
+        fonts: &[crate::subtitle_tracks::Font],
     ) -> Result<Self> {
         let decoder = codec::context::Context::from_parameters(source.parameters())?
             .decoder()

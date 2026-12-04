@@ -20,8 +20,8 @@ pub struct Info {
     pub duration: f64,
     pub video: bool,
     pub audio: bool,
-    pub subtitles: Vec<crate::matroska::Track>,
-    pub fonts: Vec<crate::matroska::Font>,
+    pub subtitles: Vec<crate::subtitle_tracks::Track>,
+    pub fonts: Vec<crate::subtitle_tracks::Font>,
 }
 
 #[derive(Debug)]
@@ -90,9 +90,9 @@ impl Media {
             let result = (|| -> Result<()> {
                 let mut reader = Input::open(&path)?;
                 let mut info = reader.info.clone();
-                if crate::matroska::is_mkv(&path) {
-                    info.subtitles = crate::matroska::inspect(&reader.container);
-                    info.fonts = crate::matroska::fonts(&reader.container);
+                if crate::subtitle_tracks::Container::from_path(&path).is_some() {
+                    info.subtitles = crate::subtitle_tracks::inspect(&reader.container);
+                    info.fonts = crate::subtitle_tracks::fonts(&reader.container);
                 }
                 if info.audio {
                     let wave_path = path.clone();

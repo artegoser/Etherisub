@@ -94,16 +94,35 @@ Run the Rust tests with `cargo test --locked`. On Linux, use `./tests/desktop-is
 4. Drag clips between layers or beyond the top or bottom row to create a layer. Drag a layer header to reorder the whole layer. The timeline and video preview update during the drag. Double-click a layer header to name it.
 5. Save your project or use **File → Export** to save subtitles or render them into a new video.
 
+Use **Cue list → Find / Replace** to search dialogue or filter by speaker and layer. In **Batch edit**, use Ctrl-click (Cmd-click on macOS) or Shift-click to select multiple cues. Enter a signed offset in milliseconds and choose whether to shift the selection, the entire track, or cues starting from the playhead.
+
+Enter a name in **Properties → Caption → Speaker** to add it to the project’s speaker list. Choose a saved name from **Choose speaker…**. To share typography and appearance across cues, name the current cue’s style in **Batch edit**, choose **Save / update style**, and apply that style to other cues. Saving the same style name updates linked cues while preserving their keyframed properties.
+
+Before export, choose **Project → Check subtitles** to review timing, overlaps, and readability. Etherisub keeps a local recovery draft of unsaved changes and offers to recover it after an unexpected exit.
+
+### Embedded subtitle tracks
+
+Open the video, then use **Project → Subtitle tracks** to open an existing text track, start a fresh track, or add the current subtitles as another track. You can add the first subtitle track to a file that has none.
+
+Use **File → Export → Embed a subtitle track in a copy** to keep the source file and write new media with a selectable track. MKV supports ASS, SubRip, and WebVTT tracks. MP4 and MOV use Timed Text, and WebM uses WebVTT. The destination must support the source audio and video codecs. Use MKV with ASS to carry rich subtitle styling.
+
 ## Files
 
 - **Etherisub project** `(.ether)` saves the editing session and the path to its media files.
 - **Etherisub subtitles** `(.eths)` carry timing, styling, shapes, layers, and animation in a standalone subtitle file.
-- **ASS, SubRip, and WebVTT** can be imported and exported. Etherisub can also open and replace editable subtitle tracks in Matroska files.
+- **ASS, SubRip, and WebVTT** can be imported and exported as standalone files.
 
 Use the conversion command to export a standalone subtitle file.
 
 ```sh
 cargo run --release --locked -- convert input.ass output.eths
+```
+
+Add a track in place or export a copy with a new track from the command line.
+
+```sh
+cargo run --release --locked -- append-track video.mkv captions.ass --title Dialogue
+cargo run --release --locked -- mux-subtitles video.mp4 captions.srt subtitled.mp4 --title Dialogue
 ```
 
 ## License

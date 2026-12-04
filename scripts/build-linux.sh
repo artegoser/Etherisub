@@ -18,7 +18,7 @@ if [[ ! -f "$archive" ]]; then
 fi
 sha256sum --check <<< "$checksum  $archive"
 
-if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" ]]; then
+if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-subtitle-muxers" ]]; then
     tar -xJf "$archive" -C "$vendor"
     options=()
     if ! command -v nasm >/dev/null; then
@@ -32,7 +32,7 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" ]]; then
         ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic \
             --disable-programs --disable-doc --disable-autodetect --disable-network \
             --disable-avdevice --disable-avfilter \
-            --disable-encoders --enable-encoder=mpeg4 --disable-muxers --enable-muxer=matroska,mp4,ass,srt,webvtt \
+            --disable-encoders --enable-encoder=mpeg4 --disable-muxers --enable-muxer=matroska,mp4,mov,webm,ass,srt,webvtt \
             --disable-bsfs --enable-bsf=aac_adtstoasc --disable-protocols \
             --enable-protocol=file --disable-demuxers \
             --enable-demuxer=mov,matroska,avi,mpegts,mpegps,mpegvideo,mp3,wav,flac,ogg,aac,ac3,aiff,asf,flv,ivf,ape,rawvideo,ass,srt,webvtt \
@@ -42,6 +42,7 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" ]]; then
         make -j "$jobs"
         make install
     )
+    touch "$prefix/.etherisub-subtitle-muxers"
 fi
 
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
-use crate::matroska::{self, SubtitleFormat, Track};
+use crate::subtitle_tracks::{self, Container, SubtitleFormat, Track};
 use crate::video_export;
 
 use gpui_component::button::Button;
@@ -105,7 +105,7 @@ impl Editor {
         self.media_job = Some(MediaJob::new("Opening subtitle track…"));
         cx.notify();
         let path = source.clone();
-        let task = cx.background_spawn(async move { matroska::extract(&path, track.index) });
+        let task = cx.background_spawn(async move { subtitle_tracks::extract(&path, track.index) });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
@@ -125,6 +125,16 @@ impl Editor {
                             }
                         }
                         project.separate_layer_overlaps();
+                        project.speakers.extend(
+                            editor
+                                .project
+                                .speaker_names()
+                                .into_iter()
+                                .map(str::to_owned),
+                        );
+                        project.styles.clone_from(&editor.project.styles);
+                        editor.discard_current_recovery(cx);
+                        editor.cue_tools.reset(window, cx);
                         editor.path = None;
                         editor.timeline_y = px(0.0);
                         editor.project = project;
@@ -169,15 +179,16 @@ impl Editor {
             return;
         }
         self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
         self.finish_history();
-        self.media_job = Some(MediaJob::new("Saving subtitles into MKV…"));
+        self.media_job = Some(MediaJob::new("Saving embedded subtitles…"));
         cx.notify();
         let project = self.project.clone();
         let snapshot = project.clone();
         let chosen = format.unwrap_or(track.format);
         let source = track.clone();
         let task = cx.background_spawn(async move {
-            matroska::replace(&source.path, source.index, &project, Some(chosen))
+            subtitle_tracks::replace(&source.path, source.index, &project, Some(chosen))
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
@@ -199,6 +210,9 @@ impl Editor {
                             }
                             editor.history.saved(&snapshot);
                             editor.dirty = editor.history.dirty(&editor.project);
+                            if !editor.dirty {
+                                editor.discard_current_recovery(cx);
+                            }
                         }
                         let mut status = format!(
                             "Saved {} subtitles into {}",
@@ -217,6 +231,164 @@ impl Editor {
                     Err(error) => editor.report(format!("{error:#}"), cx),
                 }
                 editor.finish_confirmed_save(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn confirm_new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
+            return;
+        }
+        self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
+        if self.history.subtitles_dirty(&self.project) {
+            self.confirm_unsaved(unsaved::Target::NewTrack, window, cx);
+        } else {
+            self.new_track(window, cx);
+        }
+    }
+
+    pub(super) fn new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard_current_recovery(cx);
+        self.project.speakers = self
+            .project
+            .speaker_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        self.project.cues.clear();
+        self.project.layers.clear();
+        self.project.ass = None;
+        self.path = None;
+        self.embedded = None;
+        self.deselect(cx);
+        self.cue_tools.reset(window, cx);
+        self.cue_list_rows.get_mut().take();
+        self.timeline_y = px(0.0);
+        self.history.reset(&self.project, true);
+        self.dirty = false;
+        self.inspector.sync(None, self.time, true, window, cx);
+        self.status("New subtitle track. Add cues, then use Project → Subtitle tracks to add it to the media.", cx);
+    }
+
+    pub(super) fn choose_mux_destination(
+        &mut self,
+        container: Container,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_job.is_some() {
+            return;
+        }
+        let Some(source) = self.project.media.clone() else {
+            return;
+        };
+        let extension = container.extension();
+        let name = source
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Video");
+        self.pick_file(
+            file_picker::Request {
+                title: "Export video with a subtitle track",
+                directory: self.file_directory(true),
+                subtitles_only: false,
+                output: Some(file_picker::Output {
+                    name: format!("{name}-subtitled.{extension}"),
+                    extension,
+                }),
+            },
+            window,
+            cx,
+            move |editor, path, window, cx| {
+                if let Some(path) = path {
+                    if Container::from_path(&path) != Some(container) {
+                        editor.report(format!("Choose a .{extension} filename"), cx);
+                    } else if editor.project.media.as_ref() == Some(&source) {
+                        editor.mux_track(Some(path), None, window, cx);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn mux_track(
+        &mut self,
+        destination: Option<PathBuf>,
+        format: Option<SubtitleFormat>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_job.is_some() {
+            return;
+        }
+        let Some(source) = self.project.media.clone() else {
+            return;
+        };
+        self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
+        self.finish_history();
+        let project = self.project.clone();
+        let title = self
+            .path
+            .as_deref()
+            .and_then(std::path::Path::file_stem)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Etherisub".into());
+        self.media_job = Some(MediaJob::new(if destination.is_some() {
+            "Exporting embedded subtitles…"
+        } else {
+            "Adding subtitle track…"
+        }));
+        cx.notify();
+        let input = source.clone();
+        let added_in_place = destination.is_none();
+        let task = cx.background_spawn(async move {
+            let path = destination.as_deref().unwrap_or(&input);
+            let warnings = if let Some(output) = &destination {
+                subtitle_tracks::export(&input, output, &project, format, Some(&title))?
+            } else {
+                subtitle_tracks::append(&input, &project, format, Some(&title))?
+            };
+            let tracks = added_in_place.then(|| subtitle_tracks::tracks(&input));
+            Ok::<_, anyhow::Error>((path.to_owned(), warnings, tracks))
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let result = task.await;
+            let _ = editor.update_in(cx, |editor, _, cx| {
+                editor.media_job = None;
+                match result {
+                    Ok((path, warnings, tracks)) => {
+                        let name = path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy();
+                        let mut status = if added_in_place {
+                            format!("Added a subtitle track to {name}")
+                        } else {
+                            format!("Exported {name} with a subtitle track")
+                        };
+                        if let Some(tracks) = tracks {
+                            match tracks {
+                                Ok(tracks) if editor.project.media.as_ref() == Some(&source) => {
+                                    if let Some(info) = &mut editor.info {
+                                        info.subtitles = tracks;
+                                    }
+                                }
+                                Err(error) => status.push_str(&format!(
+                                    " · Reopen the media to refresh tracks: {error:#}"
+                                )),
+                                _ => {}
+                            }
+                        }
+                        if !warnings.is_empty() {
+                            status.push_str(&format!(" · {}", warnings.join(" · ")));
+                        }
+                        editor.status(status, cx);
+                    }
+                    Err(error) => editor.report(format!("{error:#}"), cx),
+                }
             });
         })
         .detach();

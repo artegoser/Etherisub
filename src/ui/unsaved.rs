@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{Disableable, Sizable};
 
-use crate::matroska::Track;
+use crate::subtitle_tracks::Track;
 
 use super::theme::{palette, radii};
 use super::{Editor, Save, icon};
@@ -12,6 +12,7 @@ use super::{Editor, Save, icon};
 pub(super) enum Target {
     OpenProject(PathBuf),
     OpenTrack(Track),
+    NewTrack,
     Recover,
     Close,
 }
@@ -88,6 +89,7 @@ impl Editor {
             match confirmation.target {
                 Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
+                Target::NewTrack => self.new_track(window, cx),
                 Target::Recover => self.restore_recovery(window, cx),
                 Target::Close => {
                     self.dirty = false;
@@ -122,6 +124,7 @@ impl Editor {
         let description = match confirmation.target {
             Target::OpenProject(_) => "Save your changes before opening another subtitle file.",
             Target::OpenTrack(_) => "Save your changes before switching subtitle tracks.",
+            Target::NewTrack => "Save your changes before starting a new subtitle track.",
             Target::Recover => "Save your changes before opening the recovered project.",
             Target::Close => "Save your changes before closing the editor.",
         };
