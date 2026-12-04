@@ -5,7 +5,6 @@ use gpui_component::{
     Disableable, Sizable,
     checkbox::Checkbox,
     input::{Input, InputState},
-    menu::DropdownMenu,
 };
 
 use crate::subtitle_tracks::{Container, SubtitleFormat, TrackMetadata};
@@ -13,9 +12,9 @@ use crate::subtitle_tracks::{Container, SubtitleFormat, TrackMetadata};
 use super::{
     Editor, Media, button, file_picker, icon_button,
     media_workflows::{TrackCopy, TrackDestination},
+    selector::{Choice, Selector},
     theme::palette,
     unsaved,
-    window_chrome::{menu_item, selection_field},
 };
 
 #[derive(Clone)]
@@ -106,52 +105,53 @@ impl Editor {
         let mut bar = div().flex().min_w_0().items_center().gap(px(4.0));
         if supported {
             let committed = self.embedded.as_ref().map(|track| track.index);
-            let name = info
-                .subtitles
-                .iter()
-                .find(|track| Some(track.index) == committed)
-                .map_or_else(
-                    || "Subtitles".to_owned(),
-                    |track| {
-                        let name = if track.metadata.title.is_empty() {
-                            track.index.to_string()
-                        } else {
-                            track.metadata.title.clone()
-                        };
-                        format!("CC {name}")
-                    },
-                );
             let width = px(if committed.is_none() || compact {
                 98.0
             } else {
                 136.0
             });
-            let list = info.subtitles.clone();
-            let count = list.len();
-            let target = target.clone();
-            let select = selection_field("subtitle-track-select", name, width - px(35.0), cx)
-                .disabled(working || list.is_empty())
-                .dropdown_menu(move |mut menu, _, _| {
-                    menu = menu.scrollable(true).max_h(px(240.0));
-                    for track in &list {
-                        let track = track.clone();
-                        let selected = Some(track.index) == committed;
-                        menu = menu.item(
-                            menu_item(&target, track.label(), move |editor, window, cx| {
-                                editor.confirm_open_track(track.clone(), window, cx);
-                            })
-                            .checked(selected),
-                        );
+            let select = Selector::new(
+                "subtitle-track-select",
+                "Subtitles",
+                target.clone(),
+                |index, editor, window, cx| {
+                    let track = editor
+                        .info
+                        .as_ref()
+                        .and_then(|info| info.subtitles.iter().find(|track| track.index == index))
+                        .cloned();
+                    if let Some(track) = track {
+                        editor.confirm_open_track(track, window, cx);
                     }
-                    menu
-                });
+                },
+            )
+            .group(
+                "",
+                info.subtitles
+                    .iter()
+                    .map(|track| {
+                        let name = if track.metadata.title.is_empty() {
+                            track.index.to_string()
+                        } else {
+                            track.metadata.title.clone()
+                        };
+                        Choice::new(track.index, track.label()).display(format!("CC {name}"))
+                    })
+                    .collect(),
+            )
+            .selected(committed)
+            .width(width)
+            .height(px(24.0))
+            .menu_width(px(275.0))
+            .disabled(working || info.subtitles.is_empty());
+            let count = info.subtitles.len();
             bar = bar.child(
                 div()
                     .flex()
                     .min_w_0()
                     .items_center()
                     .gap(px(2.0))
-                    .child(div().w(width).child(select))
+                    .child(select)
                     .child(
                         icon_button(
                             "subtitle-track-settings",
@@ -196,13 +196,25 @@ impl Editor {
         }
         if !info.audio_tracks.is_empty() {
             let current = info.selected_audio;
-            let name = info
-                .audio_tracks
-                .iter()
-                .find(|track| Some(track.index) == current)
-                .map_or_else(
-                    || "Audio".to_owned(),
-                    |track| {
+            let select = Selector::new(
+                "audio-track-select",
+                "Audio",
+                target.clone(),
+                |index, editor, window, cx| {
+                    if let Some(info) = &mut editor.info
+                        && info.selected_audio != Some(index)
+                        && info.audio_tracks.iter().any(|track| track.index == index)
+                    {
+                        info.selected_audio = Some(index);
+                        editor.reload_media_after_track_change(window, cx);
+                    }
+                },
+            )
+            .group(
+                "",
+                info.audio_tracks
+                    .iter()
+                    .map(|track| {
                         let name = if !track.metadata.title.is_empty() {
                             track.metadata.title.clone()
                         } else if !track.metadata.language.is_empty() {
@@ -210,33 +222,15 @@ impl Editor {
                         } else {
                             track.index.to_string()
                         };
-                        format!("Audio {name}")
-                    },
-                );
-            let list = info.audio_tracks.clone();
-            let label_width = px(if compact { 126.0 } else { 248.0 });
-            let select = selection_field("audio-track-select", name, label_width, cx)
-                .w(auto())
-                .disabled(working)
-                .dropdown_menu(move |mut menu, _, _| {
-                    menu = menu.min_w(px(216.0)).scrollable(true).max_h(px(240.0));
-                    for track in &list {
-                        let index = track.index;
-                        menu = menu.item(
-                            menu_item(&target, track.label(), move |editor, window, cx| {
-                                if let Some(info) = &mut editor.info
-                                    && info.selected_audio != Some(index)
-                                    && info.audio_tracks.iter().any(|track| track.index == index)
-                                {
-                                    info.selected_audio = Some(index);
-                                    editor.reload_media_after_track_change(window, cx);
-                                }
-                            })
-                            .checked(Some(index) == current),
-                        );
-                    }
-                    menu
-                });
+                        Choice::new(track.index, track.label()).display(format!("Audio {name}"))
+                    })
+                    .collect(),
+            )
+            .selected(current)
+            .fit_width(px(if compact { 158.0 } else { 280.0 }))
+            .height(px(24.0))
+            .menu_width(px(385.0))
+            .disabled(working);
             bar = bar.child(
                 div()
                     .flex()
@@ -429,55 +423,37 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let value = settings.language.read(cx).value();
-        let selected = if settings.custom_language {
-            "Other language code"
-        } else {
+        let selected = (!settings.custom_language).then(|| {
             TRACK_LANGUAGES
                 .iter()
                 .find(|&&(code, _)| code == value.as_ref())
-                .map_or("Unspecified", |&(_, name)| name)
-        };
-        let custom = settings.custom_language;
-        let target = cx.entity().downgrade();
+                .map_or("", |&(code, _)| code)
+        });
+        let languages = std::iter::once(Choice::new(Some(""), "Unspecified"))
+            .chain(
+                TRACK_LANGUAGES
+                    .iter()
+                    .map(|&(code, name)| Choice::new(Some(code), name).code(code)),
+            )
+            .collect();
         div()
             .flex()
             .flex_col()
             .gap(px(5.0))
             .child("Language")
             .child(
-                selection_field("track-language", selected, px(280.0), cx).dropdown_menu(
-                    move |menu, _, _| {
-                        TRACK_LANGUAGES.iter().copied().fold(
-                            menu.scrollable(true)
-                                .max_h(px(240.0))
-                                .item(
-                                    menu_item(&target, "Unspecified", |editor, window, cx| {
-                                        editor.set_track_language(Some(""), window, cx);
-                                    })
-                                    .checked(!custom && value.is_empty()),
-                                )
-                                .item(
-                                    menu_item(
-                                        &target,
-                                        "Other language code…",
-                                        |editor, window, cx| {
-                                            editor.set_track_language(None, window, cx);
-                                        },
-                                    )
-                                    .checked(custom),
-                                )
-                                .separator(),
-                            |menu, (code, name)| {
-                                menu.item(
-                                    menu_item(&target, name, move |editor, window, cx| {
-                                        editor.set_track_language(Some(code), window, cx);
-                                    })
-                                    .checked(!custom && code == value.as_ref()),
-                                )
-                            },
-                        )
-                    },
-                ),
+                Selector::new(
+                    "track-language",
+                    "Unspecified",
+                    cx.entity().downgrade(),
+                    |code, editor, window, cx| editor.set_track_language(code, window, cx),
+                )
+                .group(
+                    "Custom",
+                    vec![Choice::new(None, "Other language code…").icon("plus")],
+                )
+                .group("Languages", languages)
+                .selected(Some(selected)),
             )
             .when(settings.custom_language, |field| {
                 field.child(Input::new(&settings.language).small())

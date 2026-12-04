@@ -17,6 +17,7 @@ mod pane_cursor;
 mod preview;
 mod recovery;
 mod scrolling;
+mod selector;
 mod settings;
 mod speakers;
 mod theme;
@@ -1711,6 +1712,9 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if selector::search_has_focus(window, cx) {
+            return;
+        }
         let key = &event.keystroke;
         if self.ass_source.is_some() {
             if key.key == "escape" {

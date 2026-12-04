@@ -2,10 +2,10 @@ use gpui::{prelude::*, *};
 use gpui_component::button::Button;
 use gpui_component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_component::popover::Popover;
-use gpui_component::{IndexPath, Selectable, Sizable};
+use gpui_component::{IndexPath, Sizable};
 
-use super::theme::Palette;
-use super::{Editor, icon, palette};
+use super::selector::SelectorTrigger;
+use super::{Editor, palette};
 
 pub(super) struct FontPicker {
     list: Entity<ListState<Fonts>>,
@@ -81,8 +81,8 @@ impl FontPicker {
     pub(super) fn view(&self, family: &str, cx: &mut Context<Editor>) -> Popover {
         let p = palette(cx);
         let list = self.list.clone();
-        let trigger = FontTrigger {
-            button: Button::new("font-family")
+        let trigger = SelectorTrigger::new(
+            Button::new("font-family")
                 .w_full()
                 .h(px(32.0))
                 .outline()
@@ -92,9 +92,9 @@ impl FontPicker {
                         editor.set_font_picker_open(true, window, cx);
                     }
                 })),
-            label: font_title(family).to_owned(),
-            palette: p,
-        };
+            font_title(family).to_owned(),
+            p,
+        );
         Popover::new("choose-font")
             .anchor(Corner::TopRight)
             .trigger(trigger)
@@ -147,47 +147,6 @@ impl Editor {
             });
         }
         cx.notify();
-    }
-}
-
-#[derive(IntoElement)]
-struct FontTrigger {
-    button: Button,
-    label: String,
-    palette: Palette,
-}
-
-impl Selectable for FontTrigger {
-    fn selected(mut self, selected: bool) -> Self {
-        self.button = self.button.selected(selected);
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.button.is_selected()
-    }
-}
-
-impl RenderOnce for FontTrigger {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div().relative().child(self.button).child(
-            div()
-                .absolute()
-                .inset_0()
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(self.palette.text))
-                        .child(self.label),
-                )
-                .child(icon("chevron-down").text_color(rgb(self.palette.muted))),
-        )
     }
 }
 

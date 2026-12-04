@@ -2,15 +2,21 @@ use std::collections::BTreeSet;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Side, Sizable,
+    Sizable,
     input::{Input, InputEvent, InputState},
-    menu::DropdownMenu,
 };
 
 use super::{
     Editor,
-    window_chrome::{icon, menu_item, selection_field},
+    selector::{Choice, Selector},
 };
+
+#[derive(Clone, PartialEq, Eq)]
+enum SpeakerChoice {
+    Add,
+    Clear,
+    Name(String),
+}
 
 pub(super) struct Speakers {
     input: Entity<InputState>,
@@ -69,75 +75,49 @@ impl Editor {
                 .h(px(28.0))
                 .into_any_element();
         }
-        let current = if batch {
-            None
-        } else {
-            self.cue().map(|cue| cue.layout.actor.as_str())
-        };
-        let label = current.filter(|name| !name.is_empty()).unwrap_or(if batch {
-            "Assign speaker"
-        } else {
-            "No speaker"
-        });
-        let current = current.map(str::to_owned);
-        let target = cx.entity().downgrade();
-        selection_field(
+        let current = (!batch)
+            .then(|| self.cue())
+            .flatten()
+            .map(|cue| cue.layout.actor.as_str())
+            .filter(|name| !name.is_empty());
+        let mut actions = vec![Choice::new(SpeakerChoice::Add, "Add speaker…").icon("plus")];
+        if batch || current.is_some() {
+            actions.push(Choice::new(SpeakerChoice::Clear, "Clear speaker").icon("x"));
+        }
+        let names = self
+            .project
+            .speaker_names()
+            .into_iter()
+            .map(|name| Choice::new(SpeakerChoice::Name(name.to_owned()), name.to_owned()))
+            .collect();
+        Selector::new(
             if batch {
                 "batch-speaker"
             } else {
                 "cue-speaker"
             },
-            label.to_owned(),
-            px(if batch { 108.0 } else { 216.0 }),
-            cx,
+            if batch {
+                "Assign speaker"
+            } else {
+                "No speaker"
+            },
+            cx.entity().downgrade(),
+            move |choice, editor, window, cx| match choice {
+                SpeakerChoice::Add => editor.begin_speaker_name(batch, window, cx),
+                SpeakerChoice::Clear => {
+                    let ids = editor.speaker_target(batch);
+                    editor.set_selected_speaker(&ids, "", window, cx);
+                }
+                SpeakerChoice::Name(name) => {
+                    let ids = editor.speaker_target(batch);
+                    editor.set_selected_speaker(&ids, &name, window, cx);
+                }
+            },
         )
-        .h(px(28.0))
-        .dropdown_menu(move |mut menu, _, cx| {
-            let names = target
-                .read_with(cx, |editor, _| {
-                    editor
-                        .project
-                        .speaker_names()
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            menu = menu
-                .min_w(px(192.0))
-                .scrollable(true)
-                .max_h(px(280.0))
-                .check_side(Side::Right)
-                .item(
-                    menu_item(&target, "Add speaker…", move |editor, window, cx| {
-                        editor.begin_speaker_name(batch, window, cx);
-                    })
-                    .icon(icon("plus")),
-                )
-                .item(
-                    menu_item(&target, "Clear speaker", move |editor, window, cx| {
-                        let ids = editor.speaker_target(batch);
-                        editor.set_selected_speaker(&ids, "", window, cx);
-                    })
-                    .icon(icon("x"))
-                    .disabled(current.as_deref() == Some("")),
-                );
-            if !names.is_empty() {
-                menu = menu.separator();
-            }
-            for name in names {
-                let checked = current.as_deref() == Some(name.as_str());
-                let value = name.clone();
-                menu = menu.item(
-                    menu_item(&target, name, move |editor, window, cx| {
-                        let ids = editor.speaker_target(batch);
-                        editor.set_selected_speaker(&ids, &value, window, cx);
-                    })
-                    .checked(checked),
-                );
-            }
-            menu
-        })
+        .group("Actions", actions)
+        .group("Speakers", names)
+        .selected(current.map(|name| SpeakerChoice::Name(name.to_owned())))
+        .menu_width(px(225.0))
         .into_any_element()
     }
 
