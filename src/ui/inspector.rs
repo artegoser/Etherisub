@@ -1306,7 +1306,7 @@ impl Editor {
                 .flex_col()
                 .gap(px(8.0))
                 .child(if vector.is_some() {
-                    field_label("Drag clip points in the preview.", p)
+                    field_label("Drag the mask or its points in the preview.", p)
                 } else {
                     self.properties(cue, Property::CLIP, cx)
                 })

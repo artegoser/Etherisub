@@ -133,6 +133,7 @@ impl Projection {
 
 #[derive(Clone, Copy)]
 enum Handle {
+    Body,
     Vertex(usize),
     Side { axis: usize, upper: bool },
 }
@@ -459,7 +460,14 @@ impl Editor {
             .into_iter()
             .filter(|cue| self.inspector.vector_clip_open() && cue.contains(self.time))
             .flat_map(|cue| Shape::clips(cue, frame, script))
-            .find_map(|shape| shape.handle_at(at).map(|handle| (shape, Some(handle))));
+            .filter_map(|shape| {
+                let handle = shape
+                    .handle_at(at)
+                    .or_else(|| shape.contains(at).then_some(Handle::Body))?;
+                Some((shape, handle))
+            })
+            .max_by_key(|(_, handle)| !matches!(handle, Handle::Body))
+            .map(|(shape, handle)| (shape, Some(handle)));
         let best = self
             .project
             .cues
@@ -524,6 +532,12 @@ impl Editor {
                     .map(|vertex| vertex.position)
                     .collect();
                 match edit.handle {
+                    Handle::Body => {
+                        for point in &mut points {
+                            point[0] += delta[0];
+                            point[1] += delta[1];
+                        }
+                    }
                     Handle::Vertex(index) => {
                         for i in 0..2 {
                             points[index][i] += delta[i];
@@ -758,10 +772,97 @@ impl Editor {
     }
 }
 
+pub(super) fn translate_clipping(
+    cue: &mut Cue,
+    initial: &Cue,
+    delta: [f64; 2],
+    script: [f64; 2],
+    time: f64,
+    auto_key: bool,
+) {
+    let masks: Vec<_> = clip_drawings(initial).collect();
+    if masks.is_empty() {
+        for (&property, shift) in Property::CLIP
+            .iter()
+            .zip([delta[0], delta[1], delta[0], delta[1]])
+        {
+            if let Some(track) = initial.tracks.get(&property) {
+                cue.tracks.insert(property, track.clone());
+            } else {
+                cue.tracks.remove(&property);
+            }
+            if shift != 0.0 {
+                cue.move_property(
+                    property,
+                    time,
+                    initial.sample(property, time) + shift,
+                    auto_key,
+                );
+            }
+        }
+    } else {
+        // ASS masks use script coordinates, independently of the shape's position.
+        cue.layout
+            .ass_overrides
+            .clone_from(&initial.layout.ass_overrides);
+        if delta != [0.0, 0.0] {
+            for mask in masks.into_iter().rev() {
+                let scale = 2.0_f64.powi(i32::from(mask.scale) - 1);
+                let points: Vec<_> = mask
+                    .path
+                    .vertices
+                    .iter()
+                    .map(|vertex| {
+                        std::array::from_fn(|axis| {
+                            vertex.position[axis] + delta[axis] * script[axis] * scale
+                        })
+                    })
+                    .collect();
+                mask.edit(cue, &points);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Shape, point_bounds};
+    use super::{Property, Shape, point_bounds, translate_clipping};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn moving_imported_shape_keeps_its_script_space_mask_attached() -> anyhow::Result<()> {
+        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let fixture = tempfile::Builder::new().suffix(".ass").tempfile()?;
+        std::fs::write(
+            fixture.path(),
+            concat!(
+                "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\n",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+                "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,",
+                "{\\p1\\bord0\\shad0\\an5\\pos(78,186)\\clip(m 48 119 l 102 116 104 253 54 255)}",
+                "m 0 0 l 50 0 l 50 140 l 0 140\n",
+            ),
+        )?;
+        let (mut project, _) = crate::formats::read(fixture.path())?;
+        renderer.render(&project, 0.0, (640, 360))?;
+        let original = renderer.overlay().unwrap().ink_bands.clone();
+        let cue = &mut project.cues[0];
+        let initial = cue.clone();
+        let delta = [160.0 / 640.0, 18.0 / 360.0];
+        for (property, shift) in [Property::X, Property::Y].into_iter().zip(delta) {
+            cue.move_property(property, 0.0, initial.sample(property, 0.0) + shift, false);
+        }
+        translate_clipping(cue, &initial, delta, [640.0, 360.0], 0.0, false);
+        renderer.render(&project, 0.0, (640, 360))?;
+        let expected: Vec<_> = original
+            .into_iter()
+            .map(|[left, top, right, bottom]| [left + 160, top + 18, right + 160, bottom + 18])
+            .collect();
+        assert_eq!(renderer.overlay().unwrap().ink_bands, expected);
+        Ok(())
+    }
 
     #[test]
     fn projected_vertices_match_libass_drawing_ink() {

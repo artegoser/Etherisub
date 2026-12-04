@@ -116,7 +116,6 @@ pub(super) struct InlineEdit {
     created: bool,
 }
 
-#[derive(Clone, Copy)]
 pub struct Drag {
     start: Point<Pixels>,
     frame: Bounds<Pixels>,
@@ -125,6 +124,7 @@ pub struct Drag {
     width: f64,
     edge: i32,
     wrap_center: f64,
+    clipped_shape: Option<Cue>,
 }
 
 #[derive(Clone)]
@@ -1228,6 +1228,14 @@ impl Editor {
         edge: i32,
     ) {
         let Some(cue) = self.cue() else { return };
+        let clipped_shape = (edge == 0
+            && ass_drawing::is_drawing(cue)
+            && (ass_drawing::clip_inverse(cue).is_some()
+                || cue.layout.inverse_clip
+                || Property::CLIP
+                    .iter()
+                    .any(|property| cue.tracks.contains_key(property))))
+        .then(|| cue.clone());
         self.preview_drag = Some(Drag {
             start,
             frame,
@@ -1236,6 +1244,7 @@ impl Editor {
             width: cue.sample(Property::Width, self.time),
             edge,
             wrap_center: cue.wrap_center(self.time),
+            clipped_shape,
         });
     }
 
@@ -1257,7 +1266,7 @@ impl Editor {
         if self.move_vector(point, cx) {
             return;
         }
-        let Some(drag) = self.preview_drag else {
+        let Some(drag) = &self.preview_drag else {
             return;
         };
         let delta = point - drag.start;
@@ -1265,12 +1274,34 @@ impl Editor {
         let dy = f64::from(f32::from(delta.y)) / f64::from(f32::from(drag.frame.size.height));
         let time = self.time;
         let auto_key = self.auto_key;
-        let Some(cue) = self.cue_mut() else {
+        let Some(cue) = self
+            .project
+            .cues
+            .iter_mut()
+            .find(|cue| Some(cue.id) == self.selected)
+        else {
             return;
         };
         if drag.edge == 0 {
             cue.move_property(Property::X, time, drag.x + dx, auto_key);
             cue.move_property(Property::Y, time, drag.y + dy, auto_key);
+            if let Some(initial) = &drag.clipped_shape {
+                let shift = [
+                    cue.sample(Property::X, time) - drag.x,
+                    cue.sample(Property::Y, time) - drag.y,
+                ];
+                super::vector_preview::translate_clipping(
+                    cue,
+                    initial,
+                    shift,
+                    [
+                        f64::from(self.project.width),
+                        f64::from(self.project.height),
+                    ],
+                    time,
+                    auto_key,
+                );
+            }
         } else {
             cue.resize_wrap(
                 time,
