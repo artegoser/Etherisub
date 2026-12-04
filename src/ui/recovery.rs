@@ -352,11 +352,7 @@ impl Editor {
                     Ok((next, draft, remove_result)) => {
                         editor.recovery.pending = next;
                         editor.dismiss_recovery(window, cx);
-                        let origin = draft
-                            .source
-                            .clone()
-                            .or_else(|| draft.project.media.clone())
-                            .unwrap_or_default();
+                        let origin = draft.source.clone().or_else(|| draft.project.media.clone());
                         editor.install_project(
                             draft.project.clone(),
                             origin,

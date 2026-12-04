@@ -4,12 +4,14 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{Disableable, Sizable};
 
+use crate::model::Project;
 use crate::subtitle_tracks::Track;
 
 use super::theme::{palette, radii};
 use super::{Editor, Save, icon};
 
 pub(super) enum Target {
+    NewProject,
     OpenProject(PathBuf),
     OpenTrack(Track),
     NewTrack,
@@ -24,6 +26,33 @@ pub(super) struct Confirmation {
 }
 
 impl Editor {
+    pub(super) fn confirm_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
+            return;
+        }
+        self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
+        self.finish_layer_edit(false, window, cx);
+        self.finish_history();
+        if self.dirty {
+            self.confirm_unsaved(Target::NewProject, window, cx);
+        } else {
+            self.new_project(window, cx);
+        }
+    }
+
+    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_vector(true, window, cx);
+        self.preview_tool = super::vector_preview::Tool::Select;
+        self.preview_drag = None;
+        self.preview_pan = None;
+        self.camera = Default::default();
+        self.discard_current_recovery(cx);
+        self.install_project(Project::default(), None, false, Vec::new(), window, cx);
+        self.status = None;
+        self.focus.focus(window);
+    }
+
     pub(super) fn confirm_unsaved(
         &mut self,
         target: Target,
@@ -87,6 +116,7 @@ impl Editor {
         cx.notify();
         if proceed {
             match confirmation.target {
+                Target::NewProject => self.new_project(window, cx),
                 Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
                 Target::NewTrack => self.new_track(window, cx),
@@ -122,6 +152,7 @@ impl Editor {
     ) -> Div {
         let p = palette(cx);
         let description = match confirmation.target {
+            Target::NewProject => "Save your changes before starting a new project.",
             Target::OpenProject(_) => "Save your changes before opening another subtitle file.",
             Target::OpenTrack(_) => "Save your changes before switching subtitle tracks.",
             Target::NewTrack => "Save your changes before starting a new subtitle track.",
@@ -164,7 +195,7 @@ impl Editor {
                                         .text_color(rgb(p.text))
                                         .text_size(px(16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Save subtitle changes?"),
+                                        .child("Save project changes?"),
                                 )
                                 .child(
                                     div()

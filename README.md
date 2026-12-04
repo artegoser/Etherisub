@@ -110,6 +110,8 @@ Use **File → Export with embedded subtitles…** to keep the source file and w
 
 ## Files
 
+Start a blank project with **File → New project**. Use **File → Save project** or **Save project as…** to write a `.ether` file, including when you opened an embedded subtitle track. Use **File → Save embedded subtitle track** to write edits back to that media file.
+
 - **Etherisub project** `(.ether)` saves the editing session and the media path in a binary format. Older JSON projects can still be opened.
 - **Etherisub subtitles** `(.eths)` carry timing, styling, shapes, layers, and animation in a standalone subtitle file.
 - **ASS, SubRip, and WebVTT** can be imported and exported as standalone files.

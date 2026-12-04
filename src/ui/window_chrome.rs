@@ -386,27 +386,22 @@ impl Editor {
         let can_recover = self.recovery.available();
         let can_render =
             self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
-        let title = self.embedded.as_ref().map_or_else(
-            || {
-                self.path
-                    .as_deref()
-                    .and_then(Path::file_stem)
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("Untitled")
-                    .to_owned()
-            },
-            |track| {
-                format!(
-                    "{} · Track {}",
-                    track
+        let title = self
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map(|name| name.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.embedded.as_ref().map(|track| {
+                    let name = track
                         .path
                         .file_name()
                         .unwrap_or(track.path.as_os_str())
-                        .to_string_lossy(),
-                    track.index
-                )
-            },
-        );
+                        .to_string_lossy();
+                    format!("{name} · Track {}", track.index)
+                })
+            })
+            .unwrap_or_else(|| "Untitled".to_owned());
         let contents = div()
             .w_full()
             .min_w_0()
@@ -432,6 +427,10 @@ impl Editor {
                         move |menu, window, cx| {
                             let export = file.clone();
                             menu.item(
+                                menu_item(&file, "New project", Editor::confirm_new_project)
+                                    .icon(icon("plus")),
+                            )
+                            .item(
                                 menu_item(&file, "Open media…", |this, window, cx| {
                                     this.open_dialog(Open::Media, window, cx);
                                 })
@@ -456,19 +455,26 @@ impl Editor {
                             })
                             .separator()
                             .item(
-                                menu_item(
-                                    &file,
-                                    if embedded {
-                                        "Save track"
-                                    } else {
-                                        "Save project"
-                                    },
-                                    |this, window, cx| {
-                                        this.save(Save::Project, window, cx);
-                                    },
-                                )
+                                menu_item(&file, "Save project", |this, window, cx| {
+                                    this.save(Save::Project, window, cx);
+                                })
                                 .icon(icon("device-floppy")),
                             )
+                            .item(
+                                menu_item(&file, "Save project as…", |this, window, cx| {
+                                    this.save(Save::ProjectAs, window, cx);
+                                })
+                                .icon(icon("device-floppy")),
+                            )
+                            .when(embedded, |menu| {
+                                menu.separator().item(menu_item(
+                                    &file,
+                                    "Save embedded subtitle track",
+                                    |this, window, cx| {
+                                        this.save_track(None, window, cx);
+                                    },
+                                ))
+                            })
                             .submenu("Export", window, cx, move |menu, _, _| {
                                 export_menu(
                                     menu,
@@ -638,7 +644,6 @@ fn export_menu(
     can_render: bool,
 ) -> PopupMenu {
     for (label, format) in [
-        ("Project (.ether)", Format::Project),
         ("Etherisub subtitles (.eths)", Format::Eths),
         ("SubRip (.srt)", Format::Srt),
         ("WebVTT (.vtt)", Format::Vtt),

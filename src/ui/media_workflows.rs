@@ -210,7 +210,7 @@ impl Editor {
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
-            let _ = editor.update_in(cx, |editor, window, cx| {
+            let _ = editor.update_in(cx, |editor, _, cx| {
                 editor.media_job = None;
                 match result {
                     Ok(warnings) => {
@@ -226,10 +226,12 @@ impl Editor {
                             {
                                 embedded.format = chosen;
                             }
-                            editor.history.saved(&snapshot);
-                            editor.dirty = editor.history.dirty(&editor.project);
-                            if !editor.dirty {
-                                editor.discard_current_recovery(cx);
+                            if editor.path.is_none() {
+                                editor.history.saved(&snapshot);
+                                editor.dirty = editor.history.dirty(&editor.project);
+                                if !editor.dirty {
+                                    editor.discard_current_recovery(cx);
+                                }
                             }
                         }
                         let mut status = format!(
@@ -248,7 +250,6 @@ impl Editor {
                     }
                     Err(error) => editor.report(format!("{error:#}"), cx),
                 }
-                editor.finish_confirmed_save(window, cx);
             });
         })
         .detach();

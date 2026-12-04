@@ -194,7 +194,21 @@ enum Open {
 #[derive(Clone, Copy)]
 enum Save {
     Project,
+    ProjectAs,
     Export(Format),
+}
+
+impl Save {
+    fn format(self) -> Format {
+        match self {
+            Self::Project | Self::ProjectAs => Format::Project,
+            Self::Export(format) => format,
+        }
+    }
+
+    fn is_project(self) -> bool {
+        matches!(self, Self::Project | Self::ProjectAs)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1355,13 +1369,18 @@ impl Editor {
     fn install_project(
         &mut self,
         project: Project,
-        path: PathBuf,
+        path: Option<PathBuf>,
         importing: bool,
         warnings: Vec<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let parent = path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
+        self.leave_mask_edit();
+        let parent = path
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."))
+            .to_owned();
         self.project = if importing {
             let mut project = project;
             project.media = self.project.media.clone();
@@ -1377,7 +1396,7 @@ impl Editor {
         self.timeline_y = px(0.0);
         self.cue_list_rows.get_mut().take();
         self.cue_tools.reset(window, cx);
-        self.path = (!importing).then_some(path);
+        self.path = path.filter(|_| !importing);
         self.embedded = None;
         self.dirty = importing;
         self.selected = None;
@@ -1392,6 +1411,7 @@ impl Editor {
             self.clear_picture(window);
             self.loading = false;
             self.waiting_picture = false;
+            self.ass_preview.borrow_mut().use_fonts(Vec::new(), window);
         }
         self.time = 0.0;
         if !importing && let Some(media) = self.project.media.clone() {
@@ -1534,7 +1554,14 @@ impl Editor {
                     }
                     Ok((project, importing, warnings)) => {
                         editor.discard_current_recovery(cx);
-                        editor.install_project(project, path, importing, warnings, window, cx);
+                        editor.install_project(
+                            project,
+                            Some(path),
+                            importing,
+                            warnings,
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         debug_log::event("subtitles.import.failed", format_args!("{error:#}"));
@@ -1567,10 +1594,6 @@ impl Editor {
             return;
         }
         self.finish_cue_list_edit(false, window, cx);
-        if matches!(kind, Save::Project) && self.embedded.is_some() {
-            self.save_track(None, window, cx);
-            return;
-        }
         if matches!(kind, Save::Project)
             && let Some(path) = self.path.clone()
         {
@@ -1578,23 +1601,24 @@ impl Editor {
             return;
         }
         let directory = self.file_directory(false);
-        let extension = match kind {
-            Save::Project | Save::Export(Format::Project) => "ether",
-            Save::Export(Format::Eths) => "eths",
-            Save::Export(Format::Srt) => "srt",
-            Save::Export(Format::Vtt) => "vtt",
-            Save::Export(Format::Ass) => "ass",
+        let extension = match kind.format() {
+            Format::Project => "ether",
+            Format::Eths => "eths",
+            Format::Srt => "srt",
+            Format::Vtt => "vtt",
+            Format::Ass => "ass",
         };
         let name = self
             .path
             .as_deref()
+            .or_else(|| self.embedded.as_ref().map(|track| track.path.as_path()))
             .and_then(Path::file_stem)
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled");
-        let title = if matches!(kind, Save::Project) {
-            "Save project"
-        } else {
-            "Export subtitles"
+        let title = match kind {
+            Save::Project => "Save project",
+            Save::ProjectAs => "Save project as",
+            Save::Export(_) => "Export subtitles",
         };
         self.pick_file(
             file_picker::Request {
@@ -1611,7 +1635,7 @@ impl Editor {
             move |editor, path, window, cx| {
                 if let Some(path) = path {
                     editor.write_project(path, kind, window, cx);
-                } else if matches!(kind, Save::Project) {
+                } else if kind.is_project() {
                     editor.finish_confirmed_save(window, cx);
                 }
             },
@@ -1631,11 +1655,8 @@ impl Editor {
         }
         self.finish_inline(false, window, cx);
         self.finish_history();
-        let format = match kind {
-            Save::Project => Format::Project,
-            Save::Export(format) => format,
-        };
-        let saving_project = matches!(kind, Save::Project);
+        let format = kind.format();
+        let saving_project = kind.is_project();
         let description = if saving_project {
             "Saving project…"
         } else {
@@ -1823,6 +1844,8 @@ impl Editor {
                 return;
             }
             match key.key.as_str() {
+                "n" => self.confirm_new_project(window, cx),
+                "s" if key.modifiers.shift => self.save(Save::ProjectAs, window, cx),
                 "s" => self.save(Save::Project, window, cx),
                 "o" if key.modifiers.shift => self.open_dialog(Open::Media, window, cx),
                 "o" => self.open_dialog(Open::Project, window, cx),
