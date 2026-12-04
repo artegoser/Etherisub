@@ -32,6 +32,7 @@ struct Api {
     renderer_init: unsafe extern "C" fn(Object) -> Object,
     renderer_done: unsafe extern "C" fn(Object),
     set_frame_size: unsafe extern "C" fn(Object, c_int, c_int),
+    set_storage_size: unsafe extern "C" fn(Object, c_int, c_int),
     set_extract_fonts: unsafe extern "C" fn(Object, c_int),
     set_fonts:
         unsafe extern "C" fn(Object, *const c_char, *const c_char, c_int, *const c_char, c_int),
@@ -71,6 +72,7 @@ impl Api {
                 renderer_init: *library.get(b"ass_renderer_init\0")?,
                 renderer_done: *library.get(b"ass_renderer_done\0")?,
                 set_frame_size: *library.get(b"ass_set_frame_size\0")?,
+                set_storage_size: *library.get(b"ass_set_storage_size\0")?,
                 set_extract_fonts: *library.get(b"ass_set_extract_fonts\0")?,
                 set_fonts: *library.get(b"ass_set_fonts\0")?,
                 read_memory: *library.get(b"ass_read_memory\0")?,
@@ -179,6 +181,7 @@ impl Renderer {
             let resize = self.size != dims;
             if resize {
                 (self.api.set_frame_size)(self.renderer.as_ptr(), dims.0, dims.1);
+                (self.api.set_storage_size)(self.renderer.as_ptr(), dims.0, dims.1);
                 self.size = dims;
             }
             let changed = script != self.script || self.track.is_none();
@@ -418,5 +421,34 @@ pub fn snapshot(project: &Project, time: f64) -> Project {
         cues,
         ass: project.ass.clone(),
         ..Project::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_unscaled_outline_uses_video_pixels() -> Result<()> {
+        let Ok(mut renderer) = Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let fixture = tempfile::Builder::new().suffix(".ass").tempfile()?;
+        std::fs::write(
+            fixture.path(),
+            concat!(
+                "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n",
+                "ScaledBorderAndShadow: no\n[Events]\n",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+                "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,",
+                "{\\an7\\pos(100,50)\\p1\\bord6\\shad0}m 0 0 l 30 0 30 20 0 20\n",
+            ),
+        )?;
+        let (project, _) = formats::read(fixture.path())?;
+        renderer.render(&project, 0.0, (960, 540))?;
+        let overlay = renderer.overlay().context("Render ASS drawing")?;
+        assert!(overlay.hits(295, 175, 0));
+        assert!(!overlay.hits(291, 175, 0));
+        Ok(())
     }
 }
