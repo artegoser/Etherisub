@@ -18,7 +18,7 @@ use custom_theme::ThemeDraft;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Settings {
+pub(super) struct Settings {
     theme: ThemeSelection,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     custom_themes: Vec<CustomTheme>,
@@ -81,11 +81,14 @@ fn settings_path() -> Option<PathBuf> {
     Some(config_dir()?.join("etherisub").join("settings.json"))
 }
 
-pub(super) fn init(cx: &mut App) {
-    let settings = settings_path()
+pub(super) fn load() -> Settings {
+    settings_path()
         .as_deref()
         .map(read_settings)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+pub(super) fn init(settings: Settings, cx: &mut App) {
     settings.style().apply(cx);
     cx.set_global(settings);
 }
@@ -154,6 +157,7 @@ impl Editor {
                 SettingsView {
                     focus,
                     error: None,
+                    saving: false,
                     draft: None,
                     scroll: ScrollHandle::new(),
                     scroll_thumb: ScrollThumb::default(),
@@ -171,6 +175,7 @@ impl Editor {
 struct SettingsView {
     focus: FocusHandle,
     error: Option<String>,
+    saving: bool,
     draft: Option<ThemeDraft>,
     scroll: ScrollHandle,
     scroll_thumb: ScrollThumb,
@@ -392,31 +397,50 @@ impl SettingsView {
         self.scroll.set_offset(Point::default());
     }
 
-    fn commit_settings(&mut self, settings: Settings, cx: &mut Context<Self>) -> bool {
-        let result = settings_path()
-            .context("No settings directory is available")
-            .and_then(|path| save_settings(&path, &settings));
-        match result {
-            Ok(()) => {
-                settings.style().apply(cx);
-                cx.set_global(settings);
-                self.error = None;
-                cx.notify();
-                true
-            }
-            Err(error) => {
-                self.error = Some(format!("Couldn’t save the theme. {error:#}."));
-                cx.notify();
-                false
-            }
+    fn commit_settings(
+        &mut self,
+        settings: Settings,
+        close_draft: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
         }
+        self.saving = true;
+        self.error = None;
+        let task = cx.background_spawn(async move {
+            let result = settings_path()
+                .context("No settings directory is available")
+                .and_then(|path| save_settings(&path, &settings));
+            (settings, result)
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let (settings, result) = task.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.saving = false;
+                match result {
+                    Ok(()) => {
+                        settings.style().apply(cx);
+                        cx.set_global(settings);
+                        if close_draft {
+                            view.cancel_edit(window, cx);
+                        }
+                    }
+                    Err(error) => view.error = Some(format!("Couldn’t save the theme. {error:#}.")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
-    fn select_theme(&mut self, choice: ThemeSelection, cx: &mut Context<Self>) {
+    fn select_theme(&mut self, choice: ThemeSelection, window: &Window, cx: &mut Context<Self>) {
         let mut settings = cx.global::<Settings>().clone();
         if settings.theme != choice {
             settings.theme = choice;
-            self.commit_settings(settings, cx);
+            self.commit_settings(settings, false, window, cx);
         }
     }
 
@@ -487,8 +511,8 @@ impl SettingsView {
             .when(selected, |row| {
                 row.child(icon("check").small().flex_none().text_color(rgb(p.accent)))
             })
-            .on_click(cx.listener(move |settings, _, _, cx| {
-                settings.select_theme(choice, cx);
+            .on_click(cx.listener(move |settings, _, window, cx| {
+                settings.select_theme(choice, window, cx);
             }))
     }
 }

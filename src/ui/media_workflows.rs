@@ -42,7 +42,7 @@ pub(super) struct MediaJob {
 }
 
 impl MediaJob {
-    fn new(description: &'static str) -> Self {
+    pub(super) fn new(description: &'static str) -> Self {
         Self {
             description,
             render_progress: None,
@@ -120,7 +120,11 @@ impl Editor {
         self.media_job = Some(MediaJob::new("Opening subtitle track…"));
         cx.notify();
         let path = source.clone();
-        let task = cx.background_spawn(async move { subtitle_tracks::extract(&path, track.index) });
+        let task = cx.background_spawn(async move {
+            let (mut project, warnings) = subtitle_tracks::extract(&path, track.index)?;
+            project.separate_layer_overlaps();
+            Ok::<_, anyhow::Error>((project, warnings))
+        });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
@@ -139,7 +143,6 @@ impl Editor {
                                 project.height = info.height;
                             }
                         }
-                        project.separate_layer_overlaps();
                         project.speakers.extend(
                             editor
                                 .project

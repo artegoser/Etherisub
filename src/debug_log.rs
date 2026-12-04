@@ -1,11 +1,10 @@
-use std::fs::File;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 struct DebugLog {
-    file: Mutex<File>,
+    lines: mpsc::SyncSender<String>,
     started: Instant,
     heartbeat: AtomicU64,
 }
@@ -24,11 +23,19 @@ pub fn start() -> bool {
         .tempfile()
         .and_then(|log| log.keep().map_err(|error| error.error))
     {
-        Ok((file, path)) => {
+        Ok((mut file, path)) => {
+            let (lines, receive) = mpsc::sync_channel::<String>(256);
             let _ = LOG.set(DebugLog {
-                file: Mutex::new(file),
+                lines,
                 started: Instant::now(),
                 heartbeat: AtomicU64::new(0),
+            });
+            std::thread::spawn(move || {
+                for line in receive {
+                    if file.write_all(line.as_bytes()).is_err() {
+                        break;
+                    }
+                }
             });
             eprintln!("Etherisub debug log: {}", path.display());
             let previous = std::panic::take_hook();
@@ -47,15 +54,12 @@ pub fn start() -> bool {
 }
 
 pub fn event(name: &str, details: std::fmt::Arguments<'_>) {
-    if let Some(log) = LOG.get()
-        && let Ok(mut file) = log.file.lock()
-    {
-        let _ = writeln!(
-            file,
-            "[{:>8.3}s {:?}] {name} {details}",
+    if let Some(log) = LOG.get() {
+        let _ = log.lines.try_send(format!(
+            "[{:>8.3}s {:?}] {name} {details}\n",
             log.started.elapsed().as_secs_f64(),
             std::thread::current().id(),
-        );
+        ));
     }
 }
 

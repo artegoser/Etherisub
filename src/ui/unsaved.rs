@@ -62,7 +62,7 @@ impl Editor {
         let Some(confirmation) = self.unsaved.as_mut() else {
             return;
         };
-        if confirmation.saving || (self.embedded.is_some() && self.media_job.is_some()) {
+        if confirmation.saving || self.media_job.is_some() {
             return;
         }
         confirmation.saving = true;
@@ -129,7 +129,7 @@ impl Editor {
             Target::Close => "Save your changes before closing the editor.",
         };
         let saving = confirmation.saving;
-        let busy = self.embedded.is_some() && self.media_job.is_some();
+        let busy = self.media_job.is_some();
         modal_backdrop(corners).child(
             modal_panel(416.0, cx)
                 .id("unsaved")

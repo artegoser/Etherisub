@@ -159,29 +159,43 @@ impl Editor {
             };
             #[cfg(not(target_os = "linux"))]
             let result: Result<Option<PathBuf>> = picker.await;
+            let title = request.title;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let path =
+                        result.and_then(|path| apply_extension(path, request.output.as_ref()))?;
+                    Ok::<_, anyhow::Error>(path.map(|path| {
+                        if request.output.is_none() && !request.subtitles_only {
+                            path.canonicalize().unwrap_or(path)
+                        } else {
+                            path
+                        }
+                    }))
+                })
+                .await;
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.file_picker.take();
                 cx.notify();
-                let path =
-                    match result.and_then(|path| apply_extension(path, request.output.as_ref())) {
-                        Ok(path) => {
-                            debug_log::event(
-                                "file.picker.finish",
-                                format_args!("title={:?} result={path:?}", request.title),
-                            );
-                            path
-                        }
-                        Err(error) => {
-                            debug_log::event(
-                                "file.picker.failed",
-                                format_args!("title={:?} {error:#}", request.title),
-                            );
-                            let message = format!("{}: {error:#}", request.title);
-                            eprintln!("{message}");
-                            editor.report(message, cx);
-                            None
-                        }
-                    };
+                let path = match result {
+                    Ok(path) => {
+                        debug_log::event(
+                            "file.picker.finish",
+                            format_args!("title={title:?} result={path:?}"),
+                        );
+                        path
+                    }
+                    Err(error) => {
+                        debug_log::event(
+                            "file.picker.failed",
+                            format_args!("title={title:?} {error:#}"),
+                        );
+                        let message = format!("{title}: {error:#}");
+                        eprintln!("{message}");
+                        editor.report(message, cx);
+                        None
+                    }
+                };
                 finish(editor, path, window, cx);
             });
         }));

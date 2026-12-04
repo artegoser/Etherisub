@@ -258,9 +258,7 @@ impl SettingsView {
             settings.custom_themes.push(theme);
         }
         settings.theme = ThemeSelection::Custom { custom: id };
-        if self.commit_settings(settings, cx) {
-            self.cancel_edit(window, cx);
-        }
+        self.commit_settings(settings, true, window, cx);
     }
 
     fn delete_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,9 +270,7 @@ impl SettingsView {
         if settings.theme == (ThemeSelection::Custom { custom: id }) {
             settings.theme = ThemeSelection::default();
         }
-        if self.commit_settings(settings, cx) {
-            self.cancel_edit(window, cx);
-        }
+        self.commit_settings(settings, true, window, cx);
     }
 
     pub(super) fn theme_editor(

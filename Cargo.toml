@@ -9,6 +9,7 @@ static-ffmpeg = ["ffmpeg-next/static"]
 
 [dependencies]
 anyhow = "1"
+async-channel = "2"
 ciborium = "0.2.2"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.17"
@@ -25,6 +26,5 @@ unicode-segmentation = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["async-std", "raw_handle", "wayland"] }
-async-channel = "2"
 futures-lite = "2"
 raw-window-handle = "0.6"

@@ -1,5 +1,7 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -52,26 +54,70 @@ impl Pending {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Recovery {
+struct Store {
     root: Option<PathBuf>,
     session: Option<Session>,
+}
+
+type Job = Box<dyn FnOnce(&mut Store) + Send>;
+
+pub(super) struct Recovery {
+    worker: mpsc::Sender<Job>,
     last: Option<Draft>,
+    next_write: u64,
+    writing: Option<u64>,
     pending: Option<Pending>,
     pub open: bool,
+    restoring: bool,
     failed: bool,
 }
 
 impl Recovery {
-    pub fn new() -> Self {
+    pub fn new() -> (Self, JoinHandle<()>) {
         let root = settings::config_dir().map(|directory| directory.join("etherisub/recovery"));
-        let pending = root.as_deref().and_then(Self::newest);
-        let mut recovery = Self::default();
-        recovery.root = root;
-        recovery.pending = pending;
-        recovery
+        let pending = root.as_deref().and_then(Store::newest);
+        let (worker, receive) = mpsc::channel::<Job>();
+        let thread = std::thread::spawn(move || {
+            let mut store = Store {
+                root,
+                session: None,
+            };
+            for job in receive {
+                job(&mut store);
+            }
+        });
+        (
+            Self {
+                worker,
+                last: None,
+                next_write: 0,
+                writing: None,
+                pending,
+                open: false,
+                restoring: false,
+                failed: false,
+            },
+            thread,
+        )
     }
 
+    fn task<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Store) -> T + Send + 'static,
+    ) -> async_channel::Receiver<T> {
+        let (send, receive) = async_channel::bounded(1);
+        let _ = self.worker.send(Box::new(move |store| {
+            let _ = send.try_send(work(store));
+        }));
+        receive
+    }
+
+    pub fn available(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+impl Store {
     fn newest(root: &Path) -> Option<Pending> {
         let mut candidates: Vec<_> = fs::read_dir(root)
             .ok()?
@@ -104,18 +150,7 @@ impl Recovery {
         })
     }
 
-    pub fn available(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    fn save(&mut self, project: &Project, source: Option<&Path>) -> Result<()> {
-        if self
-            .last
-            .as_ref()
-            .is_some_and(|last| last.project == *project && last.source.as_deref() == source)
-        {
-            return Ok(());
-        }
+    fn save(&mut self, draft: &Draft) -> Result<()> {
         let root = self
             .root
             .as_deref()
@@ -124,20 +159,15 @@ impl Recovery {
             self.session = Some(Session::new(root)?);
         }
         let directory = self.session.as_ref().unwrap().dir.path();
-        let draft = Draft {
-            project: project.clone(),
-            source: source.map(Path::to_owned),
-        };
         let mut file = NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut file, &draft)?;
+        serde_json::to_writer(&mut file, draft)?;
         file.as_file().sync_all()?;
         file.persist(directory.join(CHECKPOINT))?;
-        self.last = Some(draft);
         Ok(())
     }
 
     fn clear(&mut self) -> Result<()> {
-        if let Some(session) = self.session.as_ref().filter(|_| self.last.is_some()) {
+        if let Some(session) = self.session.as_ref() {
             let result = fs::remove_file(session.dir.path().join(CHECKPOINT));
             if let Err(error) = result
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -145,12 +175,15 @@ impl Recovery {
                 return Err(error.into());
             }
         }
-        self.last = None;
         Ok(())
+    }
+
+    fn next(&self) -> Option<Pending> {
+        self.root.as_deref().and_then(Self::newest)
     }
 }
 
-impl Drop for Recovery {
+impl Drop for Store {
     fn drop(&mut self) {
         if let Some(Session { _lock, dir }) = self.session.take() {
             let keep = dir.path().join(CHECKPOINT).is_file();
@@ -176,21 +209,69 @@ impl Editor {
     }
 
     pub(super) fn discard_current_recovery(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.recovery.clear() {
-            self.report(format!("Could not clear recovery data: {error:#}"), cx);
+        let in_flight = self.recovery.writing.take().is_some();
+        let published = self.recovery.last.take().is_some();
+        if in_flight || published {
+            let task = self.recovery.task(Store::clear);
+            cx.spawn(async move |editor, cx| {
+                if let Ok(Err(error)) = task.recv().await {
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.report(format!("Could not clear recovery data: {error:#}"), cx);
+                    });
+                }
+            })
+            .detach();
         }
     }
 
     fn autosave(&mut self, cx: &mut Context<Self>) {
-        let result = if self.dirty {
-            let source = self
-                .path
-                .as_deref()
-                .or_else(|| self.embedded.as_ref().map(|track| track.path.as_path()));
-            self.recovery.save(&self.project, source)
-        } else {
-            self.recovery.clear()
+        if self.recovery.restoring {
+            return;
+        }
+        if !self.dirty {
+            self.discard_current_recovery(cx);
+            return;
+        }
+        let source = self
+            .path
+            .as_deref()
+            .or_else(|| self.embedded.as_ref().map(|track| track.path.as_path()));
+        if self.recovery.writing.is_some()
+            || self.recovery.last.as_ref().is_some_and(|last| {
+                last.project == self.project && last.source.as_deref() == source
+            })
+        {
+            return;
+        }
+        let draft = Draft {
+            project: self.project.clone(),
+            source: source.map(Path::to_owned),
         };
+        let id = self.recovery.next_write;
+        self.recovery.next_write += 1;
+        self.recovery.writing = Some(id);
+        let task = self.recovery.task(move |store| {
+            let result = store.save(&draft);
+            (draft, result)
+        });
+        cx.spawn(async move |editor, cx| {
+            let Ok((draft, result)) = task.recv().await else {
+                return;
+            };
+            let _ = editor.update(cx, |editor, cx| {
+                if editor.recovery.writing == Some(id) {
+                    editor.recovery.writing = None;
+                    if result.is_ok() {
+                        editor.recovery.last = Some(draft);
+                    }
+                    editor.report_autosave(result, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn report_autosave(&mut self, result: Result<()>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => self.recovery.failed = false,
             Err(error) if !std::mem::replace(&mut self.recovery.failed, true) => {
@@ -217,16 +298,29 @@ impl Editor {
     }
 
     fn discard_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = self.recovery.pending.take() {
-            if let Err(error) = pending.remove() {
-                self.report(format!("Could not discard recovery data: {error:#}"), cx);
-            }
-        }
-        self.recovery.pending = self.recovery.root.as_deref().and_then(Recovery::newest);
-        self.recovery.open = self.recovery.available();
-        if !self.recovery.open {
-            self.focus.focus(window);
-        }
+        let Some(pending) = self.recovery.pending.take() else {
+            return;
+        };
+        let task = self.recovery.task(move |store| {
+            let result = pending.remove();
+            (store.next(), result)
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let Ok((next, result)) = task.recv().await else {
+                return;
+            };
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                editor.recovery.pending = next;
+                if !editor.recovery.available() {
+                    editor.dismiss_recovery(window, cx);
+                }
+                if let Err(error) = result {
+                    editor.report(format!("Could not discard recovery data: {error:#}"), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -234,35 +328,73 @@ impl Editor {
         let Some(pending) = self.recovery.pending.take() else {
             return;
         };
-        let project = pending.draft.project.clone();
-        let source = pending.draft.source.clone();
-        if let Err(error) = self.recovery.save(&project, source.as_deref()) {
-            self.recovery.pending = Some(pending);
-            self.report(
-                format!("Could not preserve the recovered draft: {error:#}"),
-                cx,
-            );
-            return;
-        }
-        let remove_result = pending.remove();
-        self.recovery.pending = self.recovery.root.as_deref().and_then(Recovery::newest);
-        self.dismiss_recovery(window, cx);
-        let origin = source.or_else(|| project.media.clone()).unwrap_or_default();
-        self.install_project(project, origin, false, Vec::new(), window, cx);
-        self.path = None;
-        self.history.reset(&self.project, false);
-        self.dirty = true;
-        if let Err(error) = remove_result {
-            self.report(
-                format!("Project recovered. Could not clear the old draft: {error:#}"),
-                cx,
-            );
-        } else {
-            self.status(
-                "Recovered unsaved changes. Save the project to keep them.",
-                cx,
-            );
-        }
+        self.recovery.writing = None;
+        self.recovery.restoring = true;
+        let task = self.recovery.task(move |store| {
+            if let Err(error) = store.save(&pending.draft) {
+                return Err((pending, error));
+            }
+            let mut draft = Draft {
+                project: pending.draft.project.clone(),
+                source: pending.draft.source.clone(),
+            };
+            draft.project.separate_layer_overlaps();
+            let remove_result = pending.remove();
+            Ok((store.next(), draft, remove_result))
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let Ok(result) = task.recv().await else {
+                return;
+            };
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                editor.recovery.restoring = false;
+                match result {
+                    Ok((next, draft, remove_result)) => {
+                        editor.recovery.pending = next;
+                        editor.dismiss_recovery(window, cx);
+                        let origin = draft
+                            .source
+                            .clone()
+                            .or_else(|| draft.project.media.clone())
+                            .unwrap_or_default();
+                        editor.install_project(
+                            draft.project.clone(),
+                            origin,
+                            false,
+                            Vec::new(),
+                            window,
+                            cx,
+                        );
+                        editor.recovery.last = Some(draft);
+                        editor.path = None;
+                        editor.history.reset(&editor.project, false);
+                        editor.dirty = true;
+                        if let Err(error) = remove_result {
+                            editor.report(
+                                format!(
+                                    "Project recovered. Could not clear the old draft: {error:#}"
+                                ),
+                                cx,
+                            );
+                        } else {
+                            editor.status(
+                                "Recovered unsaved changes. Save the project to keep them.",
+                                cx,
+                            );
+                        }
+                    }
+                    Err((pending, error)) => {
+                        editor.recovery.pending = Some(pending);
+                        editor.report(
+                            format!("Could not preserve the recovered draft: {error:#}"),
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn close_with_recovery(
@@ -270,6 +402,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.recovery.restoring {
+            return false;
+        }
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
         self.finish_layer_edit(false, window, cx);
@@ -358,24 +493,29 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Project, Recovery};
+    use super::{Draft, Project, Store};
     use anyhow::Result;
 
     #[test]
     fn dirty_draft_survives_exit_and_open_sessions_are_ignored() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().to_owned();
-        let mut recovery = Recovery::default();
-        recovery.root = Some(path.clone());
+        let mut store = Store {
+            root: Some(path.clone()),
+            session: None,
+        };
         let mut project = Project::default();
         project.add(1.0, 3.0, "Draft");
-        recovery.save(&project, None)?;
-        assert!(Recovery::newest(&path).is_none());
-        drop(recovery);
-        let pending = Recovery::newest(&path).expect("closed session's draft");
+        store.save(&Draft {
+            project: project.clone(),
+            source: None,
+        })?;
+        assert!(Store::newest(&path).is_none());
+        drop(store);
+        let pending = Store::newest(&path).expect("closed session's draft");
         assert_eq!(pending.draft.project, project);
         pending.remove()?;
-        assert!(Recovery::newest(&path).is_none());
+        assert!(Store::newest(&path).is_none());
         Ok(())
     }
 }

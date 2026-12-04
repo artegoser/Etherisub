@@ -33,7 +33,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -65,7 +64,16 @@ const MIN_TIMELINE_HEIGHT: f32 = TIMELINE_HEADER_HEIGHT + 129.0;
 const MIN_PLAYER_HEIGHT: f32 = 165.0;
 
 pub fn run(path: Option<PathBuf>) {
+    let path = path.map(|path| {
+        if Format::from_path(&path).is_err() {
+            path.canonicalize().unwrap_or(path)
+        } else {
+            path
+        }
+    });
     let debug = debug_log::start();
+    let settings = settings::load();
+    let (recovery, recovery_worker) = recovery::Recovery::new();
     debug_log::event(
         "app.started",
         format_args!(
@@ -126,7 +134,7 @@ pub fn run(path: Option<PathBuf>) {
             }
 
             ass_source::init(cx);
-            settings::init(cx);
+            settings::init(settings, cx);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Etherisub".into()),
@@ -145,7 +153,7 @@ pub fn run(path: Option<PathBuf>) {
             };
             let result = cx.open_window(options, move |window, cx| {
                 window.set_rem_size(px(13.0));
-                let editor = cx.new(|cx| Editor::new(path, window, cx));
+                let editor = cx.new(|cx| Editor::new(path, recovery, window, cx));
                 cx.new(|cx| Root::new(editor, window, cx))
             });
             match result {
@@ -168,6 +176,7 @@ pub fn run(path: Option<PathBuf>) {
                 }
             }
         });
+    let _ = recovery_worker.join();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,7 +298,12 @@ struct Editor {
 }
 
 impl Editor {
-    fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: Option<PathBuf>,
+        recovery: recovery::Recovery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
         let inline_input = cx.new(|cx| inline_text::InlineInput::new(window, cx));
@@ -348,7 +362,7 @@ impl Editor {
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             dirty: false,
-            recovery: recovery::Recovery::new(),
+            recovery,
             selected: None,
             selected_layer: None,
             layer_edit: None,
@@ -413,14 +427,10 @@ impl Editor {
         };
         let recover_on_start = path.is_none();
         if let Some(path) = path {
-            let result = if Format::from_path(&path).is_ok() {
-                editor.load_project(path, window, cx)
+            if Format::from_path(&path).is_ok() {
+                editor.open_subtitle_path(path, window, cx);
             } else {
                 editor.load_media(path, true, window, cx);
-                Ok(())
-            };
-            if let Err(error) = result {
-                editor.report(error, cx);
             }
         }
         if recover_on_start {
@@ -1307,7 +1317,6 @@ impl Editor {
         self.camera = preview::Camera::default();
         self.preview_pan = None;
         debug_log::event("media.open.start", format_args!("path={path:?}"));
-        let path = path.canonicalize().unwrap_or(path);
         if self
             .embedded
             .as_ref()
@@ -1334,28 +1343,6 @@ impl Editor {
         }
     }
 
-    fn load_project(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        self.finish_inline(false, window, cx);
-        self.finish_layer_edit(false, window, cx);
-        let format = Format::from_path(&path)?;
-        let (project, warnings) = formats::read(&path)?;
-        self.discard_current_recovery(cx);
-        self.install_project(
-            project,
-            path,
-            format != Format::Project,
-            warnings,
-            window,
-            cx,
-        );
-        Ok(())
-    }
-
     fn install_project(
         &mut self,
         project: Project,
@@ -1378,7 +1365,6 @@ impl Editor {
         };
         self.timeline_drag = None;
         self.timeline_motion = Default::default();
-        self.project.separate_layer_overlaps();
         self.timeline_y = px(0.0);
         self.cue_list_rows.get_mut().take();
         self.cue_tools.reset(window, cx);
@@ -1443,6 +1429,9 @@ impl Editor {
     }
 
     fn open_dialog(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
+            return;
+        }
         debug_log::event(
             "file.open",
             format_args!(
@@ -1494,11 +1483,59 @@ impl Editor {
     }
 
     fn open_subtitle_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
-        if let Err(error) = self.load_project(path, window, cx) {
-            debug_log::event("subtitles.import.failed", format_args!("{error:#}"));
-            self.report(format!("{error:#}"), cx);
+        if self.media_job.is_some() {
+            return;
         }
+        self.finish_inline(false, window, cx);
+        self.finish_layer_edit(false, window, cx);
+        let current = self.project.clone();
+        debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
+        self.media_job = Some(media_workflows::MediaJob::new("Opening subtitles…"));
+        let task = cx.background_spawn(async move {
+            let result = Format::from_path(&path).and_then(|format| {
+                let (mut project, warnings) = formats::read(&path)?;
+                project.separate_layer_overlaps();
+                if format == Format::Project
+                    && let Some(media) = &mut project.media
+                {
+                    let linked = path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(&*media);
+                    *media = linked
+                        .canonicalize()
+                        .or_else(|_| std::path::absolute(&linked))
+                        .unwrap_or(linked);
+                }
+                Ok((project, format != Format::Project, warnings))
+            });
+            (path, result)
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let (path, result) = task.await;
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                editor.media_job = None;
+                cx.notify();
+                match result {
+                    Ok(_)
+                        if editor.project != current
+                            && editor.history.subtitles_dirty(&editor.project) =>
+                    {
+                        editor.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);
+                    }
+                    Ok((project, importing, warnings)) => {
+                        editor.discard_current_recovery(cx);
+                        editor.install_project(project, path, importing, warnings, window, cx);
+                    }
+                    Err(error) => {
+                        debug_log::event("subtitles.import.failed", format_args!("{error:#}"));
+                        editor.report(format!("{error:#}"), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn file_directory(&self, prefer_media: bool) -> PathBuf {
@@ -1517,6 +1554,9 @@ impl Editor {
     }
 
     fn save(&mut self, kind: Save, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
+            return;
+        }
         self.finish_cue_list_edit(false, window, cx);
         if matches!(kind, Save::Project) && self.embedded.is_some() {
             self.save_track(None, window, cx);
@@ -1525,8 +1565,7 @@ impl Editor {
         if matches!(kind, Save::Project)
             && let Some(path) = self.path.clone()
         {
-            self.write_project(path, kind, cx);
-            self.finish_confirmed_save(window, cx);
+            self.write_project(path, kind, window, cx);
             return;
         }
         let directory = self.file_directory(false);
@@ -1562,53 +1601,83 @@ impl Editor {
             cx,
             move |editor, path, window, cx| {
                 if let Some(path) = path {
-                    editor.write_project(path, kind, cx);
-                }
-                if matches!(kind, Save::Project) {
+                    editor.write_project(path, kind, window, cx);
+                } else if matches!(kind, Save::Project) {
                     editor.finish_confirmed_save(window, cx);
                 }
             },
         );
     }
 
-    fn write_project(&mut self, path: PathBuf, kind: Save, cx: &mut Context<Self>) {
+    fn write_project(
+        &mut self,
+        path: PathBuf,
+        kind: Save,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_job.is_some() {
+            self.finish_confirmed_save(window, cx);
+            return;
+        }
+        self.finish_inline(false, window, cx);
+        self.finish_history();
         let format = match kind {
             Save::Project => Format::Project,
             Save::Export(format) => format,
         };
-        let result = Format::from_path(&path).and_then(|actual| {
-            if actual != format {
-                return Err(anyhow!("Choose the file extension for the selected format"));
-            }
-            formats::write(&self.project, &path)
-        });
-        match result {
-            Ok(warnings) => {
-                if matches!(kind, Save::Project) {
-                    self.path = Some(path.clone());
-                    self.history.saved(&self.project);
-                    self.dirty = false;
-                    self.discard_current_recovery(cx);
-                }
-                let file = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                let mut message = format!(
-                    "{} {file}",
-                    if matches!(kind, Save::Project) {
-                        "Saved"
-                    } else {
-                        "Exported"
-                    }
+        let saving_project = matches!(kind, Save::Project);
+        let description = if saving_project {
+            "Saving project…"
+        } else {
+            "Exporting subtitles…"
+        };
+        self.media_job = Some(media_workflows::MediaJob::new(description));
+        let snapshot = self.project.clone();
+        let task = cx.background_spawn(async move {
+            let result = Format::from_path(&path).and_then(|actual| {
+                anyhow::ensure!(
+                    actual == format,
+                    "Choose the file extension for the selected format"
                 );
-                if !warnings.is_empty() {
-                    message.push_str(&format!(" · {}", warnings.join(" · ")));
+                formats::write(&snapshot, &path)
+            });
+            (path, snapshot, result)
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let (path, snapshot, result) = task.await;
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                editor.media_job = None;
+                match result {
+                    Ok(warnings) => {
+                        if saving_project {
+                            editor.path = Some(path.clone());
+                            editor.history.saved(&snapshot);
+                            editor.dirty = editor.history.dirty(&editor.project);
+                            if !editor.dirty {
+                                editor.discard_current_recovery(cx);
+                            }
+                        }
+                        let file = path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy();
+                        let verb = if saving_project { "Saved" } else { "Exported" };
+                        let mut message = format!("{verb} {file}");
+                        if !warnings.is_empty() {
+                            message.push_str(&format!(" · {}", warnings.join(" · ")));
+                        }
+                        editor.status(message, cx);
+                    }
+                    Err(error) => editor.report(format!("{error:#}"), cx),
                 }
-                self.status(message, cx);
-            }
-            Err(error) => self.report(format!("{error:#}"), cx),
-        }
+                if saving_project {
+                    editor.finish_confirmed_save(window, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn shortcuts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
