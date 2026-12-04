@@ -1,6 +1,6 @@
 mod motion;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) use motion::DragMotion;
 
@@ -26,6 +26,7 @@ const LANE: f32 = 21.0;
 const KEY_LANE: f32 = 18.0;
 const LAYER_NAME_SIZE: f32 = 11.0;
 const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
+const CUE_RANGE_HOLD: Duration = Duration::from_millis(200);
 
 pub(super) fn gutter_controls() -> Div {
     div()
@@ -334,6 +335,26 @@ fn clip_bounds_at(axis: Axis, clip: &Clip, row: f32) -> Bounds<Pixels> {
     )
 }
 
+fn trim_handles(
+    axis: Axis,
+    clip: &Clip,
+    bounds: Bounds<Pixels>,
+) -> impl Iterator<Item = (i8, Bounds<Pixels>)> {
+    let width = (bounds.size.width / 3.0).min(px(7.0));
+    [
+        (-1, clip.start, bounds.left()),
+        (1, clip.end, bounds.right() - width),
+    ]
+    .into_iter()
+    .filter(move |&(_, time, _)| (axis.view.start..=axis.view.end()).contains(&time))
+    .map(move |(edge, _, x)| {
+        (
+            edge,
+            Bounds::new(point(x, bounds.top()), size(width, bounds.size.height)),
+        )
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Range {
     min: f64,
@@ -415,11 +436,16 @@ pub(super) struct CueRangeDrag {
     start: f64,
     end: f64,
     layer: i32,
+    jump_to: Option<(u64, Instant)>,
 }
 
 impl CueRangeDrag {
-    fn update(&mut self, x: Pixels, project: &crate::model::Project) {
-        self.end = if (x - self.origin).abs() >= px(4.0) {
+    fn update(&mut self, x: Pixels, project: &Project, now: Instant) {
+        let drawing = match self.jump_to {
+            Some((_, pressed)) => now.duration_since(pressed) >= CUE_RANGE_HOLD,
+            None => (x - self.origin).abs() >= px(4.0),
+        };
+        self.end = if drawing {
             project.snap(
                 self.axis
                     .time(x.clamp(self.axis.start_x(), self.axis.end_x())),
@@ -728,6 +754,7 @@ fn vector_color(p: Palette, selected: bool) -> u32 {
 fn cue_rect(
     window: &mut Window,
     cx: &mut App,
+    axis: Axis,
     bounds: Bounds<Pixels>,
     clip: &Clip,
     selected: bool,
@@ -755,6 +782,18 @@ fn cue_rect(
         return;
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        if selected {
+            for (_, handle) in trim_handles(axis, clip, bounds) {
+                let center = handle.center();
+                pixel_line(
+                    window,
+                    offset(center, 0.0, -3.0),
+                    offset(center, 0.0, 3.0),
+                    p.text,
+                    1.0,
+                );
+            }
+        }
         let at = point(bounds.left() + px(10.0), bounds.center().y);
         let color = if selected { p.text } else { p.muted };
         if clip.vector {
@@ -1090,6 +1129,12 @@ impl Editor {
         } else {
             None
         };
+        let jump_to = if pane == RangePane::Timeline {
+            self.cue_at(axis, event.position)
+                .map(|clip| (clip.id, Instant::now()))
+        } else {
+            None
+        };
         self.cue_range = Some(CueRangeDrag {
             pane,
             layer: layer.or(self.selected_layer).unwrap_or(0),
@@ -1097,6 +1142,7 @@ impl Editor {
             origin,
             start,
             end: start,
+            jump_to,
         });
         cx.stop_propagation();
         cx.notify();
@@ -1105,7 +1151,7 @@ impl Editor {
     pub(super) fn move_cue_range(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if let Some(range) = &mut self.cue_range {
             if event.pressed_button == Some(MouseButton::Left) {
-                range.update(event.position.x, &self.project);
+                range.update(event.position.x, &self.project, Instant::now());
             } else {
                 self.cue_range = None;
             }
@@ -1120,7 +1166,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(mut range) = self.cue_range.take() {
-            range.update(x, &self.project);
+            let now = Instant::now();
+            range.update(x, &self.project, now);
             if range.start != range.end {
                 let id = self.project.add_layer_cue(
                     range.start.min(range.end),
@@ -1130,6 +1177,10 @@ impl Editor {
                 );
                 self.select(id, false, window, cx);
                 self.note_change(cx);
+            } else if let Some((id, pressed)) = range.jump_to
+                && now.duration_since(pressed) < CUE_RANGE_HOLD
+            {
+                self.select(id, true, window, cx);
             }
         }
     }
@@ -1317,6 +1368,10 @@ impl Editor {
         let view = self.view;
         let time = self.time;
         let selected = self.cue().cloned();
+        let trim_clip = selected
+            .as_ref()
+            .and_then(|cue| visible.iter().find(|clip| clip.id == cue.id))
+            .cloned();
         let has_cue = selected.is_some();
         let key_lanes = selected
             .as_ref()
@@ -1380,6 +1435,13 @@ impl Editor {
                         viewport_state.set(viewport);
                         state.set(bounds);
                         let axis = Axis::new(view, bounds).with_lanes(lane, layout_rows, key_lanes);
+                        let trim_hitboxes: Vec<_> = trim_clip
+                            .iter()
+                            .flat_map(|clip| trim_handles(axis, clip, clip_bounds(axis, clip)))
+                            .map(|(_, bounds)| bounds.intersect(&viewport))
+                            .filter(|bounds| bounds.size.height > px(0.0))
+                            .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                            .collect();
                         let rename = rename.map(|(_, row, mut field)| {
                             let header = Bounds::new(
                                 point(bounds.left(), axis.y(row * lane)),
@@ -1399,9 +1461,15 @@ impl Editor {
                             });
                             (field, mask)
                         });
-                        (axis, viewport, rename)
+                        (axis, viewport, rename, trim_hitboxes)
                     },
-                    move |_, (axis, viewport, rename), window, cx| {
+                    move |_, (axis, viewport, rename, trim_hitboxes), window, cx| {
+                        for hitbox in trim_hitboxes {
+                            window.set_cursor_style(CursorStyle::ResizeLeftRight, &hitbox);
+                        }
+                        if matches!(drag, Some(TimelineDrag::Clip { edge: -1 | 1, .. })) {
+                            window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                        }
                         if matches!(
                             drag,
                             Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
@@ -1622,6 +1690,7 @@ impl Editor {
                                                 cue_rect(
                                                     window,
                                                     cx,
+                                                    axis,
                                                     clip_bounds_at(axis, clip, position_of(clip)),
                                                     clip,
                                                     false,
@@ -1642,6 +1711,7 @@ impl Editor {
                                                 cue_rect(
                                                     window,
                                                     cx,
+                                                    axis,
                                                     clip_bounds_at(axis, clip, row),
                                                     clip,
                                                     true,
@@ -1657,7 +1727,7 @@ impl Editor {
                                                 .map_or(clip.lane as f32, |(_, row)| row);
                                             let bounds = clip_bounds_at(axis, clip, row);
                                             if *allowed {
-                                                cue_rect(window, cx, bounds, clip, true);
+                                                cue_rect(window, cx, axis, bounds, clip, true);
                                             } else {
                                                 window.paint_quad(quad(
                                                     snap_bounds(window, bounds),
@@ -1998,7 +2068,7 @@ impl Editor {
                             self.timeline_motion
                                 .commit_new_row(new_layer == NewLayer::Above, Instant::now());
                         }
-                        self.seek(draft.start, window, cx);
+                        self.inspector.sync(self.cue(), self.time, true, window, cx);
                     } else if let Some(row) =
                         self.project.layer_ids().iter().position(|&id| id == layer)
                     {
@@ -2010,6 +2080,20 @@ impl Editor {
             }
             cx.notify();
         }
+    }
+
+    pub(super) fn release_timeline_drag(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(drag @ TimelineDrag::Clip { .. }) = self.timeline_drag
+            && drag.button() == event.button
+        {
+            self.update_timeline_drag(drag, event.position, window, cx);
+        }
+        self.finish_timeline_drag(event.button, window, cx);
     }
 
     fn timeline_down(
@@ -2153,19 +2237,13 @@ impl Editor {
                 }
             }
         } else if let Some(clip) = self.cue_at(axis, at) {
-            let from = axis.x(clip.start);
-            let to = axis.x(clip.end);
-            let edge = if (at.x - from).abs() < px(6.0) {
-                -1
-            } else if (at.x - to).abs() < px(6.0) {
-                1
-            } else {
-                0
-            };
+            let edge = trim_handles(axis, &clip, clip_bounds(axis, &clip))
+                .find_map(|(edge, bounds)| contains(bounds, at).then_some(edge))
+                .unwrap_or(0);
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
             }
-            self.select(clip.id, true, window, cx);
+            self.select(clip.id, false, window, cx);
             self.timeline_drag = Some(TimelineDrag::Clip {
                 id: clip.id,
                 start: clip.start,
@@ -2200,7 +2278,16 @@ impl Editor {
             self.finish_history();
             return;
         }
-        let position = event.position;
+        self.update_timeline_drag(drag, event.position, window, cx);
+    }
+
+    fn update_timeline_drag(
+        &mut self,
+        drag: TimelineDrag,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let bounds = if matches!(drag, TimelineDrag::Scrub(_)) {
             self.ruler_bounds.get()
         } else {
@@ -2276,9 +2363,7 @@ impl Editor {
                     }
                 };
                 let layers = self.project.layer_ids();
-                let (target, new_layer) = if edge == 0
-                    && (previous.is_some() || (position.y - press_y).abs() >= px(4.0))
-                {
+                let (target, new_layer) = if edge == 0 && (position.y - press_y).abs() >= px(4.0) {
                     self.clip_target(
                         axis,
                         position.y,

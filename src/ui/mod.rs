@@ -1335,7 +1335,7 @@ impl Editor {
             format_args!("{button:?} at {:?}", event.position),
         );
         self.finish_preview_pan(button, cx);
-        self.finish_timeline_drag(button, window, cx);
+        self.release_timeline_drag(event, window, cx);
         if button == MouseButton::Left {
             self.finish_property_scrub(cx);
             self.finish_cue_range(event.position.x, window, cx);
