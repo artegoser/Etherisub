@@ -1,7 +1,7 @@
 mod catalog;
 mod content;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use self::catalog::Catalog;
 use self::content::Part;
 use super::ass::EVENT_FIELDS;
+use crate::model::track_tools::CueStyle;
 use crate::model::{AssEvent, Cue, Layout, Placement, Project, Property, Track, timecode};
 
 const MAGIC: &[u8; 4] = b"ETHS";
@@ -27,6 +28,10 @@ struct Subtitles {
     cues: Vec<Subtitle>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layers: BTreeMap<i32, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    speakers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    shared_styles: BTreeMap<String, CueStyle>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +53,8 @@ struct Subtitle {
     reset_placement: Option<Placement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     style: Option<StyleBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_style: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +153,7 @@ impl Subtitle {
             appearance,
             reset_placement: cue.original_placement.clone(),
             style,
+            shared_style: cue.style.clone(),
         }
     }
 
@@ -155,6 +163,7 @@ impl Subtitle {
         cue.layer = self.layer;
         cue.source_layer = self.source_layer;
         cue.layout.actor = self.author;
+        cue.style = self.shared_style;
         cue.layout.effect = self.effect;
         cue.original_placement = self.reset_placement;
         self.appearance.apply(&mut cue);
@@ -231,6 +240,8 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<()> {
         catalog: project.ass.as_deref().map(Catalog::from_document),
         cues: project.cues.iter().map(Subtitle::from_cue).collect(),
         layers: project.layers.clone(),
+        speakers: project.speakers.clone(),
+        shared_styles: project.styles.clone(),
     };
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
@@ -268,6 +279,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         fps: subtitles.fps,
         cues,
         layers: subtitles.layers,
+        speakers: subtitles.speakers,
+        styles: subtitles.shared_styles,
         ass,
         ..Project::default()
     };

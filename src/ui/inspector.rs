@@ -646,16 +646,22 @@ impl Editor {
                     false
                 }
             }
-            Field::Actor | Field::Effect => {
-                if let Some(cue) = self.cue_mut() {
-                    let text = match field {
-                        Field::Actor => &mut cue.layout.actor,
-                        _ => &mut cue.layout.effect,
-                    };
-                    if *text != value.trim() {
-                        *text = value.trim().to_owned();
-                        self.note_change(cx);
-                    }
+            Field::Actor => {
+                if let Some(id) = self.selected
+                    && self
+                        .project
+                        .set_speaker(&std::collections::BTreeSet::from([id]), value)
+                {
+                    self.note_change(cx);
+                }
+                false
+            }
+            Field::Effect => {
+                if let Some(cue) = self.cue_mut()
+                    && cue.layout.effect != value.trim()
+                {
+                    cue.layout.effect = value.trim().to_owned();
+                    self.note_change(cx);
                 }
                 false
             }
@@ -979,11 +985,18 @@ impl Editor {
                             self.numeric_field(Field::Layer, "scrub-layer", cx),
                             p,
                         ))
-                        .child(labeled_input(
-                            "Speaker",
-                            self.inspector.input(Field::Actor),
-                            p,
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap(px(4.0))
+                                .child(div().flex_1().min_w_0().child(labeled_input(
+                                    "Speaker",
+                                    self.inspector.input(Field::Actor),
+                                    p,
+                                )))
+                                .child(self.choose_speaker(cx)),
+                        )
                         .child(labeled_input(
                             "Event effect",
                             self.inspector.input(Field::Effect),

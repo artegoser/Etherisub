@@ -3,6 +3,7 @@ mod ass_source;
 mod audio_timeline;
 mod color_input;
 mod cue_list;
+mod cue_tools;
 mod drawing;
 mod file_picker;
 mod history;
@@ -224,6 +225,7 @@ struct Editor {
     cue_list_rows: RefCell<Option<Rc<[cue_list::CueRow]>>>,
     cue_list_follow: cue_list::CueFollow,
     cue_list_edit: Option<cue_list::CueListEdit>,
+    cue_tools: cue_tools::CueTools,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -343,6 +345,7 @@ impl Editor {
             cue_list_rows: RefCell::default(),
             cue_list_follow: Default::default(),
             cue_list_edit: None,
+            cue_tools: cue_tools::CueTools::new(window, cx),
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
@@ -517,6 +520,7 @@ impl Editor {
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.cue_tools.clear_selection();
         self.selected_layer = None;
         self.loop_cue = false;
         self.key = None;
@@ -1327,6 +1331,7 @@ impl Editor {
         self.project.separate_layer_overlaps();
         self.timeline_y = px(0.0);
         self.cue_list_rows.get_mut().take();
+        self.cue_tools.reset(window, cx);
         self.path = (!importing).then_some(path);
         self.embedded = None;
         self.dirty = importing;
@@ -1670,6 +1675,7 @@ impl Editor {
             }
             match key.key.as_str() {
                 "s" => self.save(Save::Project, window, cx),
+                "f" => self.open_cue_find(window, cx),
                 "o" if key.modifiers.shift => self.open_dialog(Open::Media, window, cx),
                 "o" => self.open_dialog(Open::Project, window, cx),
                 "," => self.open_settings(window, cx),

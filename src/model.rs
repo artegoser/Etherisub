@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod cue_tools;
 mod layers;
+pub(crate) mod track_tools;
 pub mod vector;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -470,6 +471,8 @@ pub struct Cue {
     pub strike: bool,
     #[serde(default)]
     pub layout: Layout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     #[serde(default)]
     pub tracks: std::collections::BTreeMap<Property, Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -560,6 +563,7 @@ impl Cue {
             underline: false,
             strike: false,
             layout: Layout::default(),
+            style: None,
             tracks: Default::default(),
             ass_event: None,
             original_placement: None,
@@ -781,6 +785,10 @@ pub struct Project {
     pub cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layers: std::collections::BTreeMap<i32, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub speakers: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub styles: std::collections::BTreeMap<String, track_tools::CueStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ass: Option<Arc<AssDocument>>,
 }
@@ -795,6 +803,8 @@ impl Default for Project {
             media: None,
             cues: Vec::new(),
             layers: Default::default(),
+            speakers: Default::default(),
+            styles: Default::default(),
             ass: None,
         }
     }

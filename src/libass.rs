@@ -412,13 +412,11 @@ pub fn snapshot(project: &Project, time: f64) -> Project {
         })
         .collect();
     Project {
-        version: project.version,
         width: project.width,
         height: project.height,
         fps: project.fps,
         cues,
-        layers: Default::default(),
-        media: None,
         ass: project.ass.clone(),
+        ..Project::default()
     }
 }

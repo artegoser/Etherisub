@@ -58,11 +58,19 @@ impl History {
 
     pub fn subtitles_dirty(&self, project: &Project) -> bool {
         self.saved.as_ref().map_or_else(
-            || !project.cues.is_empty() || !project.layers.is_empty() || project.ass.is_some(),
+            || {
+                !project.cues.is_empty()
+                    || !project.layers.is_empty()
+                    || project.ass.is_some()
+                    || !project.speakers.is_empty()
+                    || !project.styles.is_empty()
+            },
             |saved| {
                 saved.cues != project.cues
                     || saved.layers != project.layers
                     || saved.ass != project.ass
+                    || saved.speakers != project.speakers
+                    || saved.styles != project.styles
             },
         )
     }

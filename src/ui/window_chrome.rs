@@ -118,7 +118,7 @@ fn menu_trigger(
         )
 }
 
-fn menu_item(
+pub(super) fn menu_item(
     target: &WeakEntity<Editor>,
     label: impl Into<SharedString>,
     run: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
@@ -338,6 +338,7 @@ impl Editor {
         let p = palette(cx);
         let editor = cx.entity().downgrade();
         let file = editor.clone();
+        let edit_menu = cx.entity().downgrade();
         let edit_focus = self.focus.clone();
         let project = editor.clone();
         let tracks = self.info.as_ref().map(|info| info.subtitles.clone());
@@ -433,6 +434,12 @@ impl Editor {
                         menu.action_context(edit_focus.clone())
                             .menu("Undo", Box::new(Undo))
                             .menu("Redo", Box::new(Redo))
+                            .separator()
+                            .item(menu_item(
+                                &edit_menu,
+                                "Find / Replace…",
+                                Editor::open_cue_find,
+                            ))
                     }))
                     .child(menu_trigger(
                         "main-project",
@@ -450,7 +457,12 @@ impl Editor {
                                         Editor::open_ass_source,
                                     )
                                     .icon(icon("file-text")),
-                                );
+                                )
+                                .item(menu_item(
+                                    &project,
+                                    "Check subtitles",
+                                    Editor::review_cue_issues,
+                                ));
                             if let Some(tracks) =
                                 tracks.as_ref().filter(|tracks| !tracks.is_empty())
                             {

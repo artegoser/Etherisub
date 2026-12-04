@@ -18,7 +18,10 @@ pub(super) struct CueRow {
     id: u64,
     duration: f64,
     speaker: SharedString,
+    layer: i32,
+    search_text: SharedString,
     text: SharedString,
+    issues: Option<SharedString>,
 }
 
 #[derive(Default)]
@@ -169,6 +172,7 @@ impl Editor {
             .cue_list_rows
             .borrow_mut()
             .get_or_insert_with(|| {
+                let mut issues = self.project.cue_issues();
                 self.project
                     .sorted()
                     .into_iter()
@@ -176,19 +180,51 @@ impl Editor {
                         id: cue.id,
                         duration: cue.end - cue.start,
                         speaker: cue.layout.actor.clone().into(),
+                        layer: cue.layer,
+                        search_text: if cue.shape.is_none() {
+                            cue.text.clone().into()
+                        } else {
+                            "".into()
+                        },
                         text: crate::formats::ass_drawing::display_text(cue)
                             .replace('\n', " ")
                             .into(),
+                        issues: issues
+                            .remove(&cue.id)
+                            .map(|issues| issues.join(" · ").into()),
                     })
                     .collect()
             })
             .clone();
+        let find = self.cue_tools.find.read(cx).value();
+        let indexes: std::rc::Rc<[usize]> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.search_text.contains(find.as_ref())
+                    && self
+                        .cue_tools
+                        .speaker
+                        .as_deref()
+                        .is_none_or(|name| name == row.speaker.as_ref())
+                    && self.cue_tools.layer.is_none_or(|layer| layer == row.layer)
+                    && (!self.cue_tools.issues_only || row.issues.is_some())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.cue_tools.visible = indexes.iter().map(|&index| rows[index].id).collect();
+        self.cue_tools
+            .selected
+            .retain(|id| rows.iter().any(|row| row.id == *id));
+        let multi = self.cue_tools.selected.clone();
         let p = palette(cx);
         let corner = radii(cx).compact;
         let selected = self.selected;
         let selected_row = selected.and_then(|id| {
-            rows.iter()
-                .position(|cue| cue.id == id)
+            self.cue_tools
+                .visible
+                .iter()
+                .position(|&cue| cue == id)
                 .map(|index| (id, index))
         });
         self.follow_cue_in_list(selected_row, window);
@@ -229,16 +265,20 @@ impl Editor {
                     this.clear_cue_selection(cx);
                 }),
             )
+            .child(self.cue_tools_bar(cx))
             .child(columns)
-            .when(rows.is_empty(), |element| {
-                element.child(
-                    div()
-                        .p(px(13.0))
-                        .text_color(rgb(p.muted))
-                        .child("No subtitle cues"),
-                )
+            .when(indexes.is_empty(), |element| {
+                element.child(div().p(px(13.0)).text_color(rgb(p.muted)).child(
+                    if rows.is_empty() {
+                        "No subtitle cues"
+                    } else if self.cue_tools.issues_only {
+                        "No matching issues"
+                    } else {
+                        "No matching cues"
+                    },
+                ))
             })
-            .when(!rows.is_empty(), |element| {
+            .when(!indexes.is_empty(), |element| {
                 let editor = cx.entity().downgrade();
                 let scrolling = editor.clone();
                 let manual_scroll = move |cx: &mut App| {
@@ -249,7 +289,7 @@ impl Editor {
                         }
                     });
                 };
-                let list = uniform_list("cues", rows.len(), move |range, _, _| {
+                let list = uniform_list("cues", indexes.len(), move |range, _, _| {
                     range
                         .map(|i| {
                             let CueRow {
@@ -257,9 +297,15 @@ impl Editor {
                                 duration,
                                 speaker,
                                 text,
-                            } = &rows[i];
+                                issues,
+                                ..
+                            } = &rows[indexes[i]];
                             let id = *id;
-                            let selected = Some(id) == selected;
+                            let selected = if multi.is_empty() {
+                                Some(id) == selected
+                            } else {
+                                multi.contains(&id)
+                            };
                             let edit = editing.as_ref().filter(|(active, _)| *active == id);
                             let color = if selected {
                                 p.selected()
@@ -300,11 +346,12 @@ impl Editor {
                                 .when(edit.is_none(), |row| {
                                     row.on_click(move |event, window, cx| {
                                         let _ = editor.update(cx, |editor, cx| {
-                                            if event.click_count() > 1 {
+                                            if event.click_count() > 1
+                                                && event.modifiers() == Modifiers::default()
+                                            {
                                                 editor.edit_cue_in_list(id, window, cx);
                                             } else {
-                                                editor.focus.focus(window);
-                                                editor.select(id, true, window, cx);
+                                                editor.click_cue_row(id, event, window, cx);
                                             }
                                         });
                                     })
@@ -326,6 +373,23 @@ impl Editor {
                                         .child(speaker.clone()),
                                 )
                                 .child(reading_speed_cell(id, text, *duration, p, corner))
+                                .when_some(issues.clone(), |row, details| {
+                                    row.child(
+                                        div()
+                                            .id(("cue-issue", id))
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(rgb(p.playhead))
+                                            .child("Review")
+                                            .tooltip(move |_, cx| {
+                                                let details = details.clone();
+                                                cx.new(|_| {
+                                                    gpui_component::tooltip::Tooltip::new(details)
+                                                })
+                                                .into()
+                                            }),
+                                    )
+                                })
                                 .child(div().flex_1().min_w_0().when_else(
                                     edit.is_some(),
                                     |cell| {
