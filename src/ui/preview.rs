@@ -538,14 +538,8 @@ impl Editor {
                                 );
                             }
                             if let Some(overlay) = overlay {
-                                if let Some((image, bounds)) = overlay {
-                                    let _ = window.paint_image(
-                                        bounds,
-                                        Corners::default(),
-                                        image,
-                                        0,
-                                        false,
-                                    );
+                                if let Some(overlay) = overlay {
+                                    overlay.paint(&overlay.image, window);
                                     if let Some(inverted) = inverted {
                                         let highlight = mix(p.accent, 0xffffff, 75);
                                         for selection in &selection {
@@ -553,15 +547,7 @@ impl Editor {
                                             fill_rect(window, selection, rgb(highlight));
                                             window.with_content_mask(
                                                 Some(ContentMask { bounds: selection }),
-                                                |window| {
-                                                    let _ = window.paint_image(
-                                                        bounds,
-                                                        Corners::default(),
-                                                        inverted.clone(),
-                                                        0,
-                                                        false,
-                                                    );
-                                                },
+                                                |window| overlay.paint(&inverted, window),
                                             );
                                         }
                                     }
