@@ -10,7 +10,7 @@ use super::inspector_font::FontPicker;
 use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
-use super::{Editor, MONO, button, button_label, icon};
+use super::{Editor, MONO, button, button_label, icon, icon_button};
 use crate::formats::{
     ass_drawing,
     ass_inline::{self, Emphasis},
@@ -44,7 +44,6 @@ pub(super) enum Field {
     ShapeWidth,
     ShapeHeight,
     ShapeBaseline,
-    Actor,
     Effect,
     Value(Property),
 }
@@ -191,7 +190,6 @@ impl Inspector {
             Field::ShapeWidth,
             Field::ShapeHeight,
             Field::ShapeBaseline,
-            Field::Actor,
             Field::Effect,
         ]
         .into_iter()
@@ -221,8 +219,6 @@ impl Inspector {
                             .multi_line(true)
                             .rows(4)
                             .placeholder("Enter subtitle text")
-                    } else if field == Field::Actor {
-                        state.placeholder("Enter a speaker name")
                     } else {
                         state
                     }
@@ -380,7 +376,7 @@ impl Inspector {
         let Some(cue) = cue else { return };
         for (field, input) in &self.inputs {
             if !force
-                && (matches!(field, Field::Text | Field::Actor | Field::Effect)
+                && (matches!(field, Field::Text | Field::Effect)
                     || input.read(cx).focus_handle(cx).is_focused(window))
             {
                 continue;
@@ -389,7 +385,6 @@ impl Inspector {
                 Field::Text => cue.text.clone(),
                 Field::Start => timecode(cue.start, '.', 3),
                 Field::End => timecode(cue.end, '.', 3),
-                Field::Actor => cue.layout.actor.clone(),
                 Field::Effect => cue.layout.effect.clone(),
                 _ => unreachable!("number field used as text"),
             };
@@ -648,16 +643,6 @@ impl Editor {
                     false
                 }
             }
-            Field::Actor => {
-                if let Some(id) = self.selected
-                    && self
-                        .project
-                        .set_speaker(&std::collections::BTreeSet::from([id]), value)
-                {
-                    self.note_change(cx);
-                }
-                false
-            }
             Field::Effect => {
                 if let Some(cue) = self.cue_mut()
                     && cue.layout.effect != value.trim()
@@ -753,10 +738,28 @@ impl Editor {
                     .when_some(selected, |header, cue| {
                         header.child(
                             div()
-                                .text_color(rgb(p.muted))
-                                .font_family(MONO)
-                                .text_size(px(11.0))
-                                .child(format!("Cue {}", cue.id)),
+                                .flex()
+                                .gap(px(6.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_color(rgb(p.muted))
+                                        .font_family(MONO)
+                                        .text_size(px(11.0))
+                                        .child(format!("Cue {}", cue.id)),
+                                )
+                                .child(icon_button(
+                                    "record",
+                                    "circle-dot",
+                                    "Auto-key",
+                                    self.auto_key,
+                                    true,
+                                    cx.listener(|editor, _, _, cx| {
+                                        editor.auto_key = !editor.auto_key;
+                                        cx.notify();
+                                    }),
+                                    cx,
+                                )),
                         )
                     }),
             )
@@ -979,14 +982,10 @@ impl Editor {
             .child(
                 div()
                     .flex()
-                    .items_end()
+                    .flex_col()
                     .gap(px(4.0))
-                    .child(div().flex_1().min_w_0().child(labeled_input(
-                        "Speaker",
-                        self.inspector.input(Field::Actor),
-                        p,
-                    )))
-                    .child(self.choose_speaker(cx)),
+                    .child(field_label("Speaker", p))
+                    .child(self.speaker_select(false, cx)),
             )
             .child(
                 section_break(p).child(self.details(Details::Cue, "Cue details", cx, |cx| {

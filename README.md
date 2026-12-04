@@ -96,13 +96,15 @@ Run the Rust tests with `cargo test --locked`. On Linux, use `./tests/desktop-is
 
 Use **Cue list → Find / Replace** to search dialogue or filter by speaker and layer. In **Batch edit**, use Ctrl-click (Cmd-click on macOS) or Shift-click to select multiple cues. Enter a signed offset in milliseconds and choose whether to shift the selection, the entire track, or cues starting from the playhead.
 
-Enter a name in **Properties → Caption → Speaker** to add it to the project’s speaker list. Choose a saved name from **Choose speaker…**. To share typography and appearance across cues, name the current cue’s style in **Batch edit**, choose **Save / update style**, and apply that style to other cues. Saving the same style name updates linked cues while preserving their keyframed properties.
+Open the **Speaker** field in **Properties → Caption** to choose a project speaker. Choose **Add speaker…** to enter a new name. To share typography and appearance across cues, name the current cue’s style in **Batch edit**, choose **Save / update style**, and apply that style to other cues. Saving the same style name updates linked cues while preserving their keyframed properties.
 
 Before export, choose **Project → Check subtitles** to review timing, overlaps, and readability. Etherisub keeps a local recovery draft of unsaved changes and offers to recover it after an unexpected exit.
 
 ### Embedded subtitle tracks
 
-Open the video and use **Project → New subtitle track** to start a fresh track. **Project → Add current as new … track** adds the current subtitles to the media, even when the file has no subtitle tracks. Use **Project → Subtitle tracks** to open an existing text track.
+Switch subtitle and audio tracks beside the timecode. Use the settings icon beside each selector to edit the selected track’s title, language, and default flag. Matroska and WebM also support the forced subtitle flag.
+
+Use **Project → New subtitle track** to start a fresh track. **Project → Add current as new … track** embeds the current subtitles, even when the file has no subtitle tracks. **Project → Add audio track** copies audio from a second file. Etherisub offers to save a copy if the media folder is read-only.
 
 Use **File → Export with embedded subtitles…** to keep the source file and write new media with a selectable track. MKV supports ASS, SubRip, and WebVTT tracks. MP4 and MOV use Timed Text, and WebM uses WebVTT. The destination must support the source audio and video codecs. Use MKV with ASS to carry rich subtitle styling.
 

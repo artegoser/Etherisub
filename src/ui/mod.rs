@@ -18,8 +18,10 @@ mod preview;
 mod recovery;
 mod scrolling;
 mod settings;
+mod speakers;
 mod theme;
 mod timeline;
+mod track_controls;
 mod unsaved;
 mod vector_preview;
 mod waveform;
@@ -214,6 +216,7 @@ struct Editor {
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
     mux_settings_open: bool,
+    track_settings: Option<track_controls::TrackSettings>,
     settings_window: Option<WindowHandle<Root>>,
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
@@ -238,6 +241,7 @@ struct Editor {
     cue_list_follow: cue_list::CueFollow,
     cue_list_edit: Option<cue_list::CueListEdit>,
     cue_tools: cue_tools::CueTools,
+    speakers: speakers::Speakers,
     view: View,
     view_transition: Option<(Instant, View, View)>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -336,6 +340,7 @@ impl Editor {
             render_prefs: Default::default(),
             render_settings_open: false,
             mux_settings_open: false,
+            track_settings: None,
             settings_window: None,
             file_picker: None,
             #[cfg(target_os = "linux")]
@@ -360,6 +365,7 @@ impl Editor {
             cue_list_follow: Default::default(),
             cue_list_edit: None,
             cue_tools: cue_tools::CueTools::new(window, cx),
+            speakers: speakers::Speakers::new(window, cx),
             view: View::default(),
             view_transition: None,
             timeline_bounds: Rc::default(),
@@ -426,10 +432,10 @@ impl Editor {
             weak.update(cx, |editor, cx| editor.close_with_recovery(window, cx))
                 .unwrap_or(true)
         });
-        cx.on_focus_lost(window, |editor, window, _| {
+        cx.on_focus_lost(window, |editor, window, cx| {
             if editor.unsaved.is_some() || editor.recovery.open {
                 editor.unsaved_focus.focus(window);
-            } else {
+            } else if !editor.speakers.has_focus(window, cx) {
                 editor.focus.focus(window);
             }
         })
@@ -1155,9 +1161,10 @@ impl Editor {
                     debug_log::event(
                         "media.opened",
                         format_args!(
-                            "video={} audio={} duration={:.3} tracks={} fonts={}",
+                            "video={} audio={} audio_track={:?} duration={:.3} tracks={} fonts={}",
                             info.video,
                             info.audio,
+                            info.selected_audio,
                             info.duration,
                             info.subtitles.len(),
                             info.fonts.len()
@@ -1318,7 +1325,7 @@ impl Editor {
         self.waveform = Default::default();
         self.audio_timeline.reset(window);
         self.clear_picture(window);
-        self.media = Some(Media::open(path));
+        self.media = Some(Media::open(path, None));
         self.loading = true;
         self.waiting_picture = true;
         self.fit_on_open = edited && self.project.cues.is_empty() || self.path.is_none();
@@ -1622,6 +1629,13 @@ impl Editor {
                 format_args!("key={} shift={}", key.key, key.modifiers.shift),
             );
         }
+        if key.key == "escape" && self.speakers.cancel(window, cx) {
+            self.focus.focus(window);
+            cx.stop_propagation();
+            window.prevent_default();
+            cx.notify();
+            return;
+        }
         if key.key == "escape" && self.cancel_file_picker(window, cx) {
             cx.stop_propagation();
             return;
@@ -1637,10 +1651,12 @@ impl Editor {
             self.unsaved_shortcut(key, window, cx);
             return;
         }
-        if self.render_settings_open || self.mux_settings_open {
+        if self.render_settings_open || self.mux_settings_open || self.track_settings.is_some() {
             if key.key == "escape" {
                 self.render_settings_open = false;
                 self.mux_settings_open = false;
+                self.track_settings = None;
+                self.focus.focus(window);
                 cx.notify();
             }
             return;
@@ -1737,6 +1753,7 @@ impl Editor {
                 || self.cue_list_edit.is_some()
                 || self.inspector.has_focus(window, cx)
                 || self.cue_tools.has_focus(window, cx)
+                || self.speakers.has_focus(window, cx)
             {
                 return;
             }
@@ -1891,6 +1908,7 @@ impl Editor {
                     .text_size(px(11.0))
                     .child(format!("F {}", self.project.frame(self.time))),
             )
+            .child(self.track_selectors(compact, cx))
             .child(
                 div()
                     .flex_1()
@@ -1901,27 +1919,6 @@ impl Editor {
                     .text_color(rgb(p.muted))
                     .children(width),
             )
-            .child(icon_button(
-                "transport-key",
-                "keyframe",
-                "Key",
-                false,
-                compact,
-                cx.listener(|this, _, _, cx| this.toggle_key(this.property, cx)),
-                cx,
-            ))
-            .child(icon_button(
-                "record",
-                "circle-dot",
-                "Auto-key",
-                self.auto_key,
-                compact,
-                cx.listener(|this, _, _, cx| {
-                    this.auto_key = !this.auto_key;
-                    cx.notify();
-                }),
-                cx,
-            ))
     }
 
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -2083,6 +2080,7 @@ impl Render for Editor {
                     && this.file_picker.is_none()
                     && !this.render_settings_open
                     && !this.mux_settings_open
+                    && this.track_settings.is_none()
                     && !this.recovery.open
                 {
                     this.open_cue_find(window, cx);
@@ -2217,6 +2215,9 @@ impl Render for Editor {
                         count => format!("{count} cues"),
                     }),
             )
+            .when_some(self.track_settings.as_ref(), |editor, settings| {
+                editor.child(self.track_settings_dialog(settings, corners, cx))
+            })
             .when(self.mux_settings_open, |editor| {
                 editor.child(self.mux_options(corners, cx))
             })

@@ -191,7 +191,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn selected_cue_ids(&self) -> BTreeSet<u64> {
+    pub(super) fn selected_cue_ids(&self) -> BTreeSet<u64> {
         if self.cue_tools.selected.is_empty() {
             self.selected.into_iter().collect()
         } else {
@@ -254,44 +254,6 @@ impl Editor {
             }
             Err(error) => self.report(error, cx),
         }
-    }
-
-    pub(super) fn choose_speaker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let names: Vec<_> = self
-            .project
-            .speaker_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let editor = cx.entity().downgrade();
-        let p = palette(cx);
-        button_base("choose-speaker", false, p, p.text, cx)
-            .child(button_label("Choose speaker…", p.text))
-            .dropdown_menu(move |mut menu, _, _| {
-                for name in &names {
-                    let speaker = name.clone();
-                    menu = menu.item(menu_item(
-                        &editor,
-                        name.clone(),
-                        move |editor, window, cx| {
-                            editor.assign_speaker(&speaker, window, cx);
-                        },
-                    ));
-                }
-                menu.separator()
-                    .item(menu_item(&editor, "Clear speaker", |editor, window, cx| {
-                        editor.assign_speaker("", window, cx);
-                    }))
-            })
-    }
-
-    fn assign_speaker(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_cue_list_edit(false, window, cx);
-        let ids = self.selected_cue_ids();
-        if self.project.set_speaker(&ids, name) {
-            self.note_change(cx);
-        }
-        self.inspector.sync(self.cue(), self.time, true, window, cx);
     }
 
     fn save_current_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -592,7 +554,7 @@ impl Editor {
                             }),
                             cx,
                         ))
-                        .child(self.choose_speaker(cx)),
+                        .child(div().w(px(150.0)).child(self.speaker_select(true, cx))),
                 )
                 .child(
                     div()

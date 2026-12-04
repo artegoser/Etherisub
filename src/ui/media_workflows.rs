@@ -5,12 +5,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
-use crate::subtitle_tracks::{self, Container, DestinationNotWritable, SubtitleFormat, Track};
+use crate::subtitle_tracks::{
+    self, Container, DestinationNotWritable, SubtitleFormat, Track, TrackMetadata,
+};
 use crate::video_export;
 
 use gpui_component::button::Button;
 
 use super::theme::palette;
+use super::track_controls::TrackWrite;
 use super::{Editor, button, file_picker, icon, unsaved};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -314,10 +317,9 @@ impl Editor {
                                 false,
                                 cx.listener(move |editor, _, window, cx| {
                                     editor.mux_settings_open = false;
-                                    editor.choose_mux_destination(
-                                        container,
+                                    editor.configure_subtitle_track(
                                         None,
-                                        editor.file_directory(true),
+                                        Some(container),
                                         window,
                                         cx,
                                     );
@@ -339,10 +341,11 @@ impl Editor {
         )
     }
 
-    fn choose_mux_destination(
+    pub(super) fn choose_mux_destination(
         &mut self,
         container: Container,
-        format: Option<SubtitleFormat>,
+        edit: TrackWrite,
+        metadata: TrackMetadata,
         directory: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -360,7 +363,7 @@ impl Editor {
             .unwrap_or("Video");
         self.pick_file(
             file_picker::Request {
-                title: "Export media with a subtitle track",
+                title: "Save a copy with the track changes",
                 directory,
                 subtitles_only: false,
                 output: Some(file_picker::Output {
@@ -375,17 +378,18 @@ impl Editor {
                     if Container::from_path(&path) != Some(container) {
                         editor.report(format!("Choose a .{extension} filename"), cx);
                     } else if editor.project.media.as_ref() == Some(&source) {
-                        editor.mux_track(Some(path), format, window, cx);
+                        editor.write_tracks(Some(path), edit, metadata, window, cx);
                     }
                 }
             },
         );
     }
 
-    pub(super) fn mux_track(
+    pub(super) fn write_tracks(
         &mut self,
         destination: Option<PathBuf>,
-        format: Option<SubtitleFormat>,
+        edit: TrackWrite,
+        metadata: TrackMetadata,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -398,58 +402,75 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
         self.finish_history();
-        let project = self.project.clone();
-        let title = self
-            .path
-            .as_deref()
-            .and_then(std::path::Path::file_stem)
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Etherisub".into());
-        self.media_job = Some(MediaJob::new(if destination.is_some() {
-            "Exporting embedded subtitles…"
-        } else {
-            "Adding subtitle track…"
-        }));
+        let in_place = destination.is_none();
+        let description = match (&edit, in_place) {
+            (_, false) => "Exporting media tracks…",
+            (TrackWrite::Metadata(_), true) => "Saving track settings…",
+            (TrackWrite::Subtitles(_), true) => "Adding subtitle track…",
+            (TrackWrite::Audio(_), true) => "Adding audio track…",
+        };
+        self.media_job = Some(MediaJob::new(description));
         cx.notify();
+        let project = matches!(edit, TrackWrite::Subtitles(_)).then(|| self.project.clone());
         let input = source.clone();
-        let added_in_place = destination.is_none();
+        let request = edit.clone();
+        let options = metadata.clone();
         let task = cx.background_spawn(async move {
             let path = destination.as_deref().unwrap_or(&input);
-            let warnings = if let Some(output) = &destination {
-                subtitle_tracks::export(&input, output, &project, format, Some(&title))?
-            } else {
-                subtitle_tracks::append(&input, &project, format, Some(&title))?
+            let warnings = match request {
+                TrackWrite::Subtitles(format) => {
+                    let project = project.as_ref().expect("subtitle project snapshot");
+                    if in_place {
+                        subtitle_tracks::append(&input, project, format, &options)?
+                    } else {
+                        subtitle_tracks::export(&input, path, project, format, &options)?
+                    }
+                }
+                TrackWrite::Audio(audio) => {
+                    subtitle_tracks::append_audio(
+                        &input,
+                        destination.as_deref(),
+                        &audio,
+                        &options,
+                    )?;
+                    Vec::new()
+                }
+                TrackWrite::Metadata(index) => {
+                    subtitle_tracks::update_metadata(
+                        &input,
+                        destination.as_deref(),
+                        index,
+                        &options,
+                    )?;
+                    Vec::new()
+                }
             };
-            let tracks = added_in_place.then(|| subtitle_tracks::tracks(&input));
-            Ok::<_, anyhow::Error>((path.to_owned(), warnings, tracks))
+            Ok::<_, anyhow::Error>((path.to_owned(), warnings))
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 match result {
-                    Ok((path, warnings, tracks)) => {
+                    Ok((path, warnings)) => {
                         let name = path
                             .file_name()
                             .unwrap_or(path.as_os_str())
                             .to_string_lossy();
-                        let mut status = if added_in_place {
-                            format!("Added a subtitle track to {name}")
-                        } else {
-                            format!("Exported {name} with a subtitle track")
-                        };
-                        if let Some(tracks) = tracks {
-                            match tracks {
-                                Ok(tracks) if editor.project.media.as_ref() == Some(&source) => {
-                                    if let Some(info) = &mut editor.info {
-                                        info.subtitles = tracks;
-                                    }
-                                }
-                                Err(error) => status.push_str(&format!(
-                                    " · Reopen the media to refresh tracks: {error:#}"
-                                )),
-                                _ => {}
+                        let mut status = match (&edit, in_place) {
+                            (_, false) => format!("Exported {name} with track changes"),
+                            (TrackWrite::Metadata(_), true) => {
+                                format!("Saved track settings in {name}")
                             }
+                            (TrackWrite::Subtitles(_), true) => {
+                                format!("Added a subtitle track to {name}")
+                            }
+                            (TrackWrite::Audio(_), true) => {
+                                format!("Added an audio track to {name}")
+                            }
+                        };
+                        if in_place && editor.project.media.as_ref() == Some(&source) {
+                            editor.reload_media_after_track_change(window, cx);
                         }
                         if !warnings.is_empty() {
                             status.push_str(&format!(" · {}", warnings.join(" · ")));
@@ -457,17 +478,20 @@ impl Editor {
                         editor.status(status, cx);
                     }
                     Err(error)
-                        if added_in_place
+                        if in_place
                             && error.is::<DestinationNotWritable>()
                             && editor.project.media.as_ref() == Some(&source)
                             && editor.file_picker.is_none()
                             && editor.unsaved.is_none()
+                            && editor.track_settings.is_none()
                             && let Some(container) = Container::from_path(&source) =>
                     {
                         editor.status(error.to_string(), cx);
                         let directory =
                             std::env::home_dir().unwrap_or_else(|| editor.file_directory(false));
-                        editor.choose_mux_destination(container, format, directory, window, cx);
+                        editor.choose_mux_destination(
+                            container, edit, metadata, directory, window, cx,
+                        );
                     }
                     Err(error) if error.is::<DestinationNotWritable>() => editor.report(error, cx),
                     Err(error) => editor.report(format!("{error:#}"), cx),

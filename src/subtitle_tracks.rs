@@ -87,26 +87,108 @@ impl SubtitleFormat {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackMetadata {
+    pub title: String,
+    pub language: String,
+    pub default: bool,
+    pub forced: bool,
+}
+
+impl TrackMetadata {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.title.contains('\0'),
+            "The track title contains an invalid character"
+        );
+        ensure!(
+            self.language.is_empty()
+                || (self.language.len() == 3
+                    && self.language.bytes().all(|byte| byte.is_ascii_alphabetic())),
+            "Enter a three-letter language code such as eng or rus"
+        );
+        Ok(())
+    }
+
+    fn from_stream(stream: &format::stream::Stream<'_>) -> Self {
+        let metadata = stream.metadata();
+        let title = metadata.get("title").or_else(|| {
+            metadata.get("handler_name").filter(|name| {
+                !matches!(
+                    *name,
+                    "SubtitleHandler"
+                        | "Subtitle Media Handler"
+                        | "SoundHandler"
+                        | "Sound Media Handler"
+                )
+            })
+        });
+        Self {
+            title: title.unwrap_or_default().into(),
+            language: metadata
+                .get("language")
+                .filter(|lang| *lang != "und")
+                .unwrap_or_default()
+                .into(),
+            default: stream
+                .disposition()
+                .contains(format::stream::Disposition::DEFAULT),
+            forced: stream
+                .disposition()
+                .contains(format::stream::Disposition::FORCED),
+        }
+    }
+
+    fn label(&self, mut description: String) -> String {
+        for value in [&self.title, &self.language]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+        {
+            description.push_str(" · ");
+            description.push_str(value);
+        }
+        description
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Track {
     pub index: usize,
     pub format: SubtitleFormat,
-    pub language: Option<String>,
-    pub title: Option<String>,
+    pub metadata: TrackMetadata,
 }
 
 impl Track {
     pub fn label(&self) -> String {
-        let mut name = format!("Track {} · {}", self.index, self.format.label());
-        for detail in [self.language.as_deref(), self.title.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            name.push_str(" · ");
-            name.push_str(detail);
-        }
-        name
+        self.metadata
+            .label(format!("{} · {}", self.index, self.format.label()))
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioTrack {
+    pub index: usize,
+    pub codec: &'static str,
+    pub metadata: TrackMetadata,
+}
+
+impl AudioTrack {
+    pub fn label(&self) -> String {
+        self.metadata
+            .label(format!("{} · {}", self.index, self.codec))
+    }
+}
+
+pub fn audio_tracks(input: &format::context::Input) -> Vec<AudioTrack> {
+    input
+        .streams()
+        .filter(|stream| stream.parameters().medium() == ff::media::Type::Audio)
+        .map(|stream| AudioTrack {
+            index: stream.index(),
+            codec: stream.parameters().id().name(),
+            metadata: TrackMetadata::from_stream(&stream),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,19 +243,10 @@ pub fn inspect(input: &format::context::Input) -> Vec<Track> {
         .streams()
         .filter_map(|stream| {
             let format = SubtitleFormat::from_codec(stream.parameters().id())?;
-            let metadata = stream.metadata();
             Some(Track {
                 index: stream.index(),
                 format,
-                language: metadata.get("language").map(str::to_owned),
-                title: metadata
-                    .get("title")
-                    .or_else(|| {
-                        metadata.get("handler_name").filter(|name| {
-                            !matches!(*name, "SubtitleHandler" | "Subtitle Media Handler")
-                        })
-                    })
-                    .map(str::to_owned),
+                metadata: TrackMetadata::from_stream(&stream),
             })
         })
         .collect()
@@ -277,16 +350,32 @@ pub fn replace(
     project: &Project,
     format: Option<SubtitleFormat>,
 ) -> Result<Vec<&'static str>> {
-    remux(path, path, project, TrackEdit::Replace { index, format })
+    remux(
+        path,
+        None,
+        TrackEdit::Replace {
+            index,
+            format,
+            project,
+        },
+    )
 }
 
 pub fn append(
     path: &Path,
     project: &Project,
     format: Option<SubtitleFormat>,
-    title: Option<&str>,
+    metadata: &TrackMetadata,
 ) -> Result<Vec<&'static str>> {
-    remux(path, path, project, TrackEdit::Add { format, title })
+    remux(
+        path,
+        None,
+        TrackEdit::Add {
+            format,
+            metadata,
+            project,
+        },
+    )
 }
 
 pub fn export(
@@ -294,23 +383,55 @@ pub fn export(
     output: &Path,
     project: &Project,
     format: Option<SubtitleFormat>,
-    title: Option<&str>,
+    metadata: &TrackMetadata,
 ) -> Result<Vec<&'static str>> {
-    ensure!(
-        output.canonicalize().ok().as_deref() != Some(source.canonicalize()?.as_path()),
-        "Choose a new file to export, or add a track to the current media"
-    );
-    remux(source, output, project, TrackEdit::Add { format, title })
+    remux(
+        source,
+        Some(output),
+        TrackEdit::Add {
+            format,
+            metadata,
+            project,
+        },
+    )
+}
+
+pub fn update_metadata(
+    path: &Path,
+    output: Option<&Path>,
+    index: usize,
+    metadata: &TrackMetadata,
+) -> Result<()> {
+    remux(path, output, TrackEdit::Metadata { index, metadata }).map(|_| ())
+}
+
+pub fn append_audio(
+    path: &Path,
+    output: Option<&Path>,
+    audio: &Path,
+    metadata: &TrackMetadata,
+) -> Result<()> {
+    remux(path, output, TrackEdit::Audio { audio, metadata }).map(|_| ())
 }
 
 enum TrackEdit<'a> {
     Replace {
         index: usize,
         format: Option<SubtitleFormat>,
+        project: &'a Project,
     },
     Add {
         format: Option<SubtitleFormat>,
-        title: Option<&'a str>,
+        metadata: &'a TrackMetadata,
+        project: &'a Project,
+    },
+    Metadata {
+        index: usize,
+        metadata: &'a TrackMetadata,
+    },
+    Audio {
+        audio: &'a Path,
+        metadata: &'a TrackMetadata,
     },
 }
 
@@ -375,19 +496,17 @@ impl Captions {
 
 fn remux(
     source: &Path,
-    destination: &Path,
-    project: &Project,
+    destination: Option<&Path>,
     edit: TrackEdit<'_>,
 ) -> Result<Vec<&'static str>> {
     ff::init()?;
-    project.validate()?;
-    let in_place = source == destination;
     let source = source.canonicalize()?;
-    let destination = if in_place {
-        source.as_path()
-    } else {
-        destination
-    };
+    let in_place = destination.is_none();
+    let destination = destination.unwrap_or(&source);
+    ensure!(
+        in_place || destination.canonicalize().ok().as_deref() != Some(&source),
+        "Choose a different destination for the media copy"
+    );
     let original = in_place.then(|| fs::metadata(&source)).transpose()?;
     let container = Container::from_path(destination)
         .context("Choose an MKV, MP4, MOV, or WebM destination")?;
@@ -396,24 +515,70 @@ fn remux(
     } else {
         format::input(&source)?
     };
-    let (replace, chosen, title) = match edit {
-        TrackEdit::Replace { index, format } => {
+    let mut replace = None;
+    let mut captions = None;
+    let mut audio = None;
+    let mut metadata_edit = None;
+    let mut new_metadata = None;
+    let subtitles = match edit {
+        TrackEdit::Replace {
+            index,
+            format,
+            project,
+        } => {
             let track = inspect(&input)
                 .into_iter()
                 .find(|track| track.index == index)
                 .context("That stream is not an editable text subtitle track")?;
-            (Some(index), format.unwrap_or(track.format), None)
+            replace = Some(index);
+            Some((project, format.unwrap_or(track.format)))
         }
-        TrackEdit::Add { format, title } => (None, format.unwrap_or(container.formats()[0]), title),
+        TrackEdit::Add {
+            format,
+            metadata,
+            project,
+        } => {
+            metadata.validate()?;
+            new_metadata = Some(metadata);
+            Some((project, format.unwrap_or(container.formats()[0])))
+        }
+        TrackEdit::Metadata { index, metadata } => {
+            metadata.validate()?;
+            ensure!(
+                input
+                    .stream(index)
+                    .is_some_and(
+                        |stream| stream.parameters().medium() == ff::media::Type::Audio
+                            || SubtitleFormat::from_codec(stream.parameters().id()).is_some()
+                    ),
+                "That audio or subtitle track no longer exists"
+            );
+            metadata_edit = Some((index, metadata));
+            None
+        }
+        TrackEdit::Audio {
+            audio: path,
+            metadata,
+        } => {
+            metadata.validate()?;
+            audio = Some(AudioAttachment::open(path)?);
+            new_metadata = Some(metadata);
+            None
+        }
     };
-    ensure!(
-        container.formats().contains(&chosen),
-        "{} subtitles are unsupported in .{} containers",
-        chosen.label(),
-        container.extension()
-    );
-    let mut captions = Captions::prepare(project, chosen, replace.is_some())?;
-    let mut warnings = std::mem::take(&mut captions.warnings);
+    let mut warnings = Vec::new();
+    if let Some((project, chosen)) = subtitles {
+        project.validate()?;
+        ensure!(
+            container.formats().contains(&chosen),
+            "{} subtitles are unsupported in .{} containers",
+            chosen.label(),
+            container.extension()
+        );
+        let mut prepared = Captions::prepare(project, chosen, replace.is_some())?;
+        warnings = std::mem::take(&mut prepared.warnings);
+        captions = Some(prepared);
+    }
     let mut rewritten = BTreeMap::new();
     let parent = destination
         .parent()
@@ -426,7 +591,9 @@ fn remux(
     let input_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
     for stream in input.streams() {
         let index = stream.index();
-        if Some(index) == replace {
+        if Some(index) == replace
+            && let Some(captions) = &captions
+        {
             copy_stream(&mut output, &stream, captions.parameters.clone())?;
         } else if !in_place
             && let Some(format) = SubtitleFormat::from_codec(stream.parameters().id())
@@ -454,24 +621,35 @@ fn remux(
             copy_stream(&mut output, &stream, stream.parameters())?;
         }
     }
-    let index = if let Some(index) = replace {
-        index
-    } else {
-        let mut stream = output.add_stream(codec::encoder::find(codec::Id::None))?;
-        stream.set_parameters(captions.parameters.clone());
-        stream.set_time_base(captions.time_base);
-        if let Some(title) = title.filter(|title| !title.is_empty() && !title.contains('\0')) {
-            let mut metadata = ff::Dictionary::new();
-            if matches!(container, Container::Mp4 | Container::Mov) {
-                metadata.set("handler_name", title);
-            } else {
-                metadata.set("title", title);
+    if let Some(captions) = captions {
+        let index = if let Some(index) = replace {
+            index
+        } else {
+            let mut stream = output.add_stream(codec::encoder::find(codec::Id::None))?;
+            stream.set_parameters(captions.parameters.clone());
+            stream.set_time_base(captions.time_base);
+            let index = stream.index();
+            if let Some(metadata) = new_metadata {
+                metadata_edit = Some((index, metadata));
             }
-            stream.set_metadata(metadata);
+            index
+        };
+        rewritten.insert(index, captions);
+    }
+    if let Some(audio) = &mut audio {
+        let stream = audio
+            .input
+            .stream(audio.input_index)
+            .context("The audio source track disappeared")?;
+        let index = copy_stream(&mut output, &stream, stream.parameters())?;
+        audio.output_index = index;
+        if let Some(metadata) = new_metadata {
+            metadata_edit = Some((index, metadata));
         }
-        stream.index()
-    };
-    rewritten.insert(index, captions);
+    }
+    if let Some((index, metadata)) = metadata_edit {
+        set_track_metadata(&mut output, index, container, metadata)?;
+    }
     if matches!(container, Container::Mp4 | Container::Mov) {
         for mut stream in output
             .streams_mut()
@@ -480,7 +658,10 @@ fn remux(
             let metadata = stream.metadata();
             if let Some(title) = metadata.get("title") {
                 let mut normalized = ff::Dictionary::new();
-                for (key, value) in metadata.iter().filter(|(key, _)| *key != "title") {
+                for (key, value) in metadata
+                    .iter()
+                    .filter(|(key, _)| !key.eq_ignore_ascii_case("title"))
+                {
                     normalized.set(key, value);
                 }
                 normalized.set("handler_name", title);
@@ -489,12 +670,19 @@ fn remux(
         }
     }
     copy_metadata(&input, &mut output)?;
-    output.write_header().with_context(|| {
-        format!(
-            "Write .{} header. The destination must support the source streams",
-            container.extension()
-        )
-    })?;
+    let mut options = ff::Dictionary::new();
+    if matches!(container, Container::Matroska | Container::WebM) {
+        options.set("default_mode", "passthrough");
+    }
+    output
+        .write_header_with(options)
+        .map(|_| ())
+        .with_context(|| {
+            format!(
+                "Write .{} header. The destination must support the source streams",
+                container.extension()
+            )
+        })?;
     let output_bases: Vec<_> = output.streams().map(|stream| stream.time_base()).collect();
     let start = origin(&input);
     let rewritten_indices: Vec<_> = (0..input_bases.len())
@@ -512,6 +700,9 @@ fn remux(
                 let mut packet = captions.packets.pop_front().unwrap();
                 write_packet(output, &mut packet, index, captions.time_base, to, offset)?;
             }
+        }
+        if let Some(audio) = &mut audio {
+            audio.flush(output, output_bases[audio.output_index], start, until)?;
         }
         Ok(())
     };
@@ -554,6 +745,129 @@ fn remux(
     temp.persist(destination)
         .map_err(|error| destination_write_error(error.error, parent))?;
     Ok(warnings)
+}
+
+fn set_track_metadata(
+    output: &mut format::context::Output,
+    index: usize,
+    container: Container,
+    metadata: &TrackMetadata,
+) -> Result<()> {
+    use ff::format::stream::Disposition;
+    let medium = output
+        .stream(index)
+        .context("The track disappeared")?
+        .parameters()
+        .medium();
+    for mut stream in output
+        .streams_mut()
+        .filter(|stream| stream.parameters().medium() == medium)
+    {
+        let mut flags = stream.disposition();
+        if stream.index() == index {
+            let mut dictionary = ff::Dictionary::new();
+            for (key, value) in stream.metadata().iter().filter(|(key, _)| {
+                !["title", "handler_name", "language"]
+                    .iter()
+                    .any(|excluded| key.eq_ignore_ascii_case(excluded))
+            }) {
+                dictionary.set(key, value);
+            }
+            if !metadata.title.trim().is_empty() {
+                let key = if matches!(container, Container::Mp4 | Container::Mov) {
+                    "handler_name"
+                } else {
+                    "title"
+                };
+                dictionary.set(key, metadata.title.trim());
+            }
+            if !metadata.language.is_empty() {
+                dictionary.set("language", &metadata.language.to_ascii_lowercase());
+            }
+            stream.set_metadata(dictionary);
+            flags.set(Disposition::DEFAULT, metadata.default);
+            flags.set(Disposition::FORCED, metadata.forced);
+        } else if metadata.default {
+            flags.remove(Disposition::DEFAULT);
+        }
+        // SAFETY: The muxer owns this writable output stream.
+        unsafe {
+            (*stream.as_mut_ptr()).disposition = flags.bits();
+        }
+    }
+    Ok(())
+}
+
+struct AudioAttachment {
+    input: format::context::Input,
+    input_index: usize,
+    output_index: usize,
+    time_base: Rational,
+    origin: i64,
+    next: Option<ff::Packet>,
+}
+
+impl AudioAttachment {
+    fn open(path: &Path) -> Result<Self> {
+        let input =
+            format::input(path).with_context(|| format!("Open audio from {}", path.display()))?;
+        let stream = input
+            .streams()
+            .best(ff::media::Type::Audio)
+            .context("The selected file has no audio track")?;
+        let (input_index, time_base) = (stream.index(), stream.time_base());
+        let origin = origin(&input);
+        let mut audio = Self {
+            input,
+            input_index,
+            output_index: 0,
+            time_base,
+            origin,
+            next: None,
+        };
+        audio.advance()?;
+        ensure!(
+            audio.next.is_some(),
+            "The selected audio track contains no packets"
+        );
+        Ok(audio)
+    }
+
+    fn advance(&mut self) -> Result<()> {
+        self.next = None;
+        while let Some(packet) = read_packet(&mut self.input)? {
+            if packet.stream() == self.input_index {
+                self.next = Some(packet);
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(
+        &mut self,
+        output: &mut format::context::Output,
+        to: Rational,
+        start: i64,
+        until: i64,
+    ) -> Result<()> {
+        let offset = start.saturating_sub(self.origin).rescale(MICROSECONDS, to);
+        while self.next.as_ref().is_some_and(|packet| {
+            timestamp_us(packet, self.time_base).saturating_sub(self.origin) <= until
+        }) {
+            let mut packet = self.next.take().unwrap();
+            write_packet(
+                output,
+                &mut packet,
+                self.output_index,
+                self.time_base,
+                to,
+                offset,
+            )?;
+            self.advance()?;
+        }
+        Ok(())
+    }
 }
 
 fn same_file_version(original: &fs::Metadata, current: &fs::Metadata) -> bool {
@@ -696,19 +1010,25 @@ mod tests {
             &source,
             &project,
             Some(SubtitleFormat::Srt),
-            Some("Dialogue"),
+            &TrackMetadata {
+                title: "Dialogue".into(),
+                ..TrackMetadata::default()
+            },
         )?;
         project.cues[0].text = "Second".into();
         append(
             &source,
             &project,
             Some(SubtitleFormat::Srt),
-            Some("Commentary"),
+            &TrackMetadata {
+                title: "Commentary".into(),
+                ..TrackMetadata::default()
+            },
         )?;
         let tracks = tracks(&source)?;
         assert_eq!(tracks.len(), 2);
-        assert_eq!(tracks[0].title.as_deref(), Some("Dialogue"));
-        assert_eq!(tracks[1].title.as_deref(), Some("Commentary"));
+        assert_eq!(tracks[0].metadata.title, "Dialogue");
+        assert_eq!(tracks[1].metadata.title, "Commentary");
         project.cues[0].text = "Edited".into();
         replace(&source, tracks[0].index, &project, None)?;
         assert_eq!(extract(&source, tracks[0].index)?.0.cues[0].text, "Edited");
@@ -722,6 +1042,58 @@ mod tests {
                 .id(),
             codec::Id::EAC3
         );
+        Ok(())
+    }
+    #[test]
+    fn audio_attachment_metadata_and_subtitles_survive_export() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("media.mkv");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/damaged-eac3.mka");
+        fs::copy(&fixture, &source)?;
+        let mut project = Project::default();
+        project.add(0.25, 1.0, "Dialogue");
+        append(
+            &source,
+            &project,
+            Some(SubtitleFormat::Srt),
+            &TrackMetadata::default(),
+        )?;
+
+        let commentary = TrackMetadata {
+            title: "Commentary".into(),
+            language: "jpn".into(),
+            default: true,
+            forced: false,
+        };
+        append_audio(&source, None, &fixture, &commentary)?;
+        let audio = audio_tracks(&open(&source)?);
+        assert_eq!(audio.len(), 2);
+        assert_eq!(audio[1].metadata, commentary);
+        assert!(!audio[0].metadata.default);
+        let subtitle = tracks(&source)?.remove(0);
+        let preferred = TrackMetadata {
+            title: "Dialogue".into(),
+            language: "eng".into(),
+            default: true,
+            forced: true,
+        };
+        update_metadata(&source, None, subtitle.index, &preferred)?;
+        assert_eq!(tracks(&source)?[0].metadata, preferred);
+        assert_eq!(extract(&source, subtitle.index)?.0.cues[0].text, "Dialogue");
+
+        let output = dir.path().join("export.mkv");
+        export(
+            &source,
+            &output,
+            &project,
+            Some(SubtitleFormat::Srt),
+            &TrackMetadata::default(),
+        )?;
+        let exported_audio = audio_tracks(&open(&output)?);
+        assert_eq!(exported_audio.len(), 2);
+        assert_eq!(exported_audio[1].metadata, commentary);
+        assert_eq!(tracks(&output)?.len(), 2);
+        assert_eq!(tracks(&output)?[0].metadata, preferred);
         Ok(())
     }
 }

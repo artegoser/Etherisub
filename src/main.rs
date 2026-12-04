@@ -125,7 +125,10 @@ fn main() -> Result<()> {
                 &input,
                 &project,
                 format,
-                title.as_deref(),
+                &subtitle_tracks::TrackMetadata {
+                    title: title.unwrap_or_default(),
+                    ..Default::default()
+                },
             )?);
             for warning in warnings {
                 eprintln!("{warning}");
@@ -145,7 +148,10 @@ fn main() -> Result<()> {
                 &output,
                 &project,
                 format,
-                title.as_deref(),
+                &subtitle_tracks::TrackMetadata {
+                    title: title.unwrap_or_default(),
+                    ..Default::default()
+                },
             )?);
             for warning in warnings {
                 eprintln!("{warning}");

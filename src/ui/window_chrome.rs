@@ -118,6 +118,28 @@ fn menu_trigger(
         )
 }
 
+pub(super) fn selection_field(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    label_width: Pixels,
+    cx: &App,
+) -> Button {
+    let p = palette(cx);
+    Button::new(id)
+        .small()
+        .outline()
+        .w_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .min_w_0()
+                .max_w(label_width)
+                .truncate()
+                .child(label.into()),
+        )
+        .child(icon("chevron-down").xsmall().text_color(rgb(p.muted)))
+}
+
 pub(super) fn menu_item(
     target: &WeakEntity<Editor>,
     label: impl Into<SharedString>,
@@ -342,8 +364,6 @@ impl Editor {
         let edit_menu = cx.entity().downgrade();
         let edit_focus = self.focus.clone();
         let project = editor.clone();
-        let tracks = self.info.as_ref().map(|info| info.subtitles.clone());
-        let selected_track = self.embedded.as_ref().map(|track| track.index);
         let embedded = self.embedded.is_some();
         let container = self.project.media.as_deref().and_then(Container::from_path);
         let can_mux =
@@ -465,7 +485,7 @@ impl Editor {
                     .child(menu_trigger(
                         "main-project",
                         "Project",
-                        move |mut menu, window, cx| {
+                        move |mut menu, _, _| {
                             menu = menu
                                 .item(
                                     menu_item(&project, "Add cue", Editor::add_cue)
@@ -496,46 +516,23 @@ impl Editor {
                                             &project,
                                             format!("Add current as new {} track", format.label()),
                                             move |editor, window, cx| {
-                                                editor.mux_track(None, Some(format), window, cx)
+                                                editor.configure_subtitle_track(
+                                                    Some(format),
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                )
                                             },
                                         ));
                                     }
                                 }
                             }
-                            if let Some(tracks) = tracks.clone().filter(|tracks| !tracks.is_empty())
-                            {
-                                let target = project.clone();
-                                menu = menu.submenu(
-                                    "Subtitle tracks",
-                                    window,
-                                    cx,
-                                    move |mut menu, _, _| {
-                                        for track in &tracks {
-                                            let name = track.label();
-                                            let glyph = if selected_track == Some(track.index) {
-                                                "check"
-                                            } else {
-                                                "file-text"
-                                            };
-                                            let track = track.clone();
-                                            menu = menu.item(
-                                                menu_item(
-                                                    &target,
-                                                    name,
-                                                    move |this, window, cx| {
-                                                        this.confirm_open_track(
-                                                            track.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )
-                                                .icon(icon(glyph)),
-                                            );
-                                        }
-                                        menu
-                                    },
-                                );
+                            if container.is_some() {
+                                menu = menu.item(menu_item(
+                                    &project,
+                                    "Add audio track…",
+                                    Editor::choose_audio_source,
+                                ));
                             }
                             menu
                         },

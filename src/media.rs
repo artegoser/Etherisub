@@ -20,6 +20,8 @@ pub struct Info {
     pub duration: f64,
     pub video: bool,
     pub audio: bool,
+    pub selected_audio: Option<usize>,
+    pub audio_tracks: Vec<crate::subtitle_tracks::AudioTrack>,
     pub subtitles: Vec<crate::subtitle_tracks::Track>,
     pub fonts: Vec<crate::subtitle_tracks::Font>,
 }
@@ -78,7 +80,7 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn open(path: PathBuf) -> Self {
+    pub fn open(path: PathBuf, selected_audio: Option<usize>) -> Self {
         let control = Arc::new(Control::default());
         let audio = Arc::new(Mutex::new(AudioBuffer::default()));
         let (send, events) = mpsc::channel();
@@ -94,14 +96,19 @@ impl Media {
                     info.subtitles = crate::subtitle_tracks::inspect(&reader.container);
                     info.fonts = crate::subtitle_tracks::fonts(&reader.container);
                 }
-                if info.audio {
+                info.audio_tracks = crate::subtitle_tracks::audio_tracks(&reader.container);
+                let audio = selected_audio
+                    .filter(|index| info.audio_tracks.iter().any(|track| track.index == *index))
+                    .or(info.selected_audio);
+                info.selected_audio = audio;
+                if let Some(index) = audio {
                     let wave_path = path.clone();
                     let wave_control = Arc::clone(&worker_control);
                     let wave_events = send.clone();
                     let duration = info.duration;
                     thread::spawn(move || {
                         if let Err(error) =
-                            waveform(&wave_path, duration, &wave_control, &wave_events)
+                            waveform(&wave_path, index, duration, &wave_control, &wave_events)
                         {
                             let _ = wave_events
                                 .send(Event::Warning(format!("Waveform unavailable: {error}")));
@@ -110,7 +117,7 @@ impl Media {
                     let audio_control = Arc::clone(&worker_control);
                     let audio_events = send.clone();
                     thread::spawn(move || {
-                        audio_worker(&path, &audio_control, &worker_audio, &audio_events);
+                        audio_worker(&path, index, &audio_control, &worker_audio, &audio_events);
                     });
                 }
                 let video = info.video;
@@ -189,7 +196,11 @@ impl Input {
                 .disposition()
                 .contains(ff::format::stream::Disposition::ATTACHED_PIC)
         });
-        let audio = container.streams().best(Medium::Audio).is_some();
+        let selected_audio = container
+            .streams()
+            .best(Medium::Audio)
+            .map(|stream| stream.index());
+        let audio = selected_audio.is_some();
         ensure!(
             video.is_some() || audio,
             "The file has no video or audio stream"
@@ -219,6 +230,8 @@ impl Input {
             duration,
             video: video.is_some(),
             audio,
+            selected_audio,
+            audio_tracks: Vec::new(),
             subtitles: Vec::new(),
             fonts: Vec::new(),
         };
@@ -569,13 +582,13 @@ struct AudioReader {
 }
 
 impl AudioReader {
-    fn open(path: &Path, rate: u32) -> Result<Self> {
+    fn open(path: &Path, index: usize, rate: u32) -> Result<Self> {
         let input = Input::open(path)?;
         let stream = input
             .container
-            .streams()
-            .best(Medium::Audio)
-            .context("No audio stream")?;
+            .stream(index)
+            .filter(|stream| stream.parameters().medium() == Medium::Audio)
+            .context("The audio stream no longer exists")?;
         let (index, time_base) = (stream.index(), f64::from(stream.time_base()));
         let decoder = ff::codec::context::Context::from_parameters(stream.parameters())?
             .decoder()
@@ -788,6 +801,7 @@ fn output_audio(
 
 fn audio_worker(
     path: &Path,
+    index: usize,
     control: &Control,
     shared: &Arc<Mutex<AudioBuffer>>,
     events: &mpsc::Sender<Event>,
@@ -806,7 +820,7 @@ fn audio_worker(
         }
         attempted = request.play_run;
         drop(request);
-        if let Err(error) = play_audio(path, control, shared) {
+        if let Err(error) = play_audio(path, index, control, shared) {
             let _ = events.send(Event::Warning(format!(
                 "Audio output stopped: {error:#}. Pause and play to retry."
             )));
@@ -814,12 +828,17 @@ fn audio_worker(
     }
 }
 
-fn play_audio(path: &Path, control: &Control, shared: &Arc<Mutex<AudioBuffer>>) -> Result<()> {
+fn play_audio(
+    path: &Path,
+    index: usize,
+    control: &Control,
+    shared: &Arc<Mutex<AudioBuffer>>,
+) -> Result<()> {
     // The platform can report the same failed poll repeatedly until its stream
     // is dropped. Give the worker one error and let it close the device.
     let (report, failures) = mpsc::sync_channel(1);
     let (stream, rate) = output_audio(Arc::clone(shared), report)?;
-    let mut audio = AudioReader::open(path, rate)?;
+    let mut audio = AudioReader::open(path, index, rate)?;
     {
         let request = control.request.lock().unwrap();
         let mut buffer = shared.lock().unwrap();
@@ -913,13 +932,14 @@ fn spectrum(samples: &[f32; FFT_SIZE]) -> [u8; 32] {
 
 fn waveform(
     path: &Path,
+    index: usize,
     duration: f64,
     control: &Control,
     events: &mpsc::Sender<Event>,
 ) -> Result<()> {
     let rate = 8_000;
     let per_second = (400_000.0 / duration.max(1.0)).clamp(0.1, 100.0);
-    let mut audio = AudioReader::open(path, rate)?;
+    let mut audio = AudioReader::open(path, index, rate)?;
     let mut peaks: Vec<f32> = Vec::new();
     let spectrum_rate =
         (160_000.0 / duration.max(1.0)).clamp(0.1, f64::from(rate) / FFT_SIZE as f64);
@@ -991,7 +1011,7 @@ mod tests {
     fn damaged_eac3_frame_preserves_timing_and_playback_continues() -> Result<()> {
         // Generated 440 Hz tone with one damaged E-AC-3 frame between clean frames.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/damaged-eac3.mka");
-        let mut reader = AudioReader::open(&path, 48_000)?;
+        let mut reader = AudioReader::open(&path, 0, 48_000)?;
         let mut chunks = Vec::new();
         while let Some(chunk) = reader.next()? {
             chunks.push(chunk);
