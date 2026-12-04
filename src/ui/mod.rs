@@ -1432,6 +1432,8 @@ impl Editor {
             self.loading = false;
             self.waiting_picture = false;
             self.ass_preview.borrow_mut().use_fonts(Vec::new(), window);
+        } else {
+            self.ass_preview.borrow_mut().reset(window);
         }
         self.time = 0.0;
         if !importing && let Some(media) = self.project.media.clone() {

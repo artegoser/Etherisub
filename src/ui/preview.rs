@@ -372,7 +372,8 @@ impl Editor {
             self.inline_edit.is_some() && !self.inline_input.read(cx).selection().is_empty();
         let busy = {
             let mut renderer = self.ass_preview.borrow_mut();
-            let pick = self.preview_drag.is_none() && self.vector_gesture.is_none();
+            let pick =
+                !self.scrubbing() && self.preview_drag.is_none() && self.vector_gesture.is_none();
             renderer.request(snapshot, self.time, self.preview_dimensions(), invert, pick);
             renderer.busy()
         };

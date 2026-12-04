@@ -156,6 +156,7 @@ impl Editor {
                         editor.path = None;
                         editor.timeline_y = px(0.0);
                         editor.project = project;
+                        editor.ass_preview.borrow_mut().reset(window);
                         editor.cue_list_rows.get_mut().take();
                         editor.embedded = Some(Embedded {
                             path: source,

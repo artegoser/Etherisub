@@ -19,6 +19,16 @@ struct Scene {
     pick: bool,
 }
 
+impl Scene {
+    fn cue_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.project.cues.iter().map(|cue| cue.id)
+    }
+
+    fn same_cues(&self, other: &Self) -> bool {
+        self.dimensions == other.dimensions && self.cue_ids().eq(other.cue_ids())
+    }
+}
+
 enum Request {
     Fonts(Vec<Font>),
     Render(u64, Arc<Scene>),
@@ -26,6 +36,7 @@ enum Request {
 
 struct Frame {
     epoch: u64,
+    scene: Arc<Scene>,
     raster: Option<Arc<Raster>>,
     inverted: Option<Arc<RenderImage>>,
     available: bool,
@@ -35,7 +46,6 @@ struct Raster {
     dimensions: (u32, u32),
     bounds: [u32; 4],
     image: Arc<RenderImage>,
-    cue_ids: Vec<u64>,
     ink: Vec<[u32; 4]>,
     hits: Option<Vec<(u64, HitMask)>>,
 }
@@ -109,7 +119,7 @@ impl Renderer {
                 match request {
                     Request::Fonts(fonts) => worker = Worker::new(&fonts),
                     Request::Render(epoch, scene) => {
-                        if send.send(worker.render(epoch, &scene)).is_err() {
+                        if send.send(worker.render(epoch, scene)).is_err() {
                             break;
                         }
                     }
@@ -127,11 +137,15 @@ impl Renderer {
         }
     }
 
-    pub fn use_fonts(&mut self, fonts: Vec<Font>, window: &mut Window) {
+    pub fn reset(&mut self, window: &mut Window) {
         self.epoch += 1;
         self.latest = None;
         self.queued = false;
         self.replace_frame(None, window);
+    }
+
+    pub fn use_fonts(&mut self, fonts: Vec<Font>, window: &mut Window) {
+        self.reset(window);
         let _ = self.requests.send(Request::Fonts(fonts));
     }
 
@@ -187,11 +201,12 @@ impl Renderer {
         };
         self.running = false;
         self.start();
-        if frame.epoch != self.epoch {
+        if !self.matches_current_scene(&frame) {
             return false;
         }
         let changed = self.frame.as_ref().is_none_or(|old| {
-            old.available != frame.available
+            !old.scene.same_cues(&frame.scene)
+                || old.available != frame.available
                 || old.raster.as_ref().map(|raster| raster.image.id)
                     != frame.raster.as_ref().map(|raster| raster.image.id)
                 || old.inverted != frame.inverted
@@ -219,11 +234,7 @@ impl Renderer {
     }
 
     pub fn overlay(&self, frame: Bounds<Pixels>) -> Option<Option<PreviewOverlay>> {
-        if self.running && self.frame.is_none() {
-            return Some(None);
-        }
-        let rendered = self.frame.as_ref().filter(|frame| frame.available)?;
-        Some(self.raster(rendered).map(|raster| {
+        Some(self.display_raster()?.map(|raster| {
             let bounds = display_bounds(frame, raster.dimensions, raster.bounds);
             let dx = frame.size.width * TEXTURE_GUARD as f32 / raster.dimensions.0 as f32;
             let dy = frame.size.height * TEXTURE_GUARD as f32 / raster.dimensions.1 as f32;
@@ -237,6 +248,30 @@ impl Renderer {
         }))
     }
 
+    fn matches_current_scene(&self, rendered: &Frame) -> bool {
+        rendered.epoch == self.epoch
+            && self
+                .latest
+                .as_ref()
+                .is_some_and(|latest| rendered.scene.same_cues(latest))
+    }
+
+    fn display_raster(&self) -> Option<Option<&Raster>> {
+        let latest = self.latest.as_ref()?;
+        if latest.project.cues.is_empty() || (self.running && self.frame.is_none()) {
+            return Some(None);
+        }
+        let rendered = self.frame.as_ref().filter(|frame| frame.available)?;
+        // Keep the last complete overlay while the worker renders the new cues.
+        // Selection and ink measurements still require the current cue set.
+        Some(
+            rendered
+                .raster
+                .as_deref()
+                .filter(|raster| raster.dimensions == latest.dimensions),
+        )
+    }
+
     pub fn inverted_image(&self) -> Option<Arc<RenderImage>> {
         let frame = self.frame.as_ref()?;
         self.raster(frame)?;
@@ -244,18 +279,10 @@ impl Renderer {
     }
 
     fn raster<'a>(&self, frame: &'a Frame) -> Option<&'a Raster> {
-        let latest = self.latest.as_ref()?;
-        if latest.project.cues.is_empty() {
-            return None;
-        }
-        frame.raster.as_deref().filter(|raster| {
-            raster.dimensions == latest.dimensions
-                && raster
-                    .cue_ids
-                    .iter()
-                    .copied()
-                    .eq(latest.project.cues.iter().map(|cue| cue.id))
-        })
+        frame
+            .raster
+            .as_deref()
+            .filter(|_| self.matches_current_scene(frame))
     }
 
     pub fn ink_bands(&self, frame: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
@@ -323,13 +350,15 @@ impl Worker {
         }
     }
 
-    fn render(&mut self, epoch: u64, scene: &Scene) -> Frame {
-        let available = self.rasterize(scene);
+    fn render(&mut self, epoch: u64, scene: Arc<Scene>) -> Frame {
+        let available = self.rasterize(&scene);
+        let invert = scene.invert;
         Frame {
             epoch,
+            scene,
             available,
             raster: available.then(|| self.raster.clone()).flatten(),
-            inverted: (available && scene.invert)
+            inverted: (available && invert)
                 .then(|| self.inverted.clone())
                 .flatten(),
         }
@@ -342,15 +371,14 @@ impl Worker {
         let Ok(changed) = ass.render(&scene.project, scene.time, scene.dimensions) else {
             return false;
         };
-        let ids = scene.project.cues.iter().map(|cue| cue.id);
-        let new_cues = !self.cue_ids.iter().copied().eq(ids);
+        let new_cues = !self.cue_ids.iter().copied().eq(scene.cue_ids());
         let missing_hits = scene.pick
             && self
                 .raster
                 .as_ref()
                 .is_some_and(|raster| raster.hits.is_none());
         if changed || new_cues || missing_hits {
-            self.cue_ids = scene.project.cues.iter().map(|cue| cue.id).collect();
+            self.cue_ids = scene.cue_ids().collect();
             if changed {
                 self.inverted = None;
             }
@@ -367,7 +395,6 @@ impl Worker {
                     dimensions: scene.dimensions,
                     bounds: [overlay.x, overlay.y, overlay.width, overlay.height],
                     image,
-                    cue_ids: self.cue_ids.clone(),
                     ink: overlay.ink_bands.clone(),
                     hits,
                 })
@@ -480,6 +507,68 @@ fn display_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_cue_transition_keeps_the_last_overlay_visible() {
+        let scene = |cue_id| {
+            let mut project = Project::default();
+            if let Some(id) = cue_id {
+                project.add(0.0, 1.0, "Caption");
+                project.cues[0].id = id;
+            }
+            Arc::new(Scene {
+                project,
+                time: 0.0,
+                dimensions: (640, 360),
+                invert: false,
+                pick: false,
+            })
+        };
+        let old_scene = scene(Some(1));
+        let gap = Frame {
+            epoch: 0,
+            scene: scene(None),
+            raster: None,
+            inverted: None,
+            available: true,
+        };
+        let overlay = libass::Overlay {
+            bgra: vec![255; 4],
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            ink_bands: Vec::new(),
+        };
+        let mut renderer = Renderer::new();
+        renderer.running = true;
+        renderer.frame = Some(Frame {
+            epoch: 0,
+            scene: old_scene,
+            raster: Some(Arc::new(Raster {
+                dimensions: (640, 360),
+                bounds: [0, 0, 1, 1],
+                image: texture(&overlay, false),
+                ink: Vec::new(),
+                hits: None,
+            })),
+            inverted: None,
+            available: true,
+        });
+
+        renderer.latest = Some(scene(Some(2)));
+        assert!(
+            renderer
+                .display_raster()
+                .is_some_and(|raster| raster.is_some())
+        );
+        assert!(renderer.raster(renderer.frame.as_ref().unwrap()).is_none());
+        assert!(!renderer.matches_current_scene(&gap));
+
+        renderer.latest = Some(gap.scene.clone());
+        assert!(matches!(renderer.display_raster(), Some(None)));
+        assert!(renderer.matches_current_scene(&gap));
+    }
 
     #[test]
     fn preview_texture_extends_edge_color_without_extending_alpha() {
