@@ -491,6 +491,9 @@ impl Editor {
     }
 
     fn note_change(&mut self, cx: &mut Context<Self>) {
+        if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
+            self.leave_mask_edit();
+        }
         self.cue_list_rows.get_mut().take();
         self.dirty = true;
         if self.preview_drag.is_none()
@@ -532,6 +535,9 @@ impl Editor {
         };
         let media_changed = previous.media != self.project.media;
         self.project = previous;
+        if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
+            self.leave_mask_edit();
+        }
         self.selected_layer = self.cue().map(|cue| cue.layer);
         self.cue_list_rows.get_mut().take();
         self.dirty = self.history.dirty(&self.project);
@@ -559,6 +565,7 @@ impl Editor {
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.leave_mask_edit();
         self.selected = None;
         self.cue_tools.clear_selection();
         self.selected_layer = None;
@@ -655,6 +662,7 @@ impl Editor {
     fn select(&mut self, id: u64, seek: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.skipped_playback_cue = None;
         if self.selected != Some(id) {
+            self.leave_mask_edit();
             self.finish_property_scrub(cx);
             self.inspector.close_colors(window, cx);
             self.finish_inline(false, window, cx);
@@ -1022,6 +1030,7 @@ impl Editor {
                 self.time = 0.0;
             }
             self.resume_cue_follow();
+            self.leave_mask_edit();
             self.clock = Some((Instant::now(), self.time));
         }
         self.set_time(self.time, true, window, cx);
@@ -1754,7 +1763,11 @@ impl Editor {
             window.prevent_default();
             return;
         }
-        if key.key == "escape" && (self.preview_tool.draws() || self.vector_gesture.is_some()) {
+        if key.key == "escape"
+            && (self.preview_tool.draws()
+                || self.preview_tool == vector_preview::Tool::EditMask
+                || self.vector_gesture.is_some())
+        {
             self.finish_vector(true, window, cx);
             self.preview_tool = vector_preview::Tool::Select;
             cx.notify();

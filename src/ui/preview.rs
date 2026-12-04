@@ -435,7 +435,7 @@ impl Editor {
             .cloned();
         let script = [f64::from(self.project.width), f64::from(height)];
         let draft = self.vector_draft();
-        let clip_open = self.inspector.vector_clip_open();
+        let editing_mask = self.preview_tool == Tool::EditMask;
         if edit_id.is_some() {
             let raster = fit(area.get(), ratio);
             let frame = camera.frame(raster);
@@ -574,7 +574,7 @@ impl Editor {
                                     caption.paint(window, cx);
                                 }
                             }
-                            if let Some(controls) = controls {
+                            if !editing_mask && let Some(controls) = controls {
                                 Shaped::controls(
                                     controls,
                                     selected == edit_id,
@@ -583,12 +583,13 @@ impl Editor {
                                 );
                             }
                             if let Some(cue) = &vector {
-                                for shape in VectorShape::all(cue, frame, script, time) {
-                                    shape.paint(window, p.accent_text());
-                                }
-                                if clip_open {
+                                if editing_mask {
                                     for shape in VectorShape::clips(cue, frame, script) {
                                         shape.paint(window, p.playhead);
+                                    }
+                                } else {
+                                    for shape in VectorShape::all(cue, frame, script, time) {
+                                        shape.paint(window, p.accent_text());
                                     }
                                 }
                             }
@@ -881,6 +882,10 @@ impl Editor {
             .bg(rgb(p.panel))
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .when(self.can_edit_mask(), |bar| {
+                bar.child(self.mask_edit_button("preview-edit-mask", cx))
+                    .child(div().h(px(16.0)).w(px(1.0)).flex_none().bg(rgb(p.line)))
+            })
             .child(icon_button(
                 "preview-zoom-out",
                 "zoom-out",
@@ -924,6 +929,24 @@ impl Editor {
                 }),
                 cx,
             ))
+    }
+
+    pub(super) fn mask_edit_button(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui_component::button::Button {
+        let active = self.preview_tool == Tool::EditMask;
+        icon_button(
+            id,
+            if active { "check" } else { "focus-2" },
+            if active { "Done" } else { "Edit mask" },
+            active,
+            false,
+            cx.listener(|editor, _, window, cx| editor.toggle_mask_edit(window, cx)),
+            cx,
+        )
+        .w(px(100.0))
     }
 
     fn zoom_preview(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {

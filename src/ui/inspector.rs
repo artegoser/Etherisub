@@ -159,10 +159,6 @@ pub struct Inspector {
 }
 
 impl Inspector {
-    pub(super) fn vector_clip_open(&self) -> bool {
-        self.tab == InspectorTab::Layout && self.expanded[Details::Clipping as usize]
-    }
-
     pub(super) fn scrubbing(&self) -> bool {
         self.value_drag.is_some()
     }
@@ -1305,31 +1301,41 @@ impl Editor {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(if vector.is_some() {
-                    field_label("Drag the mask or its points in the preview.", p)
-                } else {
-                    self.properties(cue, Property::CLIP, cx)
+                .when(vector.is_none(), |controls| {
+                    controls.child(self.properties(cue, Property::CLIP, cx))
                 })
-                .child(div().flex().child(button(
-                    "draw-mask",
-                    if vector.is_some() {
-                        "Redraw mask"
-                    } else {
-                        "Draw mask"
-                    },
-                    self.preview_tool == super::vector_preview::Tool::Mask,
-                    cx.listener(|this, _, window, cx| {
-                        if let Some(start) = this
-                            .cue()
-                            .filter(|cue| !cue.contains(this.time))
-                            .map(|cue| cue.start)
-                        {
-                            this.seek(start, window, cx);
-                        }
-                        this.choose_preview_tool(super::vector_preview::Tool::Mask, window, cx);
-                    }),
-                    cx,
-                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .when(vector.is_some(), |row| {
+                            row.child(self.mask_edit_button("inspector-edit-mask", cx))
+                        })
+                        .child(button(
+                            "draw-mask",
+                            if vector.is_some() {
+                                "Redraw mask"
+                            } else {
+                                "Draw mask"
+                            },
+                            self.preview_tool == super::vector_preview::Tool::Mask,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(start) = this
+                                    .cue()
+                                    .filter(|cue| !cue.contains(this.time))
+                                    .map(|cue| cue.start)
+                                {
+                                    this.seek(start, window, cx);
+                                }
+                                this.choose_preview_tool(
+                                    super::vector_preview::Tool::Mask,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                            cx,
+                        )),
+                )
                 .child(
                     div()
                         .flex()

@@ -3,7 +3,9 @@ use gpui::*;
 use super::drawing::{fill_rect, line, offset};
 use super::theme::mix;
 use super::{Editor, Property};
-use crate::formats::ass_drawing::{Drawing, clip_drawings, drawings, point_bounds, set_mask};
+use crate::formats::ass_drawing::{
+    Drawing, clip_drawings, clip_inverse, drawings, point_bounds, set_mask,
+};
 use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
 use crate::model::{Cue, horizontal_anchor};
 
@@ -298,6 +300,7 @@ pub(super) enum Tool {
     Text,
     Draw(Kind),
     Mask,
+    EditMask,
 }
 
 impl Tool {
@@ -307,7 +310,7 @@ impl Tool {
 
     pub fn hint(self) -> Option<&'static str> {
         match self {
-            Self::Select | Self::Pan => None,
+            Self::Select | Self::Pan | Self::EditMask => None,
             Self::Text => Some("Click to place text"),
             Self::Draw(Kind::Polygon) | Self::Mask => {
                 Some("Add points · Double-click, click first point, or press Enter to close")
@@ -391,6 +394,35 @@ pub(super) struct Edit {
 }
 
 impl Editor {
+    pub(super) fn can_edit_mask(&self) -> bool {
+        self.cue().is_some_and(|cue| clip_inverse(cue).is_some())
+    }
+
+    pub(super) fn leave_mask_edit(&mut self) {
+        if self.preview_tool == Tool::EditMask {
+            self.preview_tool = Tool::Select;
+        }
+    }
+
+    pub(super) fn toggle_mask_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_tool == Tool::EditMask {
+            self.choose_preview_tool(Tool::Select, window, cx);
+        } else if self.can_edit_mask() {
+            if self.clock.is_some() {
+                self.toggle_play(window, cx);
+            }
+            if let Some(start) = self
+                .cue()
+                .filter(|cue| !cue.contains(self.time))
+                .map(|cue| cue.start)
+            {
+                self.seek(start, window, cx);
+                self.reveal_time();
+            }
+            self.choose_preview_tool(Tool::EditMask, window, cx);
+        }
+    }
+
     pub(super) fn choose_preview_tool(
         &mut self,
         tool: Tool,
@@ -455,35 +487,37 @@ impl Editor {
             f64::from(self.project.width),
             f64::from(self.project.height),
         ];
-        let clip_handles = self
-            .cue()
-            .into_iter()
-            .filter(|cue| self.inspector.vector_clip_open() && cue.contains(self.time))
-            .flat_map(|cue| Shape::clips(cue, frame, script))
-            .filter_map(|shape| {
-                let handle = shape
-                    .handle_at(at)
-                    .or_else(|| shape.contains(at).then_some(Handle::Body))?;
-                Some((shape, handle))
-            })
-            .max_by_key(|(_, handle)| !matches!(handle, Handle::Body))
-            .map(|(shape, handle)| (shape, Some(handle)));
-        let best = self
-            .project
-            .cues
-            .iter()
-            .filter(|cue| cue.contains(self.time))
-            .flat_map(|cue| Shape::all(cue, frame, script, self.time))
-            .filter_map(|shape| {
-                let handle = (Some(shape.id) == self.selected)
-                    .then(|| shape.handle_at(at))
-                    .flatten();
-                let hits_body = picked.map_or_else(|| shape.contains(at), |id| id == shape.id);
-                (handle.is_some() || hits_body).then_some((shape, handle))
-            })
-            .max_by_key(|(shape, handle)| (handle.is_some(), shape.layer, shape.id));
-        let Some((shape, handle)) = clip_handles.or(best) else {
-            return false;
+        let editing_mask = self.preview_tool == Tool::EditMask;
+        let hit = if editing_mask {
+            self.cue()
+                .filter(|cue| cue.contains(self.time))
+                .into_iter()
+                .flat_map(|cue| Shape::clips(cue, frame, script))
+                .filter_map(|shape| {
+                    let handle = shape
+                        .handle_at(at)
+                        .or_else(|| shape.contains(at).then_some(Handle::Body))?;
+                    Some((shape, handle))
+                })
+                .max_by_key(|(_, handle)| !matches!(handle, Handle::Body))
+                .map(|(shape, handle)| (shape, Some(handle)))
+        } else {
+            self.project
+                .cues
+                .iter()
+                .filter(|cue| cue.contains(self.time))
+                .flat_map(|cue| Shape::all(cue, frame, script, self.time))
+                .filter_map(|shape| {
+                    let handle = (Some(shape.id) == self.selected)
+                        .then(|| shape.handle_at(at))
+                        .flatten();
+                    let hits_body = picked.map_or_else(|| shape.contains(at), |id| id == shape.id);
+                    (handle.is_some() || hits_body).then_some((shape, handle))
+                })
+                .max_by_key(|(shape, handle)| (handle.is_some(), shape.layer, shape.id))
+        };
+        let Some((shape, handle)) = hit else {
+            return editing_mask;
         };
         if self.clock.is_some() {
             self.toggle_play(window, cx);
