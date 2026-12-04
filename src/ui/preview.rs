@@ -65,21 +65,6 @@ impl Camera {
         ));
         self.zoom = zoom;
     }
-
-    fn project(
-        self,
-        raster: Bounds<Pixels>,
-        frame: Bounds<Pixels>,
-        bounds: Bounds<Pixels>,
-    ) -> Bounds<Pixels> {
-        Bounds::new(
-            frame.origin + (bounds.origin - raster.origin) * self.zoom,
-            size(
-                bounds.size.width * self.zoom,
-                bounds.size.height * self.zoom,
-            ),
-        )
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -102,17 +87,10 @@ impl CaptionInk {
     fn measure(
         renderer: &super::ass_render::Renderer,
         cues: &[Cue],
-        raster: Bounds<Pixels>,
         frame: Bounds<Pixels>,
-        camera: Camera,
-        factor: f32,
     ) -> Option<Self> {
         let [cue] = cues else { return None };
-        let bands: Vec<_> = renderer
-            .ink_bands(raster, factor)
-            .into_iter()
-            .map(|bounds| camera.project(raster, frame, bounds))
-            .collect();
+        let bands = renderer.ink_bands(frame);
         let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
         Some(Self {
             id: cue.id,
@@ -374,11 +352,18 @@ fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
 }
 
 impl Editor {
+    fn preview_dimensions(&self) -> (u32, u32) {
+        self.info
+            .as_ref()
+            .filter(|info| info.video)
+            .map_or((self.project.width, self.project.height), |info| {
+                (info.width, info.height)
+            })
+    }
+
     fn preview_ratio(&self) -> f32 {
-        self.info.as_ref().filter(|info| info.video).map_or(
-            self.project.width as f32 / self.project.height as f32,
-            |info| info.width as f32 / info.height as f32,
-        )
+        let (width, height) = self.preview_dimensions();
+        width as f32 / height as f32
     }
 
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -411,6 +396,7 @@ impl Editor {
         let p = palette(cx);
         let corners = radii(cx);
         let height = self.project.height;
+        let dimensions = self.preview_dimensions();
         let ratio = self.preview_ratio();
         let picture = self.picture.clone();
         let selected = if self.clock.is_none() {
@@ -438,17 +424,12 @@ impl Editor {
             let frame = camera.frame(raster);
             let mut renderer = renderer.borrow_mut();
             let renderer = renderer.as_mut()?;
-            let overlay = renderer.render(&snapshot, time, raster, window).ok()?;
-            *ink.borrow_mut() = CaptionInk::measure(
-                renderer,
-                &snapshot.cues,
-                raster,
-                frame,
-                camera,
-                window.scale_factor(),
-            );
+            let overlay = renderer
+                .render(&snapshot, time, dimensions, frame, window)
+                .ok()?;
+            *ink.borrow_mut() = CaptionInk::measure(renderer, &snapshot.cues, frame);
             frame_bounds.set(frame);
-            Some((raster, overlay))
+            Some((frame, overlay))
         });
         let inline = self.inline_edit.as_ref().and_then(|edit| {
             let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
@@ -505,19 +486,16 @@ impl Editor {
                             .collect();
                         let mut renderer = renderer.borrow_mut();
                         let overlay = if let Some((_, overlay)) =
-                            prepared.filter(|(bounds, _)| *bounds == raster)
+                            prepared.filter(|(bounds, _)| *bounds == frame)
                         {
                             Some(overlay)
                         } else {
                             renderer.as_mut().and_then(|renderer| {
-                                renderer.render(&snapshot, time, raster, window).ok()
+                                renderer
+                                    .render(&snapshot, time, dimensions, frame, window)
+                                    .ok()
                             })
-                        }
-                        .map(|overlay| {
-                            overlay.map(|(image, bounds)| {
-                                (image, camera.project(raster, frame, bounds))
-                            })
-                        });
+                        };
                         let inverted = if show_selection {
                             renderer
                                 .as_mut()
@@ -526,14 +504,7 @@ impl Editor {
                             None
                         };
                         let measurement = renderer.as_ref().and_then(|renderer| {
-                            CaptionInk::measure(
-                                renderer,
-                                &snapshot.cues,
-                                raster,
-                                frame,
-                                camera,
-                                window.scale_factor(),
-                            )
+                            CaptionInk::measure(renderer, &snapshot.cues, frame)
                         });
                         let controls = text
                             .iter()
@@ -1171,17 +1142,10 @@ impl Editor {
         }
         let picked = if self.preview_tool == Tool::Select {
             let snapshot = super::ass_render::snapshot(&self.project, self.time);
-            let raster = fit(self.preview_area.get(), self.preview_ratio());
-            self.ass_preview.borrow_mut().as_mut().and_then(|renderer| {
-                renderer.pick(
-                    snapshot,
-                    self.time,
-                    raster,
-                    frame,
-                    event.position,
-                    window.scale_factor(),
-                )
-            })
+            self.ass_preview
+                .borrow_mut()
+                .as_mut()
+                .and_then(|renderer| renderer.pick(snapshot, self.time, frame, event.position))
         } else {
             None
         };

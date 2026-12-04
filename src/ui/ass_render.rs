@@ -12,6 +12,7 @@ pub struct Renderer {
     picker: Option<libass::Renderer>,
     texture: Option<Arc<RenderImage>>,
     inverted: Option<Arc<RenderImage>>,
+    dimensions: (u32, u32),
 }
 
 impl Renderer {
@@ -21,6 +22,7 @@ impl Renderer {
             picker: None,
             texture: None,
             inverted: None,
+            dimensions: (0, 0),
         })
     }
 
@@ -63,18 +65,16 @@ impl Renderer {
         )
     }
 
-    pub fn ink_bands(&self, frame: Bounds<Pixels>, factor: f32) -> Vec<Bounds<Pixels>> {
+    pub fn ink_bands(&self, frame: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
         self.ass.overlay().map_or_else(Vec::new, |overlay| {
             overlay
                 .ink_bands
                 .iter()
                 .map(|&[left, top, right, bottom]| {
-                    Bounds::new(
-                        frame.origin + point(px(left as f32 / factor), px(top as f32 / factor)),
-                        size(
-                            px((right - left) as f32 / factor),
-                            px((bottom - top) as f32 / factor),
-                        ),
+                    display_bounds(
+                        frame,
+                        self.dimensions,
+                        [left, top, right - left, bottom - top],
                     )
                 })
                 .collect()
@@ -85,12 +85,10 @@ impl Renderer {
         &mut self,
         mut snapshot: Project,
         time: f64,
-        raster: Bounds<Pixels>,
         frame: Bounds<Pixels>,
         position: Point<Pixels>,
-        scale: f32,
     ) -> Option<u64> {
-        let dims = raster_dimensions(raster, scale);
+        let dims = self.dimensions;
         if snapshot.cues.is_empty() || dims.0 == 0 || dims.1 == 0 {
             return None;
         }
@@ -132,12 +130,15 @@ impl Renderer {
         &mut self,
         project: &Project,
         time: f64,
-        bounds: Bounds<Pixels>,
+        dimensions: (u32, u32),
+        frame: Bounds<Pixels>,
         window: &mut Window,
     ) -> anyhow::Result<Option<(Arc<RenderImage>, Bounds<Pixels>)>> {
-        let factor = window.scale_factor();
-        let dims = raster_dimensions(bounds, factor);
-        if self.ass.render(project, time, dims)? {
+        // ASS outlines and shadows can use output pixels independently of PlayRes.
+        // Rasterize at source resolution and scale the result with the video.
+        let changed = self.ass.render(project, time, dimensions)?;
+        self.dimensions = dimensions;
+        if changed {
             self.clear_textures(window);
             if let Some(overlay) = self.ass.overlay() {
                 let frame =
@@ -151,22 +152,25 @@ impl Renderer {
             .as_ref()
             .zip(self.ass.overlay())
             .map(|(texture, overlay)| {
-                let bounds = Bounds::new(
-                    bounds.origin
-                        + point(px(overlay.x as f32 / factor), px(overlay.y as f32 / factor)),
-                    size(
-                        px(overlay.width as f32 / factor),
-                        px(overlay.height as f32 / factor),
-                    ),
+                let bounds = display_bounds(
+                    frame,
+                    dimensions,
+                    [overlay.x, overlay.y, overlay.width, overlay.height],
                 );
                 (texture.clone(), bounds)
             }))
     }
 }
 
-fn raster_dimensions(bounds: Bounds<Pixels>, factor: f32) -> (u32, u32) {
-    (
-        (f32::from(bounds.size.width) * factor).ceil() as u32,
-        (f32::from(bounds.size.height) * factor).ceil() as u32,
+fn display_bounds(
+    frame: Bounds<Pixels>,
+    dimensions: (u32, u32),
+    [x, y, width, height]: [u32; 4],
+) -> Bounds<Pixels> {
+    let sx = frame.size.width / dimensions.0 as f32;
+    let sy = frame.size.height / dimensions.1 as f32;
+    Bounds::new(
+        frame.origin + point(sx * x as f32, sy * y as f32),
+        size(sx * width as f32, sy * height as f32),
     )
 }
