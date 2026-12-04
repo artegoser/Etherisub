@@ -102,9 +102,9 @@ Before export, choose **Project → Check subtitles** to review timing, overlaps
 
 ### Embedded subtitle tracks
 
-Open the video, then use **Project → Subtitle tracks** to open an existing text track, start a fresh track, or add the current subtitles as another track. You can add the first subtitle track to a file that has none.
+Open the video and use **Project → New subtitle track** to start a fresh track. **Project → Add current as new … track** adds the current subtitles to the media, even when the file has no subtitle tracks. Use **Project → Subtitle tracks** to open an existing text track.
 
-Use **File → Export → Embed a subtitle track in a copy** to keep the source file and write new media with a selectable track. MKV supports ASS, SubRip, and WebVTT tracks. MP4 and MOV use Timed Text, and WebM uses WebVTT. The destination must support the source audio and video codecs. Use MKV with ASS to carry rich subtitle styling.
+Use **File → Export with embedded subtitles…** to keep the source file and write new media with a selectable track. MKV supports ASS, SubRip, and WebVTT tracks. MP4 and MOV use Timed Text, and WebM uses WebVTT. The destination must support the source audio and video codecs. Use MKV with ASS to carry rich subtitle styling.
 
 ## Files
 

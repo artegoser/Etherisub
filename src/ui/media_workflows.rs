@@ -250,6 +250,7 @@ impl Editor {
     }
 
     pub(super) fn new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_layer_edit(false, window, cx);
         self.discard_current_recovery(cx);
         self.project.speakers = self
             .project
@@ -269,7 +270,67 @@ impl Editor {
         self.history.reset(&self.project, true);
         self.dirty = false;
         self.inspector.sync(None, self.time, true, window, cx);
-        self.status("New subtitle track. Add cues, then use Project → Subtitle tracks to add it to the media.", cx);
+        self.status("New subtitle track. Add cues, then choose Add current as new track from the Project menu.", cx);
+    }
+
+    pub(super) fn show_mux_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
+        self.focus.focus(window);
+        self.mux_settings_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn mux_options(&self, corners: Corners<Pixels>, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        unsaved::modal_backdrop(corners).child(
+            unsaved::modal_panel(416.0, cx)
+                .id("mux-options")
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .child("Export with embedded subtitles"),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("Choose a container that supports the source audio and video."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(Container::ALL.map(|container| {
+                            button(
+                                container.extension(),
+                                format!(
+                                    ".{} · {}",
+                                    container.extension(),
+                                    container.formats()[0].label()
+                                ),
+                                false,
+                                cx.listener(move |editor, _, window, cx| {
+                                    editor.mux_settings_open = false;
+                                    editor.choose_mux_destination(container, window, cx);
+                                }),
+                                cx,
+                            )
+                        })),
+                )
+                .child(div().flex().justify_end().child(button(
+                    "cancel-mux",
+                    "Cancel",
+                    false,
+                    cx.listener(|editor, _, _, cx| {
+                        editor.mux_settings_open = false;
+                        cx.notify();
+                    }),
+                    cx,
+                ))),
+        )
     }
 
     pub(super) fn choose_mux_destination(
@@ -291,7 +352,7 @@ impl Editor {
             .unwrap_or("Video");
         self.pick_file(
             file_picker::Request {
-                title: "Export video with a subtitle track",
+                title: "Export media with a subtitle track",
                 directory: self.file_directory(true),
                 subtitles_only: false,
                 output: Some(file_picker::Output {

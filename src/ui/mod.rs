@@ -213,6 +213,7 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
+    mux_settings_open: bool,
     settings_window: Option<WindowHandle<Root>>,
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
@@ -334,6 +335,7 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
+            mux_settings_open: false,
             settings_window: None,
             file_picker: None,
             #[cfg(target_os = "linux")]
@@ -1635,9 +1637,10 @@ impl Editor {
             self.unsaved_shortcut(key, window, cx);
             return;
         }
-        if self.render_settings_open {
+        if self.render_settings_open || self.mux_settings_open {
             if key.key == "escape" {
                 self.render_settings_open = false;
+                self.mux_settings_open = false;
                 cx.notify();
             }
             return;
@@ -2079,6 +2082,7 @@ impl Render for Editor {
                     && this.ass_source.is_none()
                     && this.file_picker.is_none()
                     && !this.render_settings_open
+                    && !this.mux_settings_open
                     && !this.recovery.open
                 {
                     this.open_cue_find(window, cx);
@@ -2213,6 +2217,9 @@ impl Render for Editor {
                         count => format!("{count} cues"),
                     }),
             )
+            .when(self.mux_settings_open, |editor| {
+                editor.child(self.mux_options(corners, cx))
+            })
             .when(self.render_settings_open, |editor| {
                 editor.child(self.render_options(corners, cx))
             })

@@ -434,22 +434,21 @@ impl Editor {
                                 )
                                 .icon(icon("device-floppy")),
                             )
-                            .submenu(
-                                "Export",
-                                window,
-                                cx,
-                                move |menu, window, cx| {
-                                    export_menu(
-                                        menu,
-                                        &export,
-                                        if embedded { container } else { None },
-                                        can_render,
-                                        can_mux,
-                                        window,
-                                        cx,
-                                    )
-                                },
-                            )
+                            .submenu("Export", window, cx, move |menu, _, _| {
+                                export_menu(
+                                    menu,
+                                    &export,
+                                    if embedded { container } else { None },
+                                    can_render,
+                                )
+                            })
+                            .when(can_mux, |menu| {
+                                menu.item(menu_item(
+                                    &file,
+                                    "Export with embedded subtitles…",
+                                    Editor::show_mux_options,
+                                ))
+                            })
                         },
                     ))
                     .child(menu_trigger("main-edit", "Edit", move |menu, _, _| {
@@ -486,40 +485,31 @@ impl Editor {
                                     Editor::review_cue_issues,
                                 ));
                             if let Some(container) = container {
+                                menu = menu.separator().item(menu_item(
+                                    &project,
+                                    "New subtitle track",
+                                    Editor::confirm_new_track,
+                                ));
+                                if can_mux {
+                                    for &format in container.formats() {
+                                        menu = menu.item(menu_item(
+                                            &project,
+                                            format!("Add current as new {} track", format.label()),
+                                            move |editor, window, cx| {
+                                                editor.mux_track(None, Some(format), window, cx)
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                            if let Some(tracks) = tracks.clone().filter(|tracks| !tracks.is_empty())
+                            {
                                 let target = project.clone();
-                                let tracks = tracks.clone().unwrap_or_default();
                                 menu = menu.submenu(
                                     "Subtitle tracks",
                                     window,
                                     cx,
                                     move |mut menu, _, _| {
-                                        menu = menu.item(menu_item(
-                                            &target,
-                                            "New subtitle track",
-                                            Editor::confirm_new_track,
-                                        ));
-                                        if can_mux {
-                                            for &format in container.formats() {
-                                                menu = menu.item(menu_item(
-                                                    &target,
-                                                    format!(
-                                                        "Add current as new {} track",
-                                                        format.label()
-                                                    ),
-                                                    move |editor, window, cx| {
-                                                        editor.mux_track(
-                                                            None,
-                                                            Some(format),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                ));
-                                            }
-                                        }
-                                        if !tracks.is_empty() {
-                                            menu = menu.separator();
-                                        }
                                         for track in &tracks {
                                             let name = track.label();
                                             let glyph = if selected_track == Some(track.index) {
@@ -634,9 +624,6 @@ fn export_menu(
     target: &WeakEntity<Editor>,
     embedded: Option<Container>,
     can_render: bool,
-    can_mux: bool,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     for (label, format) in [
         ("Project (.ether)", Format::Project),
@@ -658,27 +645,6 @@ fn export_menu(
                 move |editor, window, cx| editor.save_track(Some(format), window, cx),
             ));
         }
-    }
-    if can_mux {
-        let target = target.clone();
-        menu = menu.separator().submenu(
-            "Embed a subtitle track in a copy",
-            window,
-            cx,
-            move |mut menu, _, _| {
-                for container in Container::ALL {
-                    let label = format!(
-                        ".{} · {}",
-                        container.extension(),
-                        container.formats()[0].label()
-                    );
-                    menu = menu.item(menu_item(&target, label, move |editor, window, cx| {
-                        editor.choose_mux_destination(container, window, cx);
-                    }));
-                }
-                menu
-            },
-        );
     }
     if can_render {
         menu = menu.separator().item(
