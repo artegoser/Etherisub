@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, Sizable,
+    checkbox::Checkbox,
     input::{Input, InputState},
     menu::DropdownMenu,
 };
@@ -28,11 +29,61 @@ pub(super) struct TrackSettings {
     export: Option<Container>,
     title: Entity<InputState>,
     language: Entity<InputState>,
+    custom_language: bool,
     default: bool,
     forced: bool,
     audio: bool,
     error: Option<String>,
 }
+
+// Keep common choices easy to browse. The custom field accepts other ISO 639 codes.
+const TRACK_LANGUAGES: &[(&str, &str)] = &[
+    ("ara", "Arabic"),
+    ("ben", "Bengali"),
+    ("bul", "Bulgarian"),
+    ("yue", "Cantonese"),
+    ("zho", "Chinese"),
+    ("hrv", "Croatian"),
+    ("ces", "Czech"),
+    ("dan", "Danish"),
+    ("nld", "Dutch"),
+    ("eng", "English"),
+    ("est", "Estonian"),
+    ("fil", "Filipino"),
+    ("fin", "Finnish"),
+    ("fra", "French"),
+    ("kat", "Georgian"),
+    ("deu", "German"),
+    ("ell", "Greek"),
+    ("heb", "Hebrew"),
+    ("hin", "Hindi"),
+    ("hun", "Hungarian"),
+    ("ind", "Indonesian"),
+    ("ita", "Italian"),
+    ("jpn", "Japanese"),
+    ("kaz", "Kazakh"),
+    ("kor", "Korean"),
+    ("lav", "Latvian"),
+    ("lit", "Lithuanian"),
+    ("msa", "Malay"),
+    ("nor", "Norwegian"),
+    ("fas", "Persian"),
+    ("pol", "Polish"),
+    ("por", "Portuguese"),
+    ("ron", "Romanian"),
+    ("rus", "Russian"),
+    ("srp", "Serbian"),
+    ("slk", "Slovak"),
+    ("slv", "Slovenian"),
+    ("spa", "Spanish"),
+    ("swe", "Swedish"),
+    ("tam", "Tamil"),
+    ("tha", "Thai"),
+    ("tur", "Turkish"),
+    ("ukr", "Ukrainian"),
+    ("urd", "Urdu"),
+    ("vie", "Vietnamese"),
+];
 
 impl Editor {
     pub(super) fn track_selectors(
@@ -278,6 +329,7 @@ impl Editor {
             export,
             TrackMetadata {
                 title,
+                default: true,
                 ..Default::default()
             },
             false,
@@ -343,6 +395,10 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
         self.focus.focus(window);
+        let custom_language = !metadata.language.is_empty()
+            && !TRACK_LANGUAGES
+                .iter()
+                .any(|&(code, _)| code == metadata.language);
         self.track_settings = Some(TrackSettings {
             edit,
             export,
@@ -352,15 +408,105 @@ impl Editor {
                 input
             }),
             language: cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder("eng, rus, jpn…");
+                let mut input = InputState::new(window, cx).placeholder("Three-letter code");
                 input.set_value(metadata.language, window, cx);
                 input
             }),
+            custom_language,
             default: metadata.default,
             forced: metadata.forced,
             audio,
             error: None,
         });
+        cx.notify();
+    }
+
+    fn track_language_field(
+        &self,
+        settings: &TrackSettings,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let value = settings.language.read(cx).value();
+        let selected = if settings.custom_language {
+            "Other language code"
+        } else {
+            TRACK_LANGUAGES
+                .iter()
+                .find(|&&(code, _)| code == value.as_ref())
+                .map_or("Unspecified", |&(_, name)| name)
+        };
+        let custom = settings.custom_language;
+        let target = cx.entity().downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child("Language")
+            .child(
+                selection_field("track-language", selected, px(280.0), cx).dropdown_menu(
+                    move |menu, _, _| {
+                        TRACK_LANGUAGES.iter().copied().fold(
+                            menu.scrollable(true)
+                                .max_h(px(240.0))
+                                .item(
+                                    menu_item(&target, "Unspecified", |editor, window, cx| {
+                                        editor.set_track_language(Some(""), window, cx);
+                                    })
+                                    .checked(!custom && value.is_empty()),
+                                )
+                                .item(
+                                    menu_item(
+                                        &target,
+                                        "Other language code…",
+                                        |editor, window, cx| {
+                                            editor.set_track_language(None, window, cx);
+                                        },
+                                    )
+                                    .checked(custom),
+                                )
+                                .separator(),
+                            |menu, (code, name)| {
+                                menu.item(
+                                    menu_item(&target, name, move |editor, window, cx| {
+                                        editor.set_track_language(Some(code), window, cx);
+                                    })
+                                    .checked(!custom && code == value.as_ref()),
+                                )
+                            },
+                        )
+                    },
+                ),
+            )
+            .when(settings.custom_language, |field| {
+                field.child(Input::new(&settings.language).small())
+            })
+    }
+
+    fn set_track_language(
+        &mut self,
+        code: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = &mut self.track_settings else {
+            return;
+        };
+        let was_custom = settings.custom_language;
+        settings.custom_language = code.is_none();
+        settings.error = None;
+        if let Some(code) = code {
+            settings
+                .language
+                .update(cx, |input, cx| input.set_value(code.to_owned(), window, cx));
+        } else {
+            if !was_custom {
+                settings
+                    .language
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            let focus = settings.language.focus_handle(cx);
+            window.on_next_frame(move |window, _| focus.focus(window));
+        }
         cx.notify();
     }
 
@@ -435,42 +581,38 @@ impl Editor {
                         .child("Title")
                         .child(Input::new(&settings.title).small()),
                 )
+                .child(self.track_language_field(settings, cx))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
-                        .child("Language code")
-                        .child(Input::new(&settings.language).small()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.0))
-                        .child(button(
-                            "default-track",
-                            "Default",
-                            settings.default,
-                            cx.listener(|editor, _, _, cx| {
-                                if let Some(settings) = &mut editor.track_settings {
-                                    settings.default = !settings.default;
-                                }
-                                cx.notify();
-                            }),
-                            cx,
-                        ))
-                        .when(!settings.audio && can_force, |row| {
-                            row.child(button(
-                                "forced-track",
-                                "Forced",
-                                settings.forced,
-                                cx.listener(|editor, _, _, cx| {
+                        .gap(px(10.0))
+                        .child(track_flag(
+                            Checkbox::new("default-track")
+                                .label("Set as default track")
+                                .checked(settings.default)
+                                .on_click(cx.listener(|editor, checked, _, cx| {
                                     if let Some(settings) = &mut editor.track_settings {
-                                        settings.forced = !settings.forced;
+                                        settings.default = *checked;
                                     }
                                     cx.notify();
-                                }),
-                                cx,
+                                })),
+                            "Players may select this track automatically. It replaces the existing default for this track type.",
+                            p.muted,
+                        ))
+                        .when(!settings.audio && can_force, |form| {
+                            form.child(track_flag(
+                                Checkbox::new("forced-track")
+                                    .label("Mark as forced subtitles")
+                                    .checked(settings.forced)
+                                    .on_click(cx.listener(|editor, checked, _, cx| {
+                                        if let Some(settings) = &mut editor.track_settings {
+                                            settings.forced = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                                "Players may show this track when regular subtitles are off. Use it for signs or dialogue that needs translation.",
+                                p.muted,
                             ))
                         }),
                 )
@@ -511,4 +653,14 @@ impl Editor {
                 ),
         )
     }
+}
+
+fn track_flag(checkbox: Checkbox, description: &'static str, muted: u32) -> Div {
+    div().flex().flex_col().gap(px(3.0)).child(checkbox).child(
+        div()
+            .pl(px(24.0))
+            .text_size(px(12.0))
+            .text_color(rgb(muted))
+            .child(description),
+    )
 }
