@@ -1,6 +1,7 @@
 mod ass;
 pub(crate) mod ass_drawing;
 pub(crate) mod ass_inline;
+mod ether;
 mod eths;
 
 use std::fs;
@@ -166,13 +167,16 @@ impl AssSource {
 
 pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {
     let format = Format::from_path(path)?;
-    if format == Format::Eths {
-        let bytes = fs::read(path).with_context(|| format!("Read {}", path.display()))?;
-        let project = eths::read(&bytes).with_context(|| format!("Parse {}", path.display()))?;
-        return Ok((project, Vec::new()));
+    let bytes = fs::read(path).with_context(|| format!("Read {}", path.display()))?;
+    decode_bytes(format, &bytes).with_context(|| format!("Parse {}", path.display()))
+}
+
+fn decode_bytes(format: Format, bytes: &[u8]) -> Result<(Project, Vec<&'static str>)> {
+    match format {
+        Format::Project => Ok((ether::read(bytes)?, Vec::new())),
+        Format::Eths => Ok((eths::read(bytes)?, Vec::new())),
+        _ => decode(format, std::str::from_utf8(bytes)?),
     }
-    let content = fs::read_to_string(path).with_context(|| format!("Read {}", path.display()))?;
-    decode(format, &content).with_context(|| format!("Parse {}", path.display()))
 }
 
 pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
@@ -185,7 +189,17 @@ pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
     let warnings;
     {
         let mut out = BufWriter::new(file.as_file_mut());
-        warnings = encode(project, format, &mut out)?;
+        warnings = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            project.validate()?;
+            serde_json::to_writer_pretty(&mut out, project)?;
+            writeln!(out)?;
+            Vec::new()
+        } else {
+            encode(project, format, &mut out)?
+        };
         out.flush()?;
     }
     file.as_file().sync_all()?;
@@ -197,14 +211,7 @@ pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
 fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     let text = text.trim_start_matches('\u{feff}');
     let (project, warnings) = match format {
-        Format::Project => {
-            let mut project: Project = serde_json::from_str(text)?;
-            for cue in &mut project.cues {
-                ass_drawing::promote_project_cue(cue);
-            }
-            (project, Vec::new())
-        }
-        Format::Eths => bail!("ETHS requires binary input"),
+        Format::Project | Format::Eths => bail!("Use the native file reader"),
         Format::Ass => ass::decode(&text.replace('\r', ""))?,
         Format::Srt | Format::Vtt => read_timed_text(format, text)?,
     };
@@ -220,8 +227,7 @@ pub(crate) fn encode(
     project.validate()?;
     match format {
         Format::Project => {
-            serde_json::to_writer_pretty(&mut *out, project)?;
-            writeln!(out)?;
+            ether::write(project, out)?;
             Ok(Vec::new())
         }
         Format::Eths => {
@@ -513,7 +519,7 @@ mod tests {
         let (source, _) = decode(Format::Ass, input).unwrap();
         let mut native = Vec::new();
         encode(&source, Format::Project, &mut native).unwrap();
-        let (reopened, _) = decode(Format::Project, str::from_utf8(&native).unwrap()).unwrap();
+        let (reopened, _) = decode_bytes(Format::Project, &native).unwrap();
         assert_eq!(ass_source(&reopened).unwrap().text, input);
         let mut styled = reopened.clone();
         ass_inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
@@ -601,16 +607,45 @@ mod tests {
         track.keys[0].curve.set_handle(false, [0.6, 0.0]);
         let mut bytes = Vec::new();
         encode(&project, Format::Project, &mut bytes).unwrap();
-        assert_eq!(
-            decode(Format::Project, std::str::from_utf8(&bytes).unwrap())
-                .unwrap()
-                .0,
-            project
-        );
+        assert_eq!(decode_bytes(Format::Project, &bytes).unwrap().0, project);
         assert!(
             !encode(&project, Format::Srt, &mut Vec::new())
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn legacy_project_opens_and_saves_as_binary_with_its_media_path() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("legacy.ether");
+        let json_path = path.with_extension("json");
+        let mut project = Project {
+            media: Some("video.mkv".into()),
+            ..Project::default()
+        };
+        project.add(1.0, 3.0, "旧");
+        write(&project, &json_path)?;
+        let json = fs::read(&json_path)?;
+        assert_eq!(serde_json::from_slice::<Project>(&json)?, project);
+
+        fs::write(&path, [b"\xef\xbb\xbf".as_slice(), &json].concat())?;
+        let (opened, _) = read(&path)?;
+        assert_eq!(opened, project);
+        write(&opened, &path)?;
+
+        let mut bytes = fs::read(&path)?;
+        assert!(bytes.starts_with(b"ETHR\x01\x00"));
+        assert_eq!(read(&path)?.0, project);
+        bytes.push(0);
+        assert!(decode_bytes(Format::Project, &bytes).is_err());
+        bytes[4] = 2;
+        assert!(
+            decode_bytes(Format::Project, &bytes)
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported Etherisub project format version 2")
+        );
+        Ok(())
     }
 }

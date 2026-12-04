@@ -110,7 +110,7 @@ Use **File → Export with embedded subtitles…** to keep the source file and w
 
 ## Files
 
-- **Etherisub project** `(.ether)` saves the editing session and the path to its media files.
+- **Etherisub project** `(.ether)` saves the editing session and the media path in a binary format. Older JSON projects can still be opened.
 - **Etherisub subtitles** `(.eths)` carry timing, styling, shapes, layers, and animation in a standalone subtitle file.
 - **ASS, SubRip, and WebVTT** can be imported and exported as standalone files.
 
