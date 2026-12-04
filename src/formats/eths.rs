@@ -474,4 +474,20 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn shared_styles_and_speakers_round_trip() {
+        let mut project = Project::default();
+        let cue = project.add(1.0, 3.0, "Dialogue");
+        project.set_speaker(&BTreeSet::from([cue]), "Narrator");
+        project.set_speaker(&BTreeSet::new(), "Guest");
+        project.save_style(cue, "Dialogue", 1.0);
+        let mut bytes = Vec::new();
+        write(&project, &mut bytes).unwrap();
+        let read = read(&bytes).unwrap();
+        assert_eq!(read.speakers, project.speakers);
+        assert_eq!(read.styles, project.styles);
+        assert_eq!(read.cues[0].layout.actor, "Narrator");
+        assert_eq!(read.cues[0].style.as_deref(), Some("Dialogue"));
+    }
 }

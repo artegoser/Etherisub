@@ -51,7 +51,7 @@ const APP_ID: &str = "com.artegoser.Etherisub";
 const FONT: &str = "Inter";
 const MONO: &str = "monospace";
 
-actions!(etherisub, [Undo, Redo]);
+actions!(etherisub, [Undo, Redo, FindCues]);
 const KEY_CONTEXT: &str = "Etherisub";
 const TRANSPORT_HEIGHT: f32 = 42.0;
 const STATUS_HEIGHT: f32 = 25.0;
@@ -102,6 +102,15 @@ pub fn run(path: Option<PathBuf>) {
                 gpui_component::input::Enter { secondary: false },
                 Some(cue_list::KEY_CONTEXT),
             )]);
+            let find_key = if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            };
+            cx.bind_keys([
+                KeyBinding::new(find_key, FindCues, Some(KEY_CONTEXT)),
+                KeyBinding::new(find_key, FindCues, Some("Etherisub > Input")),
+            ]);
             for context in [KEY_CONTEXT, "Input"] {
                 cx.bind_keys([
                     KeyBinding::new("ctrl-z", Undo, Some(context)),
@@ -1715,7 +1724,6 @@ impl Editor {
             }
             match key.key.as_str() {
                 "s" => self.save(Save::Project, window, cx),
-                "f" => self.open_cue_find(window, cx),
                 "o" if key.modifiers.shift => self.open_dialog(Open::Media, window, cx),
                 "o" => self.open_dialog(Open::Project, window, cx),
                 "," => self.open_settings(window, cx),
@@ -1725,6 +1733,7 @@ impl Editor {
             if self.inline_edit.is_some()
                 || self.cue_list_edit.is_some()
                 || self.inspector.has_focus(window, cx)
+                || self.cue_tools.has_focus(window, cx)
             {
                 return;
             }
@@ -1917,6 +1926,9 @@ impl Editor {
             self.finish_cue_list_edit(false, window, cx);
             self.finish_layer_edit(false, window, cx);
             self.resume_cue_follow();
+            if tab != Tab::Cues {
+                self.cue_tools.clear_selection();
+            }
             self.tab = tab;
             cx.notify();
         }
@@ -2009,9 +2021,22 @@ impl Render for Editor {
             MIN_PROPERTIES_WIDTH,
             (width - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),
         );
-        let player_height = (workspace_height * 0.81 - TIMELINE_HEADER_HEIGHT).clamp(
+        let (splitter, preferred_player_height, min_workspace_panel) = if self.tab == Tab::Cues {
+            (
+                "workspace-cue-list",
+                workspace_height * 0.49,
+                TIMELINE_HEADER_HEIGHT + 220.0,
+            )
+        } else {
+            (
+                "workspace-timeline",
+                workspace_height * 0.81 - TIMELINE_HEADER_HEIGHT,
+                MIN_TIMELINE_HEIGHT,
+            )
+        };
+        let player_height = preferred_player_height.clamp(
             MIN_PLAYER_HEIGHT,
-            (workspace_height - MIN_TIMELINE_HEIGHT).max(MIN_PLAYER_HEIGHT),
+            (workspace_height - min_workspace_panel).max(MIN_PLAYER_HEIGHT),
         );
         let status = self
             .status
@@ -2049,6 +2074,16 @@ impl Render for Editor {
             .on_action(
                 cx.listener(|this, _: &Redo, window, cx| this.restore_history(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &FindCues, window, cx| {
+                if this.unsaved.is_none()
+                    && this.ass_source.is_none()
+                    && this.file_picker.is_none()
+                    && !this.render_settings_open
+                    && !this.recovery.open
+                {
+                    this.open_cue_find(window, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::shortcuts))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.wheel_scroll.cancel();
@@ -2096,7 +2131,7 @@ impl Render for Editor {
                                 .size(px(width - properties_width))
                                 .size_range(px(MIN_EDITOR_WIDTH)..Pixels::MAX)
                                 .child(
-                                    v_resizable("workspace-timeline")
+                                    v_resizable(splitter)
                                         .child(
                                             resizable_panel()
                                                 .size(px(player_height))
@@ -2106,7 +2141,7 @@ impl Render for Editor {
                                         .child(
                                             resizable_panel()
                                                 .size(px(workspace_height - player_height))
-                                                .size_range(px(MIN_TIMELINE_HEIGHT)..Pixels::MAX)
+                                                .size_range(px(min_workspace_panel)..Pixels::MAX)
                                                 .child(
                                                     div()
                                                         .size_full()

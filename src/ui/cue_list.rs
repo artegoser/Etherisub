@@ -213,9 +213,10 @@ impl Editor {
             .map(|(index, _)| index)
             .collect();
         self.cue_tools.visible = indexes.iter().map(|&index| rows[index].id).collect();
-        self.cue_tools
-            .selected
-            .retain(|id| rows.iter().any(|row| row.id == *id));
+        if !self.cue_tools.selected.is_empty() {
+            let ids: std::collections::BTreeSet<_> = rows.iter().map(|row| row.id).collect();
+            self.cue_tools.selected.retain(|id| ids.contains(id));
+        }
         let multi = self.cue_tools.selected.clone();
         let p = palette(cx);
         let corner = radii(cx).compact;
@@ -251,7 +252,8 @@ impl Editor {
             .child(div().w(cue_width).flex_none().child("Cue"))
             .child(div().w(speaker_width).flex_none().child("Speaker"))
             .child(div().w(px(47.0)).flex_none().text_center().child("CPS"))
-            .child(div().flex_1().child("Subtitle"));
+            .child(div().flex_1().child("Subtitle"))
+            .child(div().w(px(42.0)).flex_none().child("Issues"));
         div()
             .flex_1()
             .min_h_0()
@@ -373,23 +375,6 @@ impl Editor {
                                         .child(speaker.clone()),
                                 )
                                 .child(reading_speed_cell(id, text, *duration, p, corner))
-                                .when_some(issues.clone(), |row, details| {
-                                    row.child(
-                                        div()
-                                            .id(("cue-issue", id))
-                                            .flex_none()
-                                            .text_xs()
-                                            .text_color(rgb(p.playhead))
-                                            .child("Review")
-                                            .tooltip(move |_, cx| {
-                                                let details = details.clone();
-                                                cx.new(|_| {
-                                                    gpui_component::tooltip::Tooltip::new(details)
-                                                })
-                                                .into()
-                                            }),
-                                    )
-                                })
                                 .child(div().flex_1().min_w_0().when_else(
                                     edit.is_some(),
                                     |cell| {
@@ -419,6 +404,27 @@ impl Editor {
                                             )
                                     },
                                     |cell| cell.truncate().child(text.clone()),
+                                ))
+                                .child(div().w(px(42.0)).flex_none().when_some(
+                                    issues.clone(),
+                                    |cell, details| {
+                                        cell.child(
+                                            div()
+                                                .id(("cue-issue", id))
+                                                .text_xs()
+                                                .text_color(rgb(p.playhead))
+                                                .child("Review")
+                                                .tooltip(move |_, cx| {
+                                                    let details = details.clone();
+                                                    cx.new(|_| {
+                                                        gpui_component::tooltip::Tooltip::new(
+                                                            details,
+                                                        )
+                                                    })
+                                                    .into()
+                                                }),
+                                        )
+                                    },
                                 ))
                         })
                         .collect()

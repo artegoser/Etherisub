@@ -221,6 +221,8 @@ impl Inspector {
                             .multi_line(true)
                             .rows(4)
                             .placeholder("Enter subtitle text")
+                    } else if field == Field::Actor {
+                        state.placeholder("Enter a speaker name")
                     } else {
                         state
                     }
@@ -975,6 +977,18 @@ impl Editor {
                 ),
             )
             .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(4.0))
+                    .child(div().flex_1().min_w_0().child(labeled_input(
+                        "Speaker",
+                        self.inspector.input(Field::Actor),
+                        p,
+                    )))
+                    .child(self.choose_speaker(cx)),
+            )
+            .child(
                 section_break(p).child(self.details(Details::Cue, "Cue details", cx, |cx| {
                     div()
                         .flex()
@@ -985,18 +999,6 @@ impl Editor {
                             self.numeric_field(Field::Layer, "scrub-layer", cx),
                             p,
                         ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_end()
-                                .gap(px(4.0))
-                                .child(div().flex_1().min_w_0().child(labeled_input(
-                                    "Speaker",
-                                    self.inspector.input(Field::Actor),
-                                    p,
-                                )))
-                                .child(self.choose_speaker(cx)),
-                        )
                         .child(labeled_input(
                             "Event effect",
                             self.inspector.input(Field::Effect),

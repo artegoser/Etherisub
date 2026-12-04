@@ -73,6 +73,25 @@ impl CueTools {
         }
     }
 
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        [
+            &self.find,
+            &self.replacement,
+            &self.offset,
+            &self.style_name,
+        ]
+        .iter()
+        .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Editor>) {
+        self.find_open = false;
+        self.speaker = None;
+        self.layer = None;
+        self.find
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;
@@ -93,7 +112,9 @@ impl Editor {
     pub(super) fn open_cue_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tab(Tab::Cues, window, cx);
         self.cue_tools.find_open = true;
-        self.cue_tools.find.read(cx).focus_handle(cx).focus(window);
+        self.cue_tools.batch_open = false;
+        let focus = self.cue_tools.find.read(cx).focus_handle(cx);
+        window.on_next_frame(move |window, _| focus.focus(window));
         cx.notify();
     }
 
@@ -245,7 +266,7 @@ impl Editor {
         let editor = cx.entity().downgrade();
         let p = palette(cx);
         button_base("choose-speaker", false, p, p.text, cx)
-            .child(button_label("Choose…", p.text))
+            .child(button_label("Choose speaker…", p.text))
             .dropdown_menu(move |mut menu, _, _| {
                 for name in &names {
                     let speaker = name.clone();
@@ -304,6 +325,8 @@ impl Editor {
         let p = palette(cx);
         let editor = cx.entity().downgrade();
         let mut bar = div()
+            .id("cue-tools")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_none()
             .flex_col()
@@ -322,13 +345,14 @@ impl Editor {
                     .child(button(
                         "cue-find",
                         "Find / Replace",
-                        self.cue_tools.find_open,
+                        self.cue_tools.find_open
+                            || self.cue_tools.speaker.is_some()
+                            || self.cue_tools.layer.is_some()
+                            || !self.cue_tools.find.read(cx).value().is_empty(),
                         cx.listener(|this, _, window, cx| {
                             if this.cue_tools.find_open {
-                                this.cue_tools.find_open = false;
-                                this.cue_tools
-                                    .find
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.cue_tools.close_find(window, cx);
+                                this.focus.focus(window);
                                 cx.notify();
                             } else {
                                 this.open_cue_find(window, cx);
@@ -342,6 +366,9 @@ impl Editor {
                         self.cue_tools.batch_open,
                         cx.listener(|this, _, _, cx| {
                             this.cue_tools.batch_open = !this.cue_tools.batch_open;
+                            if this.cue_tools.batch_open {
+                                this.cue_tools.find_open = false;
+                            }
                             cx.notify();
                         }),
                         cx,

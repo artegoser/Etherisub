@@ -74,6 +74,8 @@ impl AssSource {
             "ASS source needs a Script Info or Events section"
         );
         let (mut project, warnings) = decode(Format::Ass, source)?;
+        project.speakers.clone_from(&previous.speakers);
+        project.styles.clone_from(&previous.styles);
         let before = decode(Format::Ass, &self.text)?.0;
         let event_line = |cue: &crate::model::Cue| {
             cue.ass_event
@@ -134,6 +136,7 @@ impl AssSource {
                     cue.source_layer = original.source_layer;
                 }
                 cue.id = id;
+                cue.style.clone_from(&original.style);
                 original_index += count;
             } else {
                 next = next.checked_add(1).context("No more available cue IDs")?;

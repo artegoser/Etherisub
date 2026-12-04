@@ -172,19 +172,20 @@ impl Project {
             intervals.push((cue.layer, start, end, moving));
         }
         intervals.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        for pair in intervals.windows(2) {
-            let [
-                (a_layer, _, a_end, a_moving),
-                (b_layer, b_start, _, b_moving),
-            ] = pair
-            else {
-                unreachable!()
-            };
+        let mut layer = None;
+        let mut ends = [0.0_f64; 2];
+        for (next_layer, start, end, moving) in intervals {
+            if layer != Some(next_layer) {
+                layer = Some(next_layer);
+                ends = [0.0; 2];
+            }
             ensure!(
-                a_layer != b_layer || a_moving == b_moving || *a_end - *b_start < 1e-8,
+                ends[usize::from(!moving)] - start < 1e-8,
                 "The offset overlaps another clip on {}",
-                self.layer_label(*a_layer)
+                self.layer_label(next_layer)
             );
+            let own_end = &mut ends[usize::from(moving)];
+            *own_end = own_end.max(end);
         }
         for cue in self.cues.iter_mut().filter(|cue| ids.contains(&cue.id)) {
             cue.start += shift;
