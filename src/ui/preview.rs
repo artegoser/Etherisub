@@ -86,15 +86,15 @@ pub(super) struct CaptionInk {
 impl CaptionInk {
     fn measure(
         renderer: &super::ass_render::Renderer,
-        cues: &[Cue],
+        cue: Option<&(u64, SharedString)>,
         frame: Bounds<Pixels>,
     ) -> Option<Self> {
-        let [cue] = cues else { return None };
+        let (id, text) = cue?;
         let bands = renderer.ink_bands(frame);
         let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
         Some(Self {
-            id: cue.id,
-            text: cue.text.clone().into(),
+            id: *id,
+            text: text.clone(),
             bounds,
             bands,
         })
@@ -366,6 +366,21 @@ impl Editor {
         width as f32 / height as f32
     }
 
+    pub(super) fn request_ass_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let snapshot = super::ass_render::snapshot(self.timeline_preview_project(), self.time);
+        let invert =
+            self.inline_edit.is_some() && !self.inline_input.read(cx).selection().is_empty();
+        let busy = {
+            let mut renderer = self.ass_preview.borrow_mut();
+            let pick = self.preview_drag.is_none() && self.vector_gesture.is_none();
+            renderer.request(snapshot, self.time, self.preview_dimensions(), invert, pick);
+            renderer.busy()
+        };
+        if busy {
+            self.ensure_task(window, cx);
+        }
+    }
+
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
@@ -381,6 +396,10 @@ impl Editor {
             .iter()
             .filter(|cue| cue.contains(self.time))
             .collect();
+        let ink_cue = match captions.as_slice() {
+            [cue] => Some((cue.id, SharedString::from(cue.text.clone()))),
+            _ => None,
+        };
         captions.sort_by_key(|cue| (cue.render_layer(), cue.id));
         let captions: Vec<_> = captions
             .into_iter()
@@ -388,7 +407,6 @@ impl Editor {
             .map(|cue| Caption::new(cue, self.time))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
-        let snapshot = super::ass_render::snapshot(project, self.time);
         let area = self.preview_area.clone();
         let renderer = self.ass_preview.clone();
         let ink = self.inline_ink.clone();
@@ -396,7 +414,6 @@ impl Editor {
         let p = palette(cx);
         let corners = radii(cx);
         let height = self.project.height;
-        let dimensions = self.preview_dimensions();
         let ratio = self.preview_ratio();
         let picture = self.picture.clone();
         let selected = if self.clock.is_none() {
@@ -419,18 +436,12 @@ impl Editor {
         let script = [f64::from(self.project.width), f64::from(height)];
         let draft = self.vector_draft();
         let clip_open = self.inspector.vector_clip_open();
-        let prepared = edit_id.and_then(|_| {
+        if edit_id.is_some() {
             let raster = fit(area.get(), ratio);
             let frame = camera.frame(raster);
-            let mut renderer = renderer.borrow_mut();
-            let renderer = renderer.as_mut()?;
-            let overlay = renderer
-                .render(&snapshot, time, dimensions, frame, window)
-                .ok()?;
-            *ink.borrow_mut() = CaptionInk::measure(renderer, &snapshot.cues, frame);
+            *ink.borrow_mut() = CaptionInk::measure(&renderer.borrow(), ink_cue.as_ref(), frame);
             frame_bounds.set(frame);
-            Some((frame, overlay))
-        });
+        }
         let inline = self.inline_edit.as_ref().and_then(|edit| {
             let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
             Some(self.inline_editor(cue, window, cx))
@@ -484,28 +495,14 @@ impl Editor {
                             .into_iter()
                             .map(|caption| shape(caption, frame, height, window))
                             .collect();
-                        let mut renderer = renderer.borrow_mut();
-                        let overlay = if let Some((_, overlay)) =
-                            prepared.filter(|(bounds, _)| *bounds == frame)
-                        {
-                            Some(overlay)
-                        } else {
-                            renderer.as_mut().and_then(|renderer| {
-                                renderer
-                                    .render(&snapshot, time, dimensions, frame, window)
-                                    .ok()
-                            })
-                        };
+                        let renderer = renderer.borrow();
+                        let overlay = renderer.overlay(frame);
                         let inverted = if show_selection {
-                            renderer
-                                .as_mut()
-                                .and_then(|renderer| renderer.inverted_image())
+                            renderer.inverted_image()
                         } else {
                             None
                         };
-                        let measurement = renderer.as_ref().and_then(|renderer| {
-                            CaptionInk::measure(renderer, &snapshot.cues, frame)
-                        });
+                        let measurement = CaptionInk::measure(&renderer, ink_cue.as_ref(), frame);
                         let controls = text
                             .iter()
                             .find(|caption| Some(caption.id) == selected)
@@ -1141,11 +1138,7 @@ impl Editor {
             return;
         }
         let picked = if self.preview_tool == Tool::Select {
-            let snapshot = super::ass_render::snapshot(&self.project, self.time);
-            self.ass_preview
-                .borrow_mut()
-                .as_mut()
-                .and_then(|renderer| renderer.pick(snapshot, self.time, frame, event.position))
+            self.ass_preview.borrow().pick(frame, event.position)
         } else {
             None
         };

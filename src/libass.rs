@@ -255,22 +255,27 @@ pub struct Overlay {
     pub ink_bands: Vec<[u32; 4]>,
 }
 
-impl Overlay {
-    pub fn hits(&self, x: i32, y: i32, radius: i32) -> bool {
-        let x = x - self.x as i32;
-        let y = y - self.y as i32;
-        let left = (x - radius).max(0);
-        let right = (x + radius).min(self.width as i32 - 1);
-        let top = (y - radius).max(0);
-        let bottom = (y + radius).min(self.height as i32 - 1);
-        (top..=bottom).any(|y| {
-            (left..=right).any(|x| {
-                let offset = (y as usize * self.width as usize + x as usize) * 4;
-                self.bgra[offset + 3] >= 24
-            })
-        })
-    }
+pub(crate) fn has_ink(
+    bounds: [u32; 4],
+    x: i32,
+    y: i32,
+    radius: i32,
+    alpha: impl Fn(usize) -> u8,
+) -> bool {
+    let [left, top, width, height] = bounds;
+    let x = x - left as i32;
+    let y = y - top as i32;
+    let columns = (x - radius).max(0)..=(x + radius).min(width as i32 - 1);
+    let rows = (y - radius).max(0)..=(y + radius).min(height as i32 - 1);
+    rows.into_iter().any(|row| {
+        let start = row as usize * width as usize;
+        columns
+            .clone()
+            .any(|column| alpha(start + column as usize) >= 24)
+    })
+}
 
+impl Overlay {
     pub fn blend_onto(&self, buffer: &mut [u8], stride: usize) {
         let width = self.width as usize * 4;
         for (index, row) in self.bgra.chunks_exact(width).enumerate() {
@@ -340,6 +345,11 @@ unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<
                     *right = (*right).max(x + 1);
                 }
                 let dst = ((y - top) as usize * w + (x - left) as usize) * 4;
+                if source_a == 255 || out[dst + 3] == 0 {
+                    out[dst..dst + 3].copy_from_slice(&bgr);
+                    out[dst + 3] = source_a as u8;
+                    continue;
+                }
                 let target_a = (u32::from(out[dst + 3]) * (255 - source_a) + 127) / 255;
                 let alpha = source_a + target_a;
                 for channel in 0..3 {
@@ -447,8 +457,10 @@ mod tests {
         let (project, _) = formats::read(fixture.path())?;
         renderer.render(&project, 0.0, (960, 540))?;
         let overlay = renderer.overlay().context("Render ASS drawing")?;
-        assert!(overlay.hits(295, 175, 0));
-        assert!(!overlay.hits(291, 175, 0));
+        let bounds = [overlay.x, overlay.y, overlay.width, overlay.height];
+        let alpha = |pixel| overlay.bgra[pixel * 4 + 3];
+        assert!(has_ink(bounds, 295, 175, 0, alpha));
+        assert!(!has_ink(bounds, 291, 175, 0, alpha));
         Ok(())
     }
 }

@@ -16,19 +16,10 @@ pub(super) struct FontPicker {
 
 impl FontPicker {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
-        let fonts = cx.text_system().all_font_names();
-        let families = std::iter::once(String::new())
-            .chain(
-                fonts
-                    .into_iter()
-                    .filter(|font| !font.is_empty() && !font.starts_with('.')),
-            )
-            .map(SharedString::from)
-            .collect();
         let list = cx.new(|cx| {
             ListState::new(
                 Fonts {
-                    families,
+                    families: vec!["".into()],
                     matching: Vec::new(),
                     query: String::new(),
                     unavailable: None,
@@ -38,6 +29,29 @@ impl FontPicker {
             )
             .searchable(true)
         });
+        let text = cx.text_system().clone();
+        let task = cx.background_spawn(async move {
+            std::iter::once(String::new())
+                .chain(
+                    text.all_font_names()
+                        .into_iter()
+                        .filter(|font| !font.is_empty() && !font.starts_with('.')),
+                )
+                .map(SharedString::from)
+                .collect()
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let families = task.await;
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                editor.inspector.font.list.update(cx, |list, _| {
+                    list.delegate_mut().families = families;
+                });
+                if editor.inspector.font.open {
+                    editor.set_font_picker_open(true, window, cx);
+                }
+            });
+        })
+        .detach();
         let focus = cx.focus_handle().tab_stop(true);
         let subscription = cx.subscribe_in(&list, window, |editor, list, event, window, cx| {
             if let ListEvent::Confirm(index) = event

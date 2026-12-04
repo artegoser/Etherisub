@@ -271,7 +271,7 @@ struct Editor {
     vector_gesture: Option<vector_preview::Gesture>,
     camera: preview::Camera,
     preview_pan: Option<preview::Pan>,
-    ass_preview: Rc<RefCell<Option<ass_render::Renderer>>>,
+    ass_preview: Rc<RefCell<ass_render::Renderer>>,
     ass_source: Option<ass_source::SourceEditor>,
     inspector: Inspector,
     time: f64,
@@ -395,7 +395,7 @@ impl Editor {
             vector_gesture: None,
             camera: Default::default(),
             preview_pan: None,
-            ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new().ok())),
+            ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new())),
             ass_source: None,
             inspector: Inspector::new(window, cx),
             time: 0.0,
@@ -1180,14 +1180,9 @@ impl Editor {
                         self.project.fps = info.fps;
                         self.history.update_media_info(&self.project);
                     }
-                    if let Some(renderer) = self.ass_preview.borrow_mut().as_mut() {
-                        debug_log::event(
-                            "media.fonts.start",
-                            format_args!("count={}", info.fonts.len()),
-                        );
-                        let result = renderer.use_fonts(&info.fonts, window);
-                        debug_log::event("media.fonts.finish", format_args!("result={result:?}"));
-                    }
+                    self.ass_preview
+                        .borrow_mut()
+                        .use_fonts(info.fonts.clone(), window);
                     let preferred = if std::mem::take(&mut self.auto_open_track) {
                         info.subtitles.first().cloned()
                     } else {
@@ -1253,7 +1248,11 @@ impl Editor {
         {
             cx.notify();
         }
-        self.clock.is_some()
+        if self.ass_preview.borrow_mut().poll(window) {
+            cx.notify();
+        }
+        self.ass_preview.borrow().busy()
+            || self.clock.is_some()
             || self.scrubbing()
             || self.media_job.is_some()
             || self.view_transition.is_some()
@@ -2003,6 +2002,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.request_ass_preview(window, cx);
         let p = palette(cx);
         let client_title_bar = cfg!(target_os = "linux")
             && matches!(window.window_decorations(), Decorations::Client { .. });
