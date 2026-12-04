@@ -189,7 +189,26 @@ enum Tab {
 #[derive(Clone, Copy, Debug)]
 enum Open {
     Project,
+    Subtitles,
     Media,
+}
+
+impl Open {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Open project",
+            Self::Subtitles => "Open subtitles",
+            Self::Media => "Open media",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Project => "folder-open",
+            Self::Subtitles => "file-text",
+            Self::Media => "video",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1428,13 +1447,18 @@ impl Editor {
         self.status(warnings.join(" · "), cx);
     }
 
-    fn open_button(id: &'static str, kind: Open, cx: &mut Context<Self>) -> Div {
+    fn open_button(
+        &self,
+        id: &'static str,
+        kind: Open,
+        toolbar: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = palette(cx);
-        let (glyph, label, foreground) = match kind {
-            Open::Media => ("folder-open", "Open media", p.on_accent),
-            Open::Project => ("file-text", "Open subtitles", p.text),
-        };
+        let primary = !toolbar && matches!(kind, Open::Project);
+        let foreground = if primary { p.on_accent } else { p.text };
         div()
+            .flex_none()
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 debug_log::event(
                     "file.button.press",
@@ -1445,9 +1469,11 @@ impl Editor {
             })
             .child(
                 Button::new(id)
-                    .icon(icon(glyph).text_color(rgb(foreground)))
-                    .child(button_label(label, foreground))
-                    .when(matches!(kind, Open::Media), Button::primary)
+                    .icon(icon(kind.icon()).text_color(rgb(foreground)))
+                    .child(button_label(kind.label(), foreground))
+                    .when(toolbar, Button::small)
+                    .when(primary, Button::primary)
+                    .disabled(self.media_job.is_some())
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         debug_log::event(
                             "file.button.click",
@@ -1476,16 +1502,19 @@ impl Editor {
     }
 
     fn choose_open_path(&mut self, kind: Open, window: &mut Window, cx: &mut Context<Self>) {
-        let directory = self.file_directory(true);
-        let title = match kind {
-            Open::Media => "Open video or audio",
-            Open::Project => "Open subtitles or project",
+        use file_picker::Filter;
+
+        let directory = self.file_directory(!matches!(kind, Open::Project));
+        let (title, filter) = match kind {
+            Open::Project => (kind.label(), Filter::Projects),
+            Open::Subtitles => (kind.label(), Filter::Subtitles),
+            Open::Media => ("Open video or audio", Filter::Any),
         };
         self.pick_file(
             file_picker::Request {
                 title,
                 directory,
-                subtitles_only: matches!(kind, Open::Project),
+                filter,
                 output: None,
             },
             window,
@@ -1493,7 +1522,26 @@ impl Editor {
             move |editor, path, window, cx| {
                 if let Some(path) = path {
                     match kind {
-                        Open::Project => {
+                        Open::Project | Open::Subtitles => {
+                            let format = Format::from_path(&path);
+                            let valid = match kind {
+                                Open::Project => {
+                                    format.is_ok_and(|format| format == Format::Project)
+                                }
+                                _ => format.is_ok_and(|format| format != Format::Project),
+                            };
+                            if !valid {
+                                let message = match kind {
+                                    Open::Project => {
+                                        "Choose an Etherisub project (.ether or .json)."
+                                    }
+                                    _ => {
+                                        "Choose a subtitle file (.ass, .ssa, .srt, .vtt, or .eths)."
+                                    }
+                                };
+                                editor.report(message, cx);
+                                return;
+                            }
                             editor.finish_inline(false, window, cx);
                             if editor.history.subtitles_dirty(&editor.project) {
                                 editor.confirm_unsaved(
@@ -1520,7 +1568,12 @@ impl Editor {
         self.finish_layer_edit(false, window, cx);
         let current = self.project.clone();
         debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
-        self.media_job = Some(media_workflows::MediaJob::new("Opening subtitles…"));
+        let caption = if Format::from_path(&path).ok() == Some(Format::Project) {
+            "Opening project…"
+        } else {
+            "Opening subtitles…"
+        };
+        self.media_job = Some(media_workflows::MediaJob::new(caption));
         let task = cx.background_spawn(async move {
             let result = Format::from_path(&path).and_then(|format| {
                 let (mut project, warnings) = formats::read(&path)?;
@@ -1625,7 +1678,7 @@ impl Editor {
             file_picker::Request {
                 title,
                 directory,
-                subtitles_only: false,
+                filter: file_picker::Filter::Any,
                 output: Some(file_picker::Output {
                     name: format!("{name}.{extension}"),
                     extension,

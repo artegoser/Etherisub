@@ -350,7 +350,7 @@ impl Editor {
             file_picker::Request {
                 title: "Choose an audio file",
                 directory: self.file_directory(true),
-                subtitles_only: false,
+                filter: file_picker::Filter::Any,
                 output: None,
             },
             window,

@@ -389,27 +389,21 @@ impl Editor {
                         "File",
                         move |menu, window, cx| {
                             let export = file.clone();
-                            menu.item(
+                            let mut menu = menu.item(
                                 menu_item(&file, "New project", Editor::confirm_new_project)
                                     .icon(icon("plus")),
-                            )
-                            .item(
-                                menu_item(&file, "Open media…", |this, window, cx| {
-                                    this.open_dialog(Open::Media, window, cx);
-                                })
-                                .icon(icon("folder-open")),
-                            )
-                            .item(
-                                menu_item(
-                                    &file,
-                                    "Open subtitles or project…",
-                                    |this, window, cx| {
-                                        this.open_dialog(Open::Project, window, cx);
-                                    },
-                                )
-                                .icon(icon("file-text")),
-                            )
-                            .when(can_recover, |menu| {
+                            );
+                            for kind in [Open::Project, Open::Media, Open::Subtitles] {
+                                menu = menu.item(
+                                    menu_item(
+                                        &file,
+                                        format!("{}…", kind.label()),
+                                        move |this, window, cx| this.open_dialog(kind, window, cx),
+                                    )
+                                    .icon(icon(kind.icon())),
+                                );
+                            }
+                            menu.when(can_recover, |menu| {
                                 menu.item(menu_item(
                                     &file,
                                     "Recover unsaved work…",
@@ -536,6 +530,7 @@ impl Editor {
                         ))
                     })),
             )
+            .child(self.open_button("open-project-toolbar", Open::Project, true, cx))
             .child(
                 div()
                     .flex()

@@ -387,7 +387,7 @@ impl Editor {
             file_picker::Request {
                 title,
                 directory,
-                subtitles_only: false,
+                filter: file_picker::Filter::Any,
                 output: Some(file_picker::Output {
                     name: format!("{name}-subtitled.{extension}"),
                     extension,
@@ -736,7 +736,7 @@ impl Editor {
             file_picker::Request {
                 title: "Save rendered video",
                 directory,
-                subtitles_only: false,
+                filter: file_picker::Filter::Any,
                 output: Some(file_picker::Output { name, extension }),
             },
             window,

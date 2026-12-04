@@ -4,6 +4,7 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{Disableable, Sizable};
 
+use crate::formats::Format;
 use crate::model::Project;
 use crate::subtitle_tracks::Track;
 
@@ -151,8 +152,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = palette(cx);
-        let description = match confirmation.target {
+        let description = match &confirmation.target {
             Target::NewProject => "Save your changes before starting a new project.",
+            Target::OpenProject(path) if Format::from_path(path).ok() == Some(Format::Project) => {
+                "Save your changes before opening another project."
+            }
             Target::OpenProject(_) => "Save your changes before opening another subtitle file.",
             Target::OpenTrack(_) => "Save your changes before switching subtitle tracks.",
             Target::NewTrack => "Save your changes before starting a new subtitle track.",

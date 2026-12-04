@@ -72,8 +72,15 @@ impl PortalParent {
 pub(super) struct Request {
     pub title: &'static str,
     pub directory: PathBuf,
-    pub subtitles_only: bool,
+    pub filter: Filter,
     pub output: Option<Output>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Filter {
+    Any,
+    Projects,
+    Subtitles,
 }
 
 pub(super) struct Output {
@@ -127,7 +134,6 @@ impl Editor {
 
         #[cfg(not(target_os = "linux"))]
         let picker = {
-            let _ = request.subtitles_only;
             let open = request.output.is_none().then(|| {
                 cx.prompt_for_paths(gpui::PathPromptOptions {
                     files: true,
@@ -166,7 +172,7 @@ impl Editor {
                     let path =
                         result.and_then(|path| apply_extension(path, request.output.as_ref()))?;
                     Ok::<_, anyhow::Error>(path.map(|path| {
-                        if request.output.is_none() && !request.subtitles_only {
+                        if request.output.is_none() && matches!(request.filter, Filter::Any) {
                             path.canonicalize().unwrap_or(path)
                         } else {
                             path
@@ -276,21 +282,26 @@ async fn portal_pick(
         options.insert("current_name", Value::from(output.name.as_str()));
         "SaveFile"
     } else {
-        if request.subtitles_only {
-            let globs = [
-                "*.[aA][sS][sS]",
-                "*.[sS][sS][aA]",
-                "*.[sS][rR][tT]",
-                "*.[vV][tT][tT]",
-                "*.[eE][tT][hH][eE][rR]",
-                "*.[eE][tT][hH][sS]",
-                "*.[jJ][sS][oO][nN]",
-            ]
-            .map(|pattern| (0_u32, pattern));
-            options.insert(
-                "filters",
-                Value::from(vec![("Subtitles and projects", globs.to_vec())]),
-            );
+        let filter = match request.filter {
+            Filter::Any => None,
+            Filter::Projects => Some((
+                "Etherisub projects",
+                &["*.[eE][tT][hH][eE][rR]", "*.[jJ][sS][oO][nN]"][..],
+            )),
+            Filter::Subtitles => Some((
+                "Subtitle files",
+                &[
+                    "*.[aA][sS][sS]",
+                    "*.[sS][sS][aA]",
+                    "*.[sS][rR][tT]",
+                    "*.[vV][tT][tT]",
+                    "*.[eE][tT][hH][sS]",
+                ][..],
+            )),
+        };
+        if let Some((label, globs)) = filter {
+            let patterns: Vec<_> = globs.iter().map(|&pattern| (0_u32, pattern)).collect();
+            options.insert("filters", Value::from(vec![(label, patterns)]));
         }
         "OpenFile"
     };

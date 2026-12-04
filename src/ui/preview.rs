@@ -641,22 +641,31 @@ impl Editor {
                                 }),
                         )
                         .when(empty && !loading, |element| {
-                            element
-                                .child(div().text_color(rgb(p.muted)).child(
-                                    "Open media to time cues, or open an existing subtitle file.",
-                                ))
-                                .child(
-                                    div()
-                                        .mt(px(8.0))
-                                        .flex()
-                                        .gap(px(8.0))
-                                        .child(Self::open_button("media-preview", Open::Media, cx))
-                                        .child(Self::open_button(
-                                            "subtitles-preview",
-                                            Open::Project,
-                                            cx,
-                                        )),
-                                )
+                            element.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .justify_center()
+                                    .gap(px(8.0))
+                                    .child(self.open_button(
+                                        "project-preview",
+                                        Open::Project,
+                                        false,
+                                        cx,
+                                    ))
+                                    .child(self.open_button(
+                                        "media-preview",
+                                        Open::Media,
+                                        false,
+                                        cx,
+                                    ))
+                                    .child(self.open_button(
+                                        "subtitles-preview",
+                                        Open::Subtitles,
+                                        false,
+                                        cx,
+                                    )),
+                            )
                         }),
                 )
             })
