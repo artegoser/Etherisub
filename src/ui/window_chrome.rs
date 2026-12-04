@@ -159,6 +159,7 @@ pub(super) fn client_title_bar(
     corners: Corners<Pixels>,
     window: &mut Window,
     cx: &mut App,
+    close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let dragging = window.use_state(cx, |_, _| Cell::new(false));
     let theme = cx.theme();
@@ -223,16 +224,16 @@ pub(super) fn client_title_bar(
             IconName::WindowMinimize,
             px(0.0),
             cx,
-            |window| window.minimize_window(),
+            |window, _| window.minimize_window(),
         ))
-        .child(window_control(zoom_icon, px(0.0), cx, |window| {
+        .child(window_control(zoom_icon, px(0.0), cx, |window, _| {
             window.zoom_window()
         }))
         .child(window_control(
             IconName::WindowClose,
             corners.top_right,
             cx,
-            Window::remove_window,
+            close,
         ))
 }
 
@@ -240,7 +241,7 @@ fn window_control(
     icon: IconName,
     corner: Pixels,
     cx: &App,
-    action: impl Fn(&mut Window) + 'static,
+    action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     const CLOSE_FILL: &str = "window-close-fill";
     let theme = cx.theme();
@@ -288,7 +289,7 @@ fn window_control(
         })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            action(window);
+            action(window, cx);
         })
         .child(Icon::new(icon).small())
 }
@@ -344,6 +345,7 @@ impl Editor {
         let tracks = self.info.as_ref().map(|info| info.subtitles.clone());
         let selected_track = self.embedded.as_ref().map(|track| track.index);
         let embedded = self.embedded.is_some();
+        let can_recover = self.recovery.available();
         let can_render =
             self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
         let title = self.embedded.as_ref().map_or_else(
@@ -407,6 +409,13 @@ impl Editor {
                                 )
                                 .icon(icon("file-text")),
                             )
+                            .when(can_recover, |menu| {
+                                menu.item(menu_item(
+                                    &file,
+                                    "Recover unsaved work…",
+                                    Editor::show_recovery,
+                                ))
+                            })
                             .separator()
                             .item(
                                 menu_item(
@@ -558,7 +567,16 @@ impl Editor {
                     ),
             );
         if client {
-            client_title_bar(contents, corners, window, cx).into_any_element()
+            let editor = cx.entity().downgrade();
+            client_title_bar(contents, corners, window, cx, move |window, cx| {
+                if editor
+                    .update(cx, |editor, cx| editor.close_with_recovery(window, cx))
+                    .unwrap_or(true)
+                {
+                    window.remove_window();
+                }
+            })
+            .into_any_element()
         } else {
             div()
                 .h(TITLE_BAR_HEIGHT)

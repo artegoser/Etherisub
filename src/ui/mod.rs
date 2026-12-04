@@ -15,6 +15,7 @@ mod media_workflows;
 mod number_input;
 mod pane_cursor;
 mod preview;
+mod recovery;
 mod scrolling;
 mod settings;
 mod theme;
@@ -210,6 +211,7 @@ struct Editor {
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     dirty: bool,
+    recovery: recovery::Recovery,
     selected: Option<u64>,
     selected_layer: Option<i32>,
     layer_edit: Option<layers::LayerEdit>,
@@ -330,6 +332,7 @@ impl Editor {
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             dirty: false,
+            recovery: recovery::Recovery::new(),
             selected: None,
             selected_layer: None,
             layer_edit: None,
@@ -391,6 +394,7 @@ impl Editor {
             status: None,
             task: None,
         };
+        let recover_on_start = path.is_none();
         if let Some(path) = path {
             let result = if Format::from_path(&path).is_ok() {
                 editor.load_project(path, window, cx)
@@ -402,8 +406,17 @@ impl Editor {
                 editor.report(error, cx);
             }
         }
+        if recover_on_start {
+            editor.show_recovery(window, cx);
+        }
+        editor.start_recovery_timer(cx);
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |editor, cx| editor.close_with_recovery(window, cx))
+                .unwrap_or(true)
+        });
         cx.on_focus_lost(window, |editor, window, _| {
-            if editor.unsaved.is_some() {
+            if editor.unsaved.is_some() || editor.recovery.open {
                 editor.unsaved_focus.focus(window);
             } else {
                 editor.focus.focus(window);
@@ -1314,8 +1327,28 @@ impl Editor {
         self.finish_layer_edit(false, window, cx);
         let format = Format::from_path(&path)?;
         let (project, warnings) = formats::read(&path)?;
+        self.discard_current_recovery(cx);
+        self.install_project(
+            project,
+            path,
+            format != Format::Project,
+            warnings,
+            window,
+            cx,
+        );
+        Ok(())
+    }
+
+    fn install_project(
+        &mut self,
+        project: Project,
+        path: PathBuf,
+        importing: bool,
+        warnings: Vec<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let parent = path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
-        let importing = format != Format::Project;
         self.project = if importing {
             let mut project = project;
             project.media = self.project.media.clone();
@@ -1360,7 +1393,6 @@ impl Editor {
         }
         self.history.reset(&self.project, !importing);
         self.status(warnings.join(" · "), cx);
-        Ok(())
     }
 
     fn open_button(id: &'static str, kind: Open, cx: &mut Context<Self>) -> Div {
@@ -1539,6 +1571,7 @@ impl Editor {
                     self.path = Some(path.clone());
                     self.history.saved(&self.project);
                     self.dirty = false;
+                    self.discard_current_recovery(cx);
                 }
                 let file = path
                     .file_name()
@@ -1579,6 +1612,13 @@ impl Editor {
             );
         }
         if key.key == "escape" && self.cancel_file_picker(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.recovery.open {
+            if key.key == "escape" {
+                self.dismiss_recovery(window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -2155,6 +2195,9 @@ impl Render for Editor {
                     )
                     .with_priority(1),
                 )
+            })
+            .when(self.recovery.open, |editor| {
+                editor.child(self.recovery_dialog(corners, cx))
             })
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, corners, cx))

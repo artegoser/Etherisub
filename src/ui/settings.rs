@@ -61,7 +61,7 @@ impl Settings {
     }
 }
 
-fn config_dir() -> Option<PathBuf> {
+pub(super) fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -223,6 +223,7 @@ impl Render for SettingsView {
                     corners,
                     window,
                     cx,
+                    |window, _| window.remove_window(),
                 ))
             })
             .child(if let Some(draft) = self.draft.as_ref() {

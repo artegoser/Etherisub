@@ -12,6 +12,8 @@ use super::{Editor, Save, icon};
 pub(super) enum Target {
     OpenProject(PathBuf),
     OpenTrack(Track),
+    Recover,
+    Close,
 }
 
 pub(super) struct Confirmation {
@@ -86,6 +88,12 @@ impl Editor {
             match confirmation.target {
                 Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
+                Target::Recover => self.restore_recovery(window, cx),
+                Target::Close => {
+                    self.dirty = false;
+                    self.discard_current_recovery(cx);
+                    window.remove_window();
+                }
             }
         }
     }
@@ -114,6 +122,8 @@ impl Editor {
         let description = match confirmation.target {
             Target::OpenProject(_) => "Save your changes before opening another subtitle file.",
             Target::OpenTrack(_) => "Save your changes before switching subtitle tracks.",
+            Target::Recover => "Save your changes before opening the recovered project.",
+            Target::Close => "Save your changes before closing the editor.",
         };
         let saving = confirmation.saving;
         let busy = self.embedded.is_some() && self.media_job.is_some();
