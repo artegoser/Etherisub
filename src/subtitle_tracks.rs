@@ -1,9 +1,10 @@
 mod timed_text;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{fs, io};
 
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
@@ -14,6 +15,32 @@ use crate::formats::{self, Format};
 use crate::model::Project;
 
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
+
+#[derive(Debug)]
+pub(crate) struct DestinationNotWritable(PathBuf);
+
+impl fmt::Display for DestinationNotWritable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Cannot write to {}. Choose a writable folder for a copy",
+            self.0.display()
+        )
+    }
+}
+
+fn destination_write_error(error: io::Error, directory: &Path) -> anyhow::Error {
+    let restricted = matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    );
+    let error = anyhow::Error::new(error);
+    if restricted {
+        error.context(DestinationNotWritable(directory.to_owned()))
+    } else {
+        error.context(format!("Write media in {}", directory.display()))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum SubtitleFormat {
@@ -392,7 +419,8 @@ fn remux(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    let temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| destination_write_error(error, parent))?;
     let mut output = format::output_as(temp.path(), container.muxer())
         .with_context(|| format!("Create .{} output", container.extension()))?;
     let input_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
@@ -524,7 +552,7 @@ fn remux(
         );
     }
     temp.persist(destination)
-        .with_context(|| format!("Save {}", destination.display()))?;
+        .map_err(|error| destination_write_error(error.error, parent))?;
     Ok(warnings)
 }
 
@@ -637,6 +665,21 @@ pub fn convert_extract(path: &Path, index: usize, output: &Path) -> Result<Vec<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_destination_access_errors_offer_a_copy() {
+        let directory = Path::new("media-folder");
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            let error = destination_write_error(kind.into(), directory);
+            assert!(error.is::<DestinationNotWritable>());
+            assert!(error.to_string().contains("media-folder"));
+        }
+        let error = destination_write_error(io::ErrorKind::StorageFull.into(), directory);
+        assert!(!error.is::<DestinationNotWritable>());
+    }
 
     #[test]
     fn append_and_replace_keep_other_streams() -> Result<()> {

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
-use crate::subtitle_tracks::{self, Container, SubtitleFormat, Track};
+use crate::subtitle_tracks::{self, Container, DestinationNotWritable, SubtitleFormat, Track};
 use crate::video_export;
 
 use gpui_component::button::Button;
@@ -314,7 +314,13 @@ impl Editor {
                                 false,
                                 cx.listener(move |editor, _, window, cx| {
                                     editor.mux_settings_open = false;
-                                    editor.choose_mux_destination(container, window, cx);
+                                    editor.choose_mux_destination(
+                                        container,
+                                        None,
+                                        editor.file_directory(true),
+                                        window,
+                                        cx,
+                                    );
                                 }),
                                 cx,
                             )
@@ -333,9 +339,11 @@ impl Editor {
         )
     }
 
-    pub(super) fn choose_mux_destination(
+    fn choose_mux_destination(
         &mut self,
         container: Container,
+        format: Option<SubtitleFormat>,
+        directory: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -353,7 +361,7 @@ impl Editor {
         self.pick_file(
             file_picker::Request {
                 title: "Export media with a subtitle track",
-                directory: self.file_directory(true),
+                directory,
                 subtitles_only: false,
                 output: Some(file_picker::Output {
                     name: format!("{name}-subtitled.{extension}"),
@@ -367,7 +375,7 @@ impl Editor {
                     if Container::from_path(&path) != Some(container) {
                         editor.report(format!("Choose a .{extension} filename"), cx);
                     } else if editor.project.media.as_ref() == Some(&source) {
-                        editor.mux_track(Some(path), None, window, cx);
+                        editor.mux_track(Some(path), format, window, cx);
                     }
                 }
             },
@@ -417,7 +425,7 @@ impl Editor {
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
-            let _ = editor.update_in(cx, |editor, _, cx| {
+            let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 match result {
                     Ok((path, warnings, tracks)) => {
@@ -448,6 +456,20 @@ impl Editor {
                         }
                         editor.status(status, cx);
                     }
+                    Err(error)
+                        if added_in_place
+                            && error.is::<DestinationNotWritable>()
+                            && editor.project.media.as_ref() == Some(&source)
+                            && editor.file_picker.is_none()
+                            && editor.unsaved.is_none()
+                            && let Some(container) = Container::from_path(&source) =>
+                    {
+                        editor.status(error.to_string(), cx);
+                        let directory =
+                            std::env::home_dir().unwrap_or_else(|| editor.file_directory(false));
+                        editor.choose_mux_destination(container, format, directory, window, cx);
+                    }
+                    Err(error) if error.is::<DestinationNotWritable>() => editor.report(error, cx),
                     Err(error) => editor.report(format!("{error:#}"), cx),
                 }
             });
