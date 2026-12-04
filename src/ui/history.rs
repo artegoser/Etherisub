@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::path::Path;
 
 use crate::model::Project;
 
@@ -48,6 +49,19 @@ impl History {
         self.present = project.clone();
     }
 
+    pub fn relink_media(&mut self, source: &Path, destination: &Path, saved: bool) {
+        let checkpoint = self.saved.as_mut().filter(|_| saved);
+        for project in std::iter::once(&mut self.present)
+            .chain(&mut self.undo)
+            .chain(&mut self.redo)
+            .chain(checkpoint)
+        {
+            if project.media.as_deref() == Some(source) {
+                project.media = Some(destination.to_owned());
+            }
+        }
+    }
+
     pub fn saved(&mut self, project: &Project) {
         self.saved = Some(project.clone());
     }
@@ -93,6 +107,29 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_and_redo_keep_the_writable_media_copy() {
+        let source = Path::new("source.mkv");
+        let destination = Path::new("copy.mkv");
+        let mut project = Project {
+            media: Some(source.into()),
+            ..Project::default()
+        };
+        let mut history = History::default();
+        history.reset(&project, true);
+        project.add(0.0, 2.0, "New cue");
+        history.record(&project);
+        project = history.restore(&project, false).unwrap();
+        history.relink_media(source, destination, true);
+        project.media = Some(destination.into());
+
+        assert!(!history.dirty(&project));
+        let edited = history.restore(&project, true).unwrap();
+        assert_eq!(edited.media.as_deref(), Some(destination));
+        assert_eq!(edited.cues[0].text, "New cue");
+        assert_eq!(history.restore(&edited, false), Some(project));
+    }
 
     #[test]
     fn undo_redo_restore_a_whole_edit_and_saved_state() {

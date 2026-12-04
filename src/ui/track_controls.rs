@@ -12,6 +12,7 @@ use crate::subtitle_tracks::{Container, SubtitleFormat, TrackMetadata};
 
 use super::{
     Editor, Media, button, file_picker, icon_button,
+    media_workflows::{TrackCopy, TrackDestination},
     theme::palette,
     unsaved,
     window_chrome::{menu_item, selection_field},
@@ -530,7 +531,7 @@ impl Editor {
         };
         if let Some(container) = settings.export {
             self.choose_mux_destination(
-                container,
+                TrackCopy::Export(container),
                 settings.edit,
                 metadata,
                 self.file_directory(true),
@@ -538,7 +539,13 @@ impl Editor {
                 cx,
             );
         } else {
-            self.write_tracks(None, settings.edit, metadata, window, cx);
+            self.write_tracks(
+                TrackDestination::Current,
+                settings.edit,
+                metadata,
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
