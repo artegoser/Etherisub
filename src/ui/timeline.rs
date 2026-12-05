@@ -251,6 +251,21 @@ impl Axis {
     pub(super) fn shows_cue_overview(self) -> bool {
         self.width() / self.view.span < DETAIL_PIXELS_PER_SECOND
     }
+
+    fn overview_column_duration(self) -> f64 {
+        4.0 * self.view.span / self.width()
+    }
+
+    pub(super) fn cue_paint_view(self) -> View {
+        if !self.shows_cue_overview() {
+            return self.view;
+        }
+        let padding = self.overview_column_duration();
+        View {
+            start: self.view.start - padding,
+            span: self.view.span + 2.0 * padding,
+        }
+    }
 }
 
 pub(super) fn paint_cue_overview(
@@ -275,19 +290,12 @@ pub(super) fn paint_cue_overview(
 }
 
 fn cue_columns(axis: Axis, intervals: impl Iterator<Item = (f64, f64)>) -> Vec<(Pixels, Pixels)> {
-    let mut columns: Vec<(Pixels, Pixels)> = Vec::new();
-    let start = axis.start_x();
-    let limit = axis.end_x();
-    // Snap sorted intervals to screen columns, then merge overlapping rectangles.
-    let column = px(4.0);
+    let mut columns: Vec<(f64, f64)> = Vec::new();
+    let duration = axis.overview_column_duration();
+    // Keep bucket boundaries fixed on the media timeline as the viewport moves.
     for (a, b) in intervals {
-        let left = start + column * ((axis.x(a) - start) / column).floor();
-        let right = start + column * ((axis.x(b) - start) / column).ceil();
-        let left = left.max(start);
-        let right = right.max(left + column).min(limit);
-        if left >= right {
-            continue;
-        }
+        let left = (a / duration).floor();
+        let right = (b / duration).ceil().max(left + 1.0);
         if let Some(previous) = columns.last_mut()
             && left <= previous.1
         {
@@ -297,6 +305,13 @@ fn cue_columns(axis: Axis, intervals: impl Iterator<Item = (f64, f64)>) -> Vec<(
         }
     }
     columns
+        .into_iter()
+        .filter_map(|(left, right)| {
+            let left = axis.x(left * duration).max(axis.start_x());
+            let right = axis.x(right * duration).min(axis.end_x());
+            (left < right).then_some((left, right))
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -1564,7 +1579,7 @@ impl Editor {
         } else {
             &self.project
         };
-        let mut visible = clips(project, &layers, self.view);
+        let mut visible = clips(project, &layers, self.timeline_axis().cue_paint_view());
         let cue_lanes = layers.len();
         self.cue_lanes.set(cue_lanes);
         let names: Vec<_> = layers
@@ -3245,5 +3260,35 @@ mod tests {
                 (start + px(96.0), axis.end_x())
             ],
         );
+    }
+
+    #[test]
+    fn cue_overview_groups_stay_at_the_same_times_while_panning() {
+        let bounds = Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(GUTTER + super::SCROLLBAR + 100.0), px(90.0)),
+        );
+        let cues = [(240.0, 250.0), (287.0, 295.0), (371.0, 376.0)];
+        for start in [190.0, 205.0, 249.0, 253.0] {
+            let axis = Axis::new(
+                View {
+                    start,
+                    span: 1000.0,
+                },
+                bounds,
+            );
+            let paint = axis.cue_paint_view();
+            assert_eq!(
+                cue_columns(
+                    axis,
+                    cues.into_iter()
+                        .filter(|&(a, b)| b > paint.start && a < paint.end()),
+                ),
+                vec![
+                    (axis.x(240.0_f64.max(start)), axis.x(320.0)),
+                    (axis.x(360.0), axis.x(400.0)),
+                ],
+            );
+        }
     }
 }

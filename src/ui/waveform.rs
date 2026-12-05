@@ -45,7 +45,7 @@ impl Renderer {
         let (detail, blend) = env.detail(samples_per_column);
         let next_detail = (detail + 1).min(env.coarsest_level());
         let stride = (1_usize << detail) as f64;
-        let peak = env.peak(first, end);
+        let peak = env.peak(0.0, env.len() as f64);
         let target = peak.max(0.02).recip();
         let now = Instant::now();
         let gain = self.gain.map_or(target, |(gain, updated)| {

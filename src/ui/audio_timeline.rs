@@ -208,7 +208,8 @@ impl Editor {
         let preview = data.clone();
         let time = self.timeline_position(self.time);
         let selected = self.selected;
-        let clips: Vec<_> = super::timeline::cues_in_view(&self.project, view)
+        let paint_view = audio.axis(view).cue_paint_view();
+        let clips: Vec<_> = super::timeline::cues_in_view(&self.project, paint_view)
             .into_iter()
             .map(|cue| (cue.id, cue.start, cue.end))
             .collect();
