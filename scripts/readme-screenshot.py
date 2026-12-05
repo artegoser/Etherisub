@@ -1,7 +1,7 @@
 """Sample project and capture helper for update-readme-screenshot.sh."""
 
 import json
-from math import hypot, pi
+from math import exp, hypot, pi
 from pathlib import Path
 import sys
 import time
@@ -149,7 +149,7 @@ def frame(source, destination):
 
     screenshot = cairo.ImageSurface.create_from_png(str(source))
     width, height = screenshot.get_width(), screenshot.get_height()
-    inset, radius = 62, 22
+    inset, radius = 82, 22
     outer_width, outer_height = width + inset * 2, height + inset * 2
     canvas = cairo.ImageSurface(cairo.FORMAT_ARGB32, outer_width, outer_height)
     ctx = cairo.Context(canvas)
@@ -195,6 +195,15 @@ def frame(source, destination):
         left_colors.append(screen_color(0.03, start, 0.40, end))
         right_colors.append(screen_color(0.53, start, 0.96, end))
 
+    for horizontal, x, vertical, y in (
+        (top_colors, 0, left_colors, 0),
+        (top_colors, -1, right_colors, 0),
+        (bottom_colors, 0, left_colors, -1),
+        (bottom_colors, -1, right_colors, -1),
+    ):
+        corner = tuple((a + b) / 2 for a, b in zip(horizontal[x], vertical[y]))
+        horizontal[x] = vertical[y] = corner
+
     def interpolate(colors, position):
         position = min(1, max(0, position)) * (len(colors) - 1)
         index = min(int(position), len(colors) - 2)
@@ -220,8 +229,8 @@ def frame(source, destination):
             distance = hypot(dx, dy) + min(max(edge_x, edge_y), 0) - radius
             if distance <= 0:
                 continue
-            fade = max(0, 1 - distance / (inset - 3))
-            alpha = round(77 * fade * fade * (3 - 2 * fade))
+            edge = max(0, 1 - (distance / (inset - step)) ** 4)
+            alpha = round(82 * exp(-distance / 24) * edge**2)
             if alpha == 0:
                 continue
             vertical = left_colors if x < width * 0.5 else right_colors
