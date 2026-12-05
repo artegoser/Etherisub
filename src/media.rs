@@ -64,6 +64,7 @@ struct Control {
     request: Mutex<Request>,
     wake: Condvar,
     stopped: AtomicBool,
+    audio_reconnecting: AtomicBool,
 }
 
 impl Control {
@@ -152,6 +153,11 @@ impl Media {
         if playing && !request.playing {
             request.play_run += 1;
         }
+        if !playing && request.playing {
+            self.control
+                .audio_reconnecting
+                .store(false, Ordering::Relaxed);
+        }
         request.playing = playing;
         self.control.wake.notify_all();
         request.epoch
@@ -161,6 +167,10 @@ impl Media {
         self.events
             .try_iter()
             .chain(self.frame.lock().unwrap().take())
+    }
+
+    pub fn audio_reconnecting(&self) -> bool {
+        self.control.audio_reconnecting.load(Ordering::Relaxed)
     }
 }
 
@@ -729,7 +739,7 @@ impl AudioBuffer {
     ) {
         for frame in output.chunks_mut(channels) {
             let mut sample = [0.0, 0.0];
-            if self.playing {
+            if self.playing && self.rate != 0 {
                 while self
                     .queue
                     .front()
@@ -782,7 +792,10 @@ fn output_audio(
                 }
             },
             move |error| {
-                let _ = failures.try_send(error);
+                // The backend can recover from an underrun on the same stream.
+                if error != cpal::StreamError::BufferUnderrun {
+                    let _ = failures.try_send(error);
+                }
             },
             None,
         )?)
@@ -799,6 +812,15 @@ fn output_audio(
     Ok((stream, config.sample_rate))
 }
 
+const AUDIO_RETRY_INITIAL: Duration = Duration::from_millis(100);
+const AUDIO_RETRY_MAX: Duration = Duration::from_secs(2);
+const AUDIO_RECOVERY_WINDOW: Duration = Duration::from_secs(1);
+
+enum AudioFailure {
+    Output(anyhow::Error),
+    Track(anyhow::Error),
+}
+
 fn audio_worker(
     path: &Path,
     index: usize,
@@ -806,24 +828,62 @@ fn audio_worker(
     shared: &Arc<Mutex<AudioBuffer>>,
     events: &mpsc::Sender<Event>,
 ) {
-    let mut attempted = 0;
+    let mut failed_track_run = None;
+    let mut reconnect_run = 0;
+    let mut retry_delay = AUDIO_RETRY_INITIAL;
     loop {
         let request = control.request.lock().unwrap();
         let request = control
             .wake
             .wait_while(request, |request| {
-                !control.stopped() && (!request.playing || request.play_run == attempted)
+                !control.stopped()
+                    && (!request.playing || failed_track_run == Some(request.play_run))
             })
             .unwrap();
         if control.stopped() {
             return;
         }
-        attempted = request.play_run;
+        if reconnect_run != request.play_run {
+            retry_delay = AUDIO_RETRY_INITIAL;
+        }
         drop(request);
-        if let Err(error) = play_audio(path, index, control, shared) {
-            let _ = events.send(Event::Warning(format!(
-                "Audio output stopped: {error:#}. Pause and play to retry."
-            )));
+        match play_audio(path, index, control, shared, &mut retry_delay) {
+            Ok(()) => return,
+            Err(AudioFailure::Output(error)) => {
+                crate::debug_log::event("audio.output.failed", format_args!("{error:#}"));
+                let request = control.request.lock().unwrap();
+                if !request.playing || control.stopped() {
+                    continue;
+                }
+                if reconnect_run != request.play_run {
+                    reconnect_run = request.play_run;
+                    retry_delay = AUDIO_RETRY_INITIAL;
+                }
+                if retry_delay == AUDIO_RETRY_MAX {
+                    control.audio_reconnecting.store(true, Ordering::Relaxed);
+                }
+                drop(
+                    control
+                        .wake
+                        .wait_timeout_while(request, retry_delay, |request| {
+                            !control.stopped()
+                                && request.playing
+                                && request.play_run == reconnect_run
+                        })
+                        .unwrap(),
+                );
+                retry_delay = (retry_delay * 2).min(AUDIO_RETRY_MAX);
+            }
+            Err(AudioFailure::Track(error)) => {
+                let request = control.request.lock().unwrap();
+                control.audio_reconnecting.store(false, Ordering::Relaxed);
+                if request.playing && !control.stopped() {
+                    failed_track_run = Some(request.play_run);
+                    let _ = events.send(Event::Warning(format!(
+                        "Could not read audio track: {error:#}"
+                    )));
+                }
+            }
         }
     }
 }
@@ -833,30 +893,42 @@ fn play_audio(
     index: usize,
     control: &Control,
     shared: &Arc<Mutex<AudioBuffer>>,
-) -> Result<()> {
+    retry_delay: &mut Duration,
+) -> std::result::Result<(), AudioFailure> {
     // The platform can report the same failed poll repeatedly until its stream
     // is dropped. Give the worker one error and let it close the device.
     let (report, failures) = mpsc::sync_channel(1);
-    let (stream, rate) = output_audio(Arc::clone(shared), report)?;
-    let mut audio = AudioReader::open(path, index, rate)?;
+    // Some backends deliver callbacks as soon as the stream is created.
+    // Keep them silent until the replacement stream has the current playhead.
+    shared.lock().unwrap().rate = 0;
+    let (stream, rate) = output_audio(Arc::clone(shared), report).map_err(AudioFailure::Output)?;
+    let mut audio = AudioReader::open(path, index, rate).map_err(AudioFailure::Track)?;
     {
         let request = control.request.lock().unwrap();
         let mut buffer = shared.lock().unwrap();
         buffer.rate = rate;
         buffer.reset(request.epoch, request.time, request.playing);
     }
-    stream.play()?;
+    stream
+        .play()
+        .map_err(|error| AudioFailure::Output(error.into()))?;
+    let started = Instant::now();
     let (mut epoch, mut eof) = (0, false);
     while !control.stopped() {
         if let Ok(error) = failures.try_recv() {
-            return Err(error.into());
+            return Err(AudioFailure::Output(error.into()));
+        }
+        if *retry_delay > AUDIO_RETRY_INITIAL && started.elapsed() >= AUDIO_RECOVERY_WINDOW {
+            *retry_delay = AUDIO_RETRY_INITIAL;
+            control.audio_reconnecting.store(false, Ordering::Relaxed);
+            crate::debug_log::event("audio.output.recovered", format_args!(""));
         }
         let request = *control.request.lock().unwrap();
         if request.epoch != epoch {
             epoch = request.epoch;
             eof = false;
             if request.playing {
-                audio.seek(request.time)?;
+                audio.seek(request.time).map_err(AudioFailure::Track)?;
             }
         }
         let needs_audio = if request.playing && !eof {
@@ -868,7 +940,7 @@ fn play_audio(
             false
         };
         if needs_audio {
-            match audio.next()? {
+            match audio.next().map_err(AudioFailure::Track)? {
                 Some((at, data)) => {
                     let mut buffer = shared.lock().unwrap();
                     if buffer.epoch == epoch && buffer.cursor < at + data.len() as i64 {

@@ -2276,6 +2276,11 @@ impl Render for Editor {
             .file_picker
             .as_ref()
             .map(|_| "Waiting for the system file chooser…".into());
+        let audio_caption = self
+            .media
+            .as_ref()
+            .filter(|media| media.audio_reconnecting())
+            .map(|_| "Reconnecting audio output…".into());
         let media = self
             .project
             .media
@@ -2432,7 +2437,9 @@ impl Render for Editor {
                             .child(
                                 chooser_caption
                                     .or(job_caption)
-                                    .or_else(|| status.map(|(message, _)| message).or(media))
+                                    .or_else(|| status.map(|(message, _)| message))
+                                    .or(audio_caption)
+                                    .or(media)
                                     .unwrap_or_else(|| "No media loaded".into()),
                             ),
                     )
