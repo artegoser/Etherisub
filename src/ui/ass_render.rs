@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use gpui::{Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window, point, size};
+use gpui::{Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window, point, px, size};
 
 use crate::libass::{self, has_ink};
 use crate::model::{Cue, Project};
@@ -106,10 +106,20 @@ impl PreviewOverlay {
     pub fn paint(&self, image: &Arc<RenderImage>, window: &mut Window) {
         let scale = window.scale_factor();
         let dimensions = image.size(0);
-        // Match paint_image's device pixel snapping when clipping the atlas tile edge.
-        let origin = (self.bounds.origin * scale).map(|p| p.floor() / scale);
-        let width = (self.bounds.size.width * scale).ceil() / scale;
-        let height = (self.bounds.size.height * scale).ceil() / scale;
+        let aligned = |size: Pixels, pixels: i32| {
+            let size = f32::from(size) * scale / pixels as f32;
+            (size - size.round()).abs() < 1e-5
+        };
+        let bounds = if aligned(self.bounds.size.width, dimensions.width.0)
+            && aligned(self.bounds.size.height, dimensions.height.0)
+        {
+            image_on_pixels(self.bounds, scale)
+        } else {
+            self.bounds
+        };
+        let origin = (bounds.origin * scale).map(|p| p.floor() / scale);
+        let width = (bounds.size.width * scale).ceil() / scale;
+        let height = (bounds.size.height * scale).ceil() / scale;
         let dx = width / dimensions.width.0 as f32;
         let dy = height / dimensions.height.0 as f32;
         let clip = Bounds::new(
@@ -117,11 +127,23 @@ impl PreviewOverlay {
             size(width - dx * 2.0, height - dy * 2.0),
         );
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            let _ = window.paint_image(self.bounds, Corners::default(), image.clone(), 0, false);
+            let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
         });
     }
 }
 
+pub(super) fn image_on_pixels(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    // GPUI floors origins and ceils sizes. Keep floating-point division from
+    // rounding a device-aligned edge onto the neighboring pixel.
+    Bounds::new(
+        bounds
+            .origin
+            .map(|edge| ((edge * scale).round() + px(0.01)) / scale),
+        bounds
+            .size
+            .map(|edge| ((edge * scale).round() - px(0.01)) / scale),
+    )
+}
 struct HitMask {
     bounds: [u32; 4],
     alpha: Vec<u8>,
@@ -850,6 +872,20 @@ fn display_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_the_texture_crop_keeps_stationary_pixels_aligned() {
+        let scale = 1.25;
+        let frame = Bounds::new(point(px(-40.8), px(12.8)), size(px(1024.0), px(576.0)));
+        let x = |crop: [u32; 4]| {
+            let bounds = image_on_pixels(display_bounds(frame, (640, 360), crop), scale);
+            let left = (bounds.left() * scale).floor();
+            let width = (bounds.size.width * scale).ceil();
+            left + width * ((301 - crop[0]) as f32 / crop[2] as f32)
+        };
+        assert!((x([241, 150, 300, 120]) - x([287, 155, 110, 75])).abs() < px(0.001));
+        assert_eq!(x([301, 155, 110, 75]), px(551.0));
+    }
 
     #[test]
     fn video_waits_for_matching_subtitles_and_can_use_a_prefetched_overlay() {

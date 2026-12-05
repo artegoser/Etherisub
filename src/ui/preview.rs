@@ -452,6 +452,25 @@ fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
     )
 }
 
+fn video_raster(frame: Bounds<Pixels>, scale: f32) -> (Bounds<Pixels>, (u32, u32)) {
+    let width = (f32::from(frame.size.width) * scale).ceil().max(1.0) as u32;
+    let height = (f32::from(frame.size.height) * scale).ceil().max(1.0) as u32;
+    // At very high zoom, let each raster pixel cover an integer number of display pixels.
+    let step = width.max(height).div_ceil(4096);
+    let width = width.div_ceil(step);
+    let height = height.div_ceil(step);
+    let frame = Bounds::new(
+        frame
+            .origin
+            .map(|coordinate| px((f32::from(coordinate) * scale).floor() / scale)),
+        size(
+            px((width * step) as f32 / scale),
+            px((height * step) as f32 / scale),
+        ),
+    );
+    (frame, (width, height))
+}
+
 impl Editor {
     pub(super) fn preview_dimensions(&self) -> (u32, u32) {
         self.info
@@ -530,6 +549,16 @@ impl Editor {
             return;
         }
         let snapshot = super::ass_render::snapshot(self.timeline_preview_project(), time);
+        let area = self.preview_area.get();
+        let dimensions = if area.size.width > px(0.0) && area.size.height > px(0.0) {
+            video_raster(
+                self.camera.frame(fit(area, self.preview_ratio())),
+                window.scale_factor(),
+            )
+            .1
+        } else {
+            self.preview_dimensions()
+        };
         let upcoming = if scrubbing {
             Vec::new()
         } else {
@@ -547,12 +576,12 @@ impl Editor {
             renderer.request(
                 snapshot,
                 time,
-                self.preview_dimensions(),
+                dimensions,
                 invert,
                 pick,
                 pick && self.preview_tool == Tool::Split,
             );
-            renderer.prefetch(upcoming, self.preview_dimensions());
+            renderer.prefetch(upcoming, dimensions);
             let completed_preview = timed && renderer.video_ready(sync);
             let dropped =
                 picture.and_then(|image| renderer.present_video(image, time, sync, window));
@@ -695,7 +724,7 @@ impl Editor {
         };
         if edit_id.is_some() {
             let raster = fit(area.get(), ratio);
-            let frame = camera.frame(raster);
+            let frame = video_raster(camera.frame(raster), window.scale_factor()).0;
             *ink.borrow_mut() =
                 CaptionInk::measure(&renderer.borrow(), ink_cue.as_ref(), frame, sync);
             frame_bounds.set(frame);
@@ -769,7 +798,7 @@ impl Editor {
                 canvas(
                     move |bounds, window, cx| {
                         let raster = fit(bounds, ratio);
-                        let frame = camera.frame(raster);
+                        let frame = video_raster(camera.frame(raster), window.scale_factor()).0;
                         area.set(bounds);
                         let frame_changed = frame_bounds.replace(frame) != frame;
                         let text: Vec<_> = captions
@@ -825,7 +854,7 @@ impl Editor {
                         let mut ink = ink.borrow_mut();
                         let ink_changed = *ink != measurement;
                         *ink = measurement;
-                        if edit_id.is_some() && (ink_changed || frame_changed) {
+                        if frame_changed || (edit_id.is_some() && ink_changed) {
                             window.request_animation_frame();
                         }
                         (frame, text, overlay, inverted, controls, rotation, shapes)
@@ -844,7 +873,10 @@ impl Editor {
                         window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
                             if let Some(picture) = picture {
                                 let _ = window.paint_image(
-                                    frame,
+                                    super::ass_render::image_on_pixels(
+                                        frame,
+                                        window.scale_factor(),
+                                    ),
                                     Corners::default(),
                                     picture,
                                     0,
