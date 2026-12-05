@@ -3,52 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 source scripts/ffmpeg.sh
-prefix="$vendor/ffmpeg-$version-render-filters"
-prepare_ffmpeg
-
-vaapi=false
-if pkg-config --exists libva libva-drm; then
-    vaapi=true
+if [[ "${FFMPEG_PREPARED:-false}" != true ]]; then
+    prepare_linux_ffmpeg
 fi
 
-nvenc=false
-if pkg-config --exists 'ffnvcodec >= 12.1.14.0' ||
-   pkg-config --exists 'ffnvcodec >= 12.0.16.1' 'ffnvcodec < 12.1' ||
-   pkg-config --exists 'ffnvcodec >= 11.1.5.3' 'ffnvcodec < 12.0'; then
-    nvenc=true
-fi
-
-if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-subtitle-muxers" ||
-      ( "$vaapi" == true && ! -f "$prefix/.etherisub-vaapi" ) ||
-      ( "$nvenc" == true && ! -f "$prefix/.etherisub-nvenc" ) ]]; then
-    options=()
-    if ! command -v nasm >/dev/null; then
-        options+=(--disable-x86asm)
-    fi
-    if pkg-config --atleast-version=1.3.277 vulkan; then
-        options+=(--enable-vulkan)
-    fi
-    if "$vaapi"; then
-        options+=(--enable-vaapi --enable-encoder=h264_vaapi --enable-filter=scale_vaapi)
-    fi
-    if "$nvenc"; then
-        options+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc)
-    fi
-    build_ffmpeg "$prefix" "${options[@]}"
-    touch "$prefix/.etherisub-subtitle-muxers"
-    if "$vaapi"; then
-        touch "$prefix/.etherisub-vaapi"
-    else
-        rm -f -- "$prefix/.etherisub-vaapi"
-    fi
-    if "$nvenc"; then
-        touch "$prefix/.etherisub-nvenc"
-    else
-        rm -f -- "$prefix/.etherisub-nvenc"
-    fi
-fi
-
-export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export PKG_CONFIG_PATH="$ffmpeg_linux_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cargo build --release --locked --features static-ffmpeg
 if readelf -d target/release/etherisub | grep -E 'NEEDED.*lib(av|sw)'; then
     echo "The release links to shared FFmpeg libraries" >&2

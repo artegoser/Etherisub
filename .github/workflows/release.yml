@@ -22,6 +22,8 @@ jobs:
     name: Build ${{ matrix.package }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    env:
+      MACOS_DEPLOYMENT_TARGET: "15.0"
     strategy:
       fail-fast: false
       matrix:
@@ -82,12 +84,6 @@ jobs:
           rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
           printf 'RUSTUP_TOOLCHAIN=%s\n' "$TOOLCHAIN" >> "$GITHUB_ENV"
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.runner }}-release-${{ hashFiles('scripts/ffmpeg.sh', format('scripts/build-{0}.*', matrix.platform)) }}
-          cache-bin: false
-          cache-on-failure: true
-
       - name: Identify the FFmpeg toolchain
         id: ffmpeg-toolchain
         if: matrix.platform != 'windows'
@@ -100,6 +96,7 @@ jobs:
             fi
             if [[ "$RUNNER_OS" == macOS ]]; then
               xcrun --show-sdk-version
+              printf '%s\n' "$MACOS_DEPLOYMENT_TARGET"
             else
               for library in libva libva-drm vulkan ffnvcodec; do
                 pkg-config --modversion "$library" 2>/dev/null || true
@@ -108,19 +105,39 @@ jobs:
           } | shasum -a 256 | cut -d ' ' -f1)
           printf 'fingerprint=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
 
-      - name: Cache compiled FFmpeg
+      - name: Restore compiled FFmpeg
         id: ffmpeg-cache
         if: matrix.platform != 'windows'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*.tar.xz
             ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*-render-filters
             ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*-macos
-          key: ffmpeg-${{ matrix.runner }}-${{ steps.ffmpeg-toolchain.outputs.fingerprint }}-${{ hashFiles('.github/workflows/release.yml', 'scripts/ffmpeg.sh', format('scripts/build-{0}.sh', matrix.platform)) }}
+          key: ffmpeg-${{ matrix.runner }}-${{ steps.ffmpeg-toolchain.outputs.fingerprint }}-${{ hashFiles('scripts/ffmpeg.sh') }}
+
+      - name: Prepare FFmpeg
+        if: matrix.platform != 'windows'
+        shell: bash
+        env:
+          FFMPEG_PLATFORM: ${{ matrix.platform }}
+          FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
+          FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.platform == 'macos' && env.MACOS_DEPLOYMENT_TARGET || '' }}
+        run: bash scripts/ffmpeg.sh "$FFMPEG_PLATFORM"
+
+      - name: Save compiled FFmpeg
+        if: matrix.platform != 'windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*.tar.xz
+            ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*-render-filters
+            ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*-macos
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
 
       - name: Configure the vcpkg binary cache
-        id: vcpkg-cache
+        id: vcpkg-env
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
@@ -129,18 +146,40 @@ jobs:
           "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" >> $env:GITHUB_ENV
           "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
 
-      - name: Cache vcpkg binary packages
+      - name: Restore vcpkg binary packages
+        id: vcpkg-cache
         if: matrix.platform == 'windows'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/etherisub-vcpkg-cache
-          key: vcpkg-release-${{ matrix.runner }}-${{ steps.vcpkg-cache.outputs.image }}-${{ hashFiles('scripts/build-windows.ps1') }}
+          key: vcpkg-release-${{ matrix.runner }}-${{ steps.vcpkg-env.outputs.image }}-${{ hashFiles('scripts/prepare-windows-dependencies.ps1') }}
           restore-keys: vcpkg-release-${{ matrix.runner }}-
+
+      - name: Prepare Windows dependencies
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: ./scripts/prepare-windows-dependencies.ps1 -Architecture $env:PACKAGE_ARCH
+
+      - name: Save vcpkg binary packages
+        if: matrix.platform == 'windows' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/etherisub-vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.runner }}-release-${{ matrix.platform == 'windows' && hashFiles('scripts/prepare-windows-dependencies.ps1') || steps.ffmpeg-cache.outputs.cache-primary-key }}
+          cache-bin: false
+          cache-on-failure: true
 
       - name: Build and verify AppImage
         if: matrix.platform == 'linux'
         env:
           FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
+          FFMPEG_PREPARED: 'true'
         run: |
           bash scripts/build-linux.sh
           bash scripts/package-appimage.sh
@@ -148,9 +187,9 @@ jobs:
       - name: Build and verify macOS disk image
         if: matrix.platform == 'macos'
         env:
-          MACOSX_DEPLOYMENT_TARGET: "15.0"
+          MACOSX_DEPLOYMENT_TARGET: ${{ env.MACOS_DEPLOYMENT_TARGET }}
           FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
-          FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
+          FFMPEG_PREPARED: 'true'
         run: bash scripts/build-macos.sh
 
       - name: Build and verify Windows installer
@@ -158,6 +197,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_ARCH: ${{ matrix.arch }}
+          VCPKG_PREPARED: 'true'
         run: ./scripts/build-windows.ps1 -Architecture $env:PACKAGE_ARCH
 
       - uses: actions/upload-artifact@v7

@@ -3,16 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 source scripts/ffmpeg.sh
-prefix="$vendor/ffmpeg-$version-macos"
-prepare_ffmpeg
-if [[ "${FFMPEG_CACHE_HIT:-false}" != true || ! -f "$prefix/lib/pkgconfig/libavformat.pc" ]]; then
-    options=(--enable-videotoolbox --enable-encoder=h264_videotoolbox)
-    if ! command -v nasm >/dev/null; then
-        options+=(--disable-x86asm)
-    fi
-    build_ffmpeg "$prefix" "${options[@]}"
+if [[ "${FFMPEG_PREPARED:-false}" != true ]]; then
+    prepare_macos_ffmpeg
 fi
-export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export PKG_CONFIG_PATH="$ffmpeg_macos_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cargo build --release --locked --features static-ffmpeg
 
 arch="$(uname -m)"
