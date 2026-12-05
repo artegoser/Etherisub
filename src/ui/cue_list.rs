@@ -5,14 +5,13 @@ use gpui_component::{
     Sizable,
     input::{Enter, Escape, Input, InputEvent, InputState},
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::scrolling::THUMB_TARGET;
 use super::text_input::unicode_word_selection;
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, Tab, icon};
+use crate::model::Project;
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
-use crate::model::{Cue, Project, Property};
 
 const CUE_ROW_HEIGHT: f32 = 31.0;
 pub(super) const KEY_CONTEXT: &str = "CueRowEditor";
@@ -475,7 +474,8 @@ impl Editor {
 }
 
 fn build_cue_rows(project: &Project, fonts: &Arc<TextSystem>) -> Vec<CueRow> {
-    let mut issues = project.cue_issues(|cue, text| long_line(cue, text, project.width, fonts));
+    let mut issues = project
+        .cue_issues(|cue, text| super::subtitle_layout::long_line(cue, text, project.width, fonts));
     project
         .sorted()
         .into_iter()
@@ -497,36 +497,6 @@ fn build_cue_rows(project: &Project, fonts: &Arc<TextSystem>) -> Vec<CueRow> {
                 .map(|issues| issues.join("\n").into()),
         })
         .collect()
-}
-
-fn long_line(cue: &Cue, text: &str, script_width: u32, fonts: &Arc<TextSystem>) -> bool {
-    let too_long = |line: &str| line.trim().graphemes(true).nth(42).is_some();
-    let mut candidates = text.lines().filter(|line| too_long(line));
-    let Some(first) = candidates.next() else {
-        return false;
-    };
-    if cue.layout.wrap == 2 {
-        return true;
-    }
-
-    let time = cue.start;
-    let width = f64::from(script_width) * cue.sample(Property::Width, time);
-    let font_size =
-        (cue.sample(Property::Size, time) * cue.sample(Property::ScaleX, time)).max(1.0);
-    let mut wrapper = fonts.line_wrapper(super::drawing::cue_font(cue), px(font_size as f32));
-    std::iter::once(first).chain(candidates).any(|line| {
-        // ASS can leave an oversized word intact when it cannot break at a space.
-        if line.unicode_words().any(too_long) {
-            return true;
-        }
-        let fragments = [LineFragment::text(line)];
-        let mut start = 0;
-        wrapper
-            .wrap_line(&fragments, px(width as f32))
-            .map(|boundary| boundary.ix)
-            .chain(std::iter::once(line.len()))
-            .any(|end| too_long(&line[std::mem::replace(&mut start, end)..end]))
-    })
 }
 
 fn issue_cell(id: u64, issues: Option<SharedString>, p: Palette) -> Div {

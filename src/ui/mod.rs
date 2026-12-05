@@ -21,6 +21,7 @@ mod selector;
 mod session;
 mod settings;
 mod speakers;
+mod subtitle_layout;
 mod text_input;
 mod theme;
 mod timeline;

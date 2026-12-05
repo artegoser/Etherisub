@@ -948,13 +948,42 @@ impl Editor {
         } else if ass_drawing::is_drawing(cue) {
             section("Vector path", p).child(field_label("Drag path points in the preview.", p))
         } else {
-            section("Subtitle text", p).child(
-                super::text_input::unicode_word_selection(div(), self.inspector.field(Field::Text))
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(section_title("Subtitle text", p))
+                        .child(
+                            button(
+                                "fit-subtitle-lines",
+                                "Fit lines",
+                                false,
+                                cx.listener(|editor, _, window, cx| {
+                                    editor.fit_subtitle_lines(window, cx)
+                                }),
+                                cx,
+                            )
+                            .disabled(
+                                cue.text.trim().is_empty()
+                                    || ass_drawing::spans(cue).next().is_some(),
+                            ),
+                        ),
+                )
+                .child(
+                    super::text_input::unicode_word_selection(
+                        div(),
+                        self.inspector.field(Field::Text),
+                    )
                     .key_context("SubtitleCaption")
                     .on_action(|_: &FocusNextField, window, _| window.focus_next())
                     .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
                     .child(self.inspector.input(Field::Text).h(px(100.0))),
-            )
+                )
         };
         form()
             .child(content)
@@ -1643,13 +1672,19 @@ fn section_break(p: Palette) -> Div {
 }
 
 fn section(title: &'static str, p: Palette) -> Div {
-    div().flex().flex_col().gap(px(8.0)).child(
-        div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(13.0))
-            .text_color(rgb(p.text))
-            .child(title),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(section_title(title, p))
+}
+
+fn section_title(title: &'static str, p: Palette) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(13.0))
+        .text_color(rgb(p.text))
+        .child(title)
 }
 
 fn field_label(title: &'static str, p: Palette) -> Div {
