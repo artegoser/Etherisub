@@ -48,8 +48,15 @@ pub(super) fn compile(path: &Geometry, multiplier: f64) -> String {
 }
 
 pub(super) fn shape_text(shape: &Shape) -> String {
+    shape_text_at(shape, 0.0)
+}
+
+pub(super) fn shape_text_at(shape: &Shape, time: f64) -> String {
     let scale = u16::from(shape.precision) + 1;
-    let path = compile(&shape.path, 2.0_f64.powi(i32::from(shape.precision)));
+    let path = compile(
+        &shape.path_at(time),
+        2.0_f64.powi(i32::from(shape.precision)),
+    );
     let baseline = if shape.baseline == 0.0 {
         String::new()
     } else {
@@ -223,19 +230,24 @@ pub struct Drawing {
 }
 
 impl Drawing {
-    pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]]) {
+    pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]], time: f64, auto_key: bool) {
         if self.native {
-            let path = if let Some(block) = self.clip {
-                cue.layout.ass_overrides[block]
-                    .mask
-                    .as_mut()
-                    .map(|mask| &mut mask.path)
+            let mut points = points.iter().copied();
+            if let Some(block) = self.clip {
+                if let Some(mask) = cue.layout.ass_overrides[block].mask.as_mut() {
+                    mask.path
+                        .map_points(|original| points.next().unwrap_or(original));
+                }
             } else {
-                cue.shape.as_mut().map(|shape| &mut shape.path)
-            };
-            if let Some(path) = path {
-                let mut points = points.iter().copied();
-                path.map_points(|original| points.next().unwrap_or(original));
+                let local = cue.local(time);
+                if let Some(shape) = cue.shape.as_mut() {
+                    let current = shape.path_at(local);
+                    let mut path = current.clone().into_owned();
+                    path.map_points(|original| points.next().unwrap_or(original));
+                    if path != *current {
+                        shape.edit_path(local, path, auto_key);
+                    }
+                }
             }
         } else if let Some(block) = self.clip {
             let code = &mut cue.layout.ass_overrides[block].code;
@@ -295,12 +307,12 @@ pub fn spans(cue: &Cue) -> impl Iterator<Item = (Range<usize>, u8, f64)> + '_ {
     })
 }
 
-pub fn drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
+pub fn drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
     let native = cue.shape.as_ref().map(|shape| Drawing {
         bytes: 0..0,
         scale: 1,
         baseline: shape.baseline,
-        path: Path::from_geometry(&shape.path),
+        path: Path::from_geometry(&shape.path_at(cue.local(time))),
         clip: None,
         native: true,
     });
@@ -347,6 +359,7 @@ pub(super) fn promote(cue: &mut Cue) {
         path,
         baseline: baseline / divisor,
         precision,
+        keys: Default::default(),
     });
     let end = cue.text[..bytes.end].chars().count();
     for tag in &mut cue.layout.ass_overrides {
@@ -602,7 +615,7 @@ mod tests {
                 mask: None,
             },
         ];
-        let drawing = drawings(&cue).next().unwrap();
+        let drawing = drawings_at(&cue, cue.start).next().unwrap();
         assert_eq!(drawing.scale, 2);
         assert_eq!(drawing.baseline, 3.0);
         assert_eq!(&cue.text[drawing.bytes], "m 0 0 l 10 0 10 10");
@@ -623,13 +636,15 @@ mod tests {
         assert_eq!(cue.layout.ass_overrides[0].code, r"\1c&HFFFFFF&");
         let shape = cue.shape.as_ref().unwrap();
         assert_eq!(shape.kind, crate::model::vector::Kind::Rectangle);
-        assert_eq!(shape.dimension(0), 25.0);
+        assert_eq!(shape.dimension(0, 0.0), 25.0);
         assert_eq!(shape.baseline, 3.0);
         assert_eq!(shape_text(shape), format!(r"{{\p2\pbo6}}{path}"));
-        let drawing = drawings(&cue).next().unwrap();
+        let drawing = drawings_at(&cue, cue.start).next().unwrap();
         drawing.edit(
             &mut cue,
             &[[1.5, 2.0], [25.0, 0.0], [25.0, 20.0], [0.0, 20.0]],
+            0.0,
+            false,
         );
         assert_eq!(cue.shape.unwrap().path.points().next(), Some([1.5, 2.0]));
         assert!(cue.text.is_empty());
@@ -648,7 +663,7 @@ mod tests {
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
         assert_eq!(mask_code(mask), r"\iclip(2,m 0 0 l 10 0 10 10)");
         assert_eq!(mask.path.points().nth(1), Some([5.0, 0.0]));
-        drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]]);
+        drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]], 0.0, false);
         change_clip(&mut cue, Some(false));
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
         assert_eq!(mask_code(mask), r"\clip(2,m 4 6 l 10 0 10 10)");
@@ -672,7 +687,12 @@ mod tests {
         });
         let clip = clip_drawings(&cue).next().unwrap();
         assert_eq!(clip.scale, 2);
-        clip.edit(&mut cue, &[[1.0, 1.0], [10.0, 0.0], [10.0, 10.0]]);
+        clip.edit(
+            &mut cue,
+            &[[1.0, 1.0], [10.0, 0.0], [10.0, 10.0]],
+            0.0,
+            false,
+        );
         assert!(cue.layout.ass_overrides[0].code.contains("m 1 1"));
         assert_eq!(clip_inverse(&cue), Some(true));
         change_clip(&mut cue, Some(false));

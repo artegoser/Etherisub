@@ -5,11 +5,11 @@ use super::drawing::{contains, cue_font, fill_rect, line, offset, rect, text_run
 use super::inline_text::TextLayout;
 use super::scrolling::ScrollThumb;
 use super::theme::{mix, palette, radii};
-use super::vector_preview::{Shape as VectorShape, Tool};
+use super::vector_preview::{Shape as VectorShape, ShapeControls, Tool};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
 use crate::formats::{ass_drawing, ass_inline::Emphasis};
 use crate::model::vector::Kind;
-use crate::model::{Cue, horizontal_anchor};
+use crate::model::{Cue, Track, horizontal_anchor};
 
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
@@ -116,7 +116,12 @@ pub(super) struct InlineEdit {
     created: bool,
 }
 
-pub struct Drag {
+pub(super) enum Drag {
+    Move(MoveDrag),
+    Rotate(RotateDrag),
+}
+
+pub(super) struct MoveDrag {
     start: Point<Pixels>,
     frame: Bounds<Pixels>,
     x: f64,
@@ -125,6 +130,38 @@ pub struct Drag {
     edge: i32,
     wrap_center: f64,
     clipped_shape: Option<Cue>,
+}
+
+pub(super) struct RotateDrag {
+    cue: u64,
+    origin: Point<Pixels>,
+    aspect: f64,
+    pointer_angle: Option<f64>,
+    angle: f64,
+    initial_track: Option<Track>,
+}
+
+impl RotateDrag {
+    fn pointer_angle(&self, position: Point<Pixels>) -> Option<f64> {
+        let delta = position - self.origin;
+        (delta.magnitude() >= 4.0).then(|| {
+            (f64::from(f32::from(delta.y)) * self.aspect)
+                .atan2(f64::from(f32::from(delta.x)))
+                .to_degrees()
+        })
+    }
+
+    fn update(&mut self, position: Point<Pixels>, snap: bool) -> Option<f64> {
+        let pointer_angle = self.pointer_angle(position)?;
+        let previous = self.pointer_angle.replace(pointer_angle)?;
+        // ASS angles turn counterclockwise in a frame with Y increasing downward.
+        self.angle += (previous - pointer_angle + 180.0).rem_euclid(360.0) - 180.0;
+        Some(if snap {
+            (self.angle / 15.0).round() * 15.0
+        } else {
+            self.angle
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -432,23 +469,38 @@ impl Editor {
         let script = [f64::from(self.project.width), f64::from(height)];
         let draft = self.vector_draft();
         let editing_mask = self.preview_tool == Tool::EditMask;
+        let shape_controls = if self.preview_tool == Tool::EditPath {
+            ShapeControls::Path
+        } else {
+            ShapeControls::Transform
+        };
         if edit_id.is_some() {
             let raster = fit(area.get(), ratio);
             let frame = camera.frame(raster);
             *ink.borrow_mut() = CaptionInk::measure(&renderer.borrow(), ink_cue.as_ref(), frame);
             frame_bounds.set(frame);
         }
-        let inline = self.inline_edit.as_ref().and_then(|edit| {
-            let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
-            Some(self.inline_editor(cue, window, cx))
-        });
+        let sampling_color = self.color_sample.is_some();
+        let inline = self
+            .inline_edit
+            .as_ref()
+            .filter(|_| !sampling_color)
+            .and_then(|edit| {
+                let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
+                Some(self.inline_editor(cue, window, cx))
+            });
         let selection = if inline.is_some() {
             self.inline_input.read(cx).selection_rects()
         } else {
             Vec::new()
         };
         let show_selection = !selection.is_empty();
-        let split = self.split_target(window.mouse_position(), window);
+        let split = if sampling_color {
+            None
+        } else {
+            self.split_target(window.mouse_position(), window)
+        };
+        let rotate_handle = self.rotate_handle(cx);
 
         div()
             .h_full()
@@ -474,6 +526,13 @@ impl Editor {
                     })
                 },
             )
+            .when(
+                matches!(self.preview_drag, Some(Drag::Rotate(_))),
+                |element| element.cursor(CursorStyle::ClosedHand),
+            )
+            .when(sampling_color, |element| {
+                element.cursor(CursorStyle::Crosshair)
+            })
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_preview_pan))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
             .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
@@ -569,11 +628,11 @@ impl Editor {
                             if let Some(cue) = &vector {
                                 if editing_mask {
                                     for shape in VectorShape::clips(cue, frame, script) {
-                                        shape.paint(window, p.playhead);
+                                        shape.paint(window, p.playhead, ShapeControls::Mask);
                                     }
                                 } else {
                                     for shape in VectorShape::all(cue, frame, script, time) {
-                                        shape.paint(window, p.accent_text());
+                                        shape.paint(window, p.accent_text(), shape_controls);
                                     }
                                 }
                             }
@@ -591,6 +650,7 @@ impl Editor {
                 .size_full(),
             )
             .when_some(inline, |preview, editor| preview.child(editor))
+            .children(rotate_handle)
             .when(show_selection, |preview| {
                 preview.child(self.inline_format_bar(cx))
             })
@@ -598,7 +658,11 @@ impl Editor {
                 preview.child(self.preview_controls(cx))
             })
             .when_some(
-                self.preview_tool.hint().filter(|_| !loading),
+                if sampling_color {
+                    Some("Click the video to sample a color · Esc to cancel")
+                } else {
+                    self.preview_tool.hint().filter(|_| !loading)
+                },
                 |preview, hint| {
                     preview.child(
                         div()
@@ -679,6 +743,134 @@ impl Editor {
                     )
                 },
             )
+    }
+
+    fn rotate_handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.clock.is_some()
+            || self.preview_tool != Tool::Select
+            || self.inline_edit.is_some()
+            || self.preview_drag.is_some()
+            || self.vector_gesture.is_some()
+            || self.scrubbing()
+            || self.color_sample.is_some()
+        {
+            return None;
+        }
+        let cue = self.cue().filter(|cue| {
+            cue.contains(self.time) && !cue.text.is_empty() && !ass_drawing::is_drawing(cue)
+        })?;
+        let area = self.preview_area.get();
+        let frame = self.camera.frame(fit(area, self.preview_ratio()));
+        let visible = frame.intersect(&area);
+        let ink = self
+            .ass_preview
+            .borrow()
+            .ink_bands(frame, cue.id)
+            .into_iter()
+            .reduce(|first, second| first.union(&second))?;
+        let control = px(24.0);
+        if ink.intersect(&visible).is_empty()
+            || visible.size.width < control
+            || visible.size.height < control
+        {
+            return None;
+        }
+        let left =
+            (ink.center().x - control / 2.0).clamp(visible.left(), visible.right() - control);
+        let above = ink.top() - control - px(6.0);
+        let top = if above >= visible.top() {
+            above
+        } else {
+            ink.bottom() + px(6.0)
+        }
+        .clamp(visible.top(), visible.bottom() - control);
+        let p = palette(cx);
+        Some(
+            div()
+                .id("rotate-subtitle")
+                .absolute()
+                .left(left - area.left())
+                .top(top - area.top())
+                .size(control)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radii(cx).compact)
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.cue_outline()))
+                .occlude()
+                .cursor(CursorStyle::OpenHand)
+                .hover(|style| style.bg(rgb(p.selected_hover())))
+                .child(
+                    super::icon("rotate-clockwise")
+                        .xsmall()
+                        .text_color(rgb(p.accent_text())),
+                )
+                .tooltip(|_, cx| {
+                    cx.new(|_| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "Drag to rotate · Hold Shift for 15° steps",
+                        )
+                    })
+                    .into()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                        editor.begin_rotation(frame, event.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
+    }
+
+    fn begin_rotation(
+        &mut self,
+        frame: Bounds<Pixels>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cue) = self.cue() else { return };
+        let property = Property::RotationZ;
+        let mut drag = RotateDrag {
+            cue: cue.id,
+            origin: frame.origin
+                + point(
+                    frame.size.width * cue.sample(Property::OriginX, self.time) as f32,
+                    frame.size.height * cue.sample(Property::OriginY, self.time) as f32,
+                ),
+            aspect: f64::from(frame.size.width / frame.size.height)
+                * f64::from(self.project.height)
+                / f64::from(self.project.width),
+            pointer_angle: None,
+            angle: cue.sample(property, self.time),
+            initial_track: cue.tracks.get(&property).cloned(),
+        };
+        drag.pointer_angle = drag.pointer_angle(position);
+        self.focus.focus(window);
+        self.choose_property(property, cx);
+        self.preview_drag = Some(Drag::Rotate(drag));
+    }
+
+    pub(super) fn cancel_rotation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.preview_drag, Some(Drag::Rotate(_))) {
+            return false;
+        }
+        let Some(Drag::Rotate(drag)) = self.preview_drag.take() else {
+            unreachable!()
+        };
+        if let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == drag.cue) {
+            if let Some(track) = drag.initial_track {
+                cue.tracks.insert(Property::RotationZ, track);
+            } else {
+                cue.tracks.remove(&Property::RotationZ);
+            }
+        }
+        self.note_change(cx);
+        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        true
     }
 
     fn inline_format_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -1181,6 +1373,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(property) = self.color_sample {
+            if let Some(color) = self.video_color_at(event.position) {
+                self.color_sample = None;
+                self.inspector.use_color_sample(property, color, window, cx);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.preview_tool == Tool::Pan || (event.modifiers.shift && event.modifiers.alt) {
             self.begin_preview_pan(event, window, cx);
             return;
@@ -1292,6 +1493,25 @@ impl Editor {
         }
     }
 
+    fn video_color_at(&self, position: Point<Pixels>) -> Option<u32> {
+        let picture = self.picture.as_ref()?;
+        let frame = self.preview_bounds.get();
+        if !frame.contains(&position) {
+            return None;
+        }
+        let size = picture.size(0);
+        let pixel = |offset: Pixels, length: Pixels, count: DevicePixels| {
+            ((offset / length * count.0 as f32).floor() as usize).min(count.0 as usize - 1)
+        };
+        let x = pixel(position.x - frame.left(), frame.size.width, size.width);
+        let y = pixel(position.y - frame.top(), frame.size.height, size.height);
+        let [b, g, r, _] = *picture
+            .as_bytes(0)?
+            .get((y * size.width.0 as usize + x) * 4..)?
+            .first_chunk::<4>()?;
+        Some(u32::from_be_bytes([0, r, g, b]))
+    }
+
     pub(super) fn begin_caption_move(
         &mut self,
         start: Point<Pixels>,
@@ -1307,7 +1527,7 @@ impl Editor {
                     .iter()
                     .any(|property| cue.tracks.contains_key(property))))
         .then(|| cue.clone());
-        self.preview_drag = Some(Drag {
+        self.preview_drag = Some(Drag::Move(MoveDrag {
             start,
             frame,
             x: cue.sample(Property::X, self.time),
@@ -1316,7 +1536,7 @@ impl Editor {
             edge,
             wrap_center: cue.wrap_center(self.time),
             clipped_shape,
-        });
+        }));
     }
 
     pub(super) fn move_preview(
@@ -1341,7 +1561,20 @@ impl Editor {
             cx.notify();
             return;
         }
-        let Some(drag) = &self.preview_drag else {
+        if let Some(Drag::Rotate(drag)) = &mut self.preview_drag {
+            let property = Property::RotationZ;
+            if let Some(angle) = drag.update(point, window.modifiers().shift)
+                && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == drag.cue)
+                && (cue.sample(property, self.time) - property.clamp(angle)).abs() > 1e-6
+            {
+                cue.set_value(property, self.time, angle, self.auto_key);
+                self.note_change(cx);
+                self.inspector
+                    .sync(self.cue(), self.time, false, window, cx);
+            }
+            return;
+        }
+        let Some(Drag::Move(drag)) = &self.preview_drag else {
             return;
         };
         let delta = point - drag.start;
@@ -1393,8 +1626,23 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Camera, wheel_zoom};
+    use super::{Camera, RotateDrag, wheel_zoom};
     use gpui::{Bounds, ScrollDelta, point, px, size};
+
+    #[test]
+    fn rotation_crosses_the_angle_seam_and_snaps_to_steps() {
+        let mut drag = RotateDrag {
+            cue: 1,
+            origin: point(px(0.0), px(0.0)),
+            aspect: 1.0,
+            pointer_angle: Some(175.0),
+            angle: 30.0,
+            initial_track: None,
+        };
+        let angle = drag.update(point(px(-100.0), px(-8.749)), false).unwrap();
+        assert!((angle - 20.0).abs() < 0.01);
+        assert_eq!(drag.update(point(px(-100.0), px(-8.749)), true), Some(15.0));
+    }
 
     #[test]
     fn zoom_keeps_the_image_point_under_the_pointer() {

@@ -13,6 +13,7 @@ use super::drawing::{
 use super::scrolling::THUMB_TARGET;
 use super::theme::{Palette, mix, palette, radii};
 use super::{Editor, MONO, icon_button};
+use crate::model::vector::PathKeyframe;
 use crate::model::{Cue, Keyframe, Project, Property, Track, Value};
 
 pub(super) const GUTTER: f32 = 126.0;
@@ -66,6 +67,16 @@ fn animated_tracks(cue: &Cue) -> impl Iterator<Item = (Property, &Track)> {
         .iter()
         .filter(|(_, track)| !track.keys.is_empty())
         .map(|(&property, track)| (property, track))
+}
+
+fn path_keys(cue: &Cue) -> &[PathKeyframe] {
+    cue.shape
+        .as_ref()
+        .map_or(&[], |shape| shape.keys.as_slice())
+}
+
+fn cue_key_lanes(cue: &Cue) -> usize {
+    animated_tracks(cue).count() + usize::from(!path_keys(cue).is_empty())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -557,6 +568,12 @@ pub(super) enum TimelineDrag {
         range: Range,
         press: Option<Point<Pixels>>,
         time_only: bool,
+    },
+    PathKey {
+        id: u64,
+        index: usize,
+        at: f64,
+        press: Pixels,
     },
     Handle {
         index: usize,
@@ -1062,7 +1079,7 @@ impl Editor {
     }
 
     fn key_lane_count(&self) -> usize {
-        self.cue().map_or(0, |cue| animated_tracks(cue).count())
+        self.cue().map_or(0, cue_key_lanes)
     }
 
     fn timeline_axis(&self) -> Axis {
@@ -1435,9 +1452,7 @@ impl Editor {
             .and_then(|cue| visible.iter().find(|clip| clip.id == cue.id))
             .cloned();
         let has_cue = selected.is_some();
-        let key_lanes = selected
-            .as_ref()
-            .map_or(0, |cue| animated_tracks(cue).count());
+        let key_lanes = selected.as_ref().map_or(0, cue_key_lanes);
         let fps = self.project.fps;
         let show_playhead_keys = self.show_playhead_keys();
         let current_frame = show_playhead_keys.then(|| self.project.frame(time));
@@ -1641,8 +1656,12 @@ impl Editor {
                                     paint_layer_header(window, cx, bounds, "New layer", true, p);
                                 }
                                 if let Some(cue) = &selected {
-                                    for (row, (track, _)) in animated_tracks(cue).enumerate() {
+                                    let lanes = animated_tracks(cue)
+                                        .map(|(property, _)| Some(property))
+                                        .chain((!path_keys(cue).is_empty()).then_some(None));
+                                    for (row, track) in lanes.enumerate() {
                                         let top = axis.key_lane_top(row);
+                                        let active = track == Some(property);
                                         fill_rect(
                                             window,
                                             Bounds::new(
@@ -1652,7 +1671,7 @@ impl Editor {
                                                     px(KEY_LANE),
                                                 ),
                                             ),
-                                            rgb(if track == property {
+                                            rgb(if active {
                                                 p.selected()
                                             } else if row % 2 == 0 {
                                                 p.panel
@@ -1664,13 +1683,9 @@ impl Editor {
                                             window,
                                             cx,
                                             offset(axis.bounds.origin, 13.0, top + 2.0),
-                                            track.label(),
+                                            track.map_or("Path", Property::label),
                                             11.0,
-                                            if track == property {
-                                                p.accent_text()
-                                            } else {
-                                                p.muted
-                                            },
+                                            if active { p.accent_text() } else { p.muted },
                                             false,
                                         );
                                         pixel_line(
@@ -1863,6 +1878,24 @@ impl Editor {
                                                             },
                                                         );
                                                     }
+                                                }
+                                            }
+                                            let row = animated_tracks(cue).count();
+                                            let y = axis.y(axis.key_lane_top(row) + KEY_LANE / 2.0);
+                                            for key in path_keys(cue) {
+                                                let at = cue.start + key.at;
+                                                let x = axis.x(at);
+                                                if at <= cue.end
+                                                    && (axis.start_x()..=axis.end_x()).contains(&x)
+                                                {
+                                                    let active = current_frame
+                                                        == Some((at * fps + 1e-7).floor() as u64);
+                                                    diamond(
+                                                        window,
+                                                        point(x, y),
+                                                        4.0,
+                                                        if active { p.playhead } else { p.accent },
+                                                    );
                                                 }
                                             }
                                         }
@@ -2172,7 +2205,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(drag @ TimelineDrag::Clip { .. }) = self.timeline_drag
+        if let Some(drag @ (TimelineDrag::Clip { .. } | TimelineDrag::PathKey { .. })) =
+            self.timeline_drag
             && drag.button() == event.button
         {
             self.update_timeline_drag(drag, event.position, window, cx);
@@ -2211,6 +2245,42 @@ impl Editor {
                 .map(|(index, _)| index);
             Some((property, index))
         });
+        if event.button == MouseButton::Left
+            && !(event.modifiers.shift && event.modifiers.alt)
+            && at.x >= axis.start_x()
+            && let Some(cue) = self.cue()
+            && axis.key_lane_at(at.y) == Some(animated_tracks(cue).count())
+            && !path_keys(cue).is_empty()
+        {
+            let id = cue.id;
+            let start = cue.start;
+            let nearest = path_keys(cue)
+                .iter()
+                .enumerate()
+                .map(|(index, key)| (index, key.at))
+                .filter(|(_, key)| start + key <= cue.end)
+                .min_by_key(|(_, key)| (axis.x(start + key) - at.x).abs())
+                .filter(|(_, key)| (axis.x(start + key) - at.x).abs() <= px(7.0));
+            if self.clock.is_some() {
+                self.toggle_play(window, cx);
+            }
+            self.focus.focus(window);
+            if let Some((index, key)) = nearest {
+                self.seek(start + key, window, cx);
+                self.timeline_drag = Some(TimelineDrag::PathKey {
+                    id,
+                    index,
+                    at: key,
+                    press: at.x,
+                });
+            } else if event.click_count > 1 {
+                let time = self.project.snap(axis.time(at.x));
+                self.toggle_path_key_at(time, cx);
+                self.seek(time, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if event.button == MouseButton::Left
             && !(event.modifiers.shift && event.modifiers.alt)
             && let Some((property, index)) = hit_lane
@@ -2520,6 +2590,41 @@ impl Editor {
                         draft,
                     });
                     cx.notify();
+                }
+            }
+            TimelineDrag::PathKey {
+                id,
+                index,
+                at: original,
+                press,
+            } => {
+                let Some(cue) = self.cue_mut().filter(|cue| cue.id == id) else {
+                    return;
+                };
+                let Some(shape) = cue.shape.as_mut() else {
+                    return;
+                };
+                let Some(key) = shape.keys.get(index) else {
+                    return;
+                };
+                if key.at == original && (position.x - press).abs() < px(4.0) {
+                    return;
+                }
+                let earliest = index
+                    .checked_sub(1)
+                    .map_or(0.0, |i| shape.keys[i].at + interval);
+                let latest = shape
+                    .keys
+                    .get(index + 1)
+                    .map_or(cue.end - cue.start, |next| next.at - interval);
+                if earliest <= latest {
+                    let local = (time - cue.start).clamp(earliest, latest);
+                    if local != key.at {
+                        shape.retime_key(index, local);
+                        let time = cue.start + local;
+                        self.seek(time, window, cx);
+                        self.note_change(cx);
+                    }
                 }
             }
             TimelineDrag::Key {

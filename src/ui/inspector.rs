@@ -104,10 +104,9 @@ impl Field {
     fn number(self, cue: &Cue, time: f64) -> f64 {
         match self {
             Self::Layer => f64::from(cue.layer),
-            Self::ShapeWidth | Self::ShapeHeight => cue
-                .shape
-                .as_ref()
-                .map_or(0.0, |shape| shape.dimension(self.shape_axis())),
+            Self::ShapeWidth | Self::ShapeHeight => cue.shape.as_ref().map_or(0.0, |shape| {
+                shape.dimension(self.shape_axis(), cue.local(time))
+            }),
             Self::ShapeBaseline => cue.shape.as_ref().map_or(0.0, |shape| shape.baseline),
             Self::Value(property) => cue.sample(property, time),
             _ => unreachable!("text field used as a number"),
@@ -257,6 +256,16 @@ impl Inspector {
                 move |editor, _, event, window, cx| match *event {
                     ColorEvent::Opened if editor.clock.is_some() => editor.toggle_play(window, cx),
                     ColorEvent::Opened => {}
+                    ColorEvent::SampleRequested => {
+                        if editor.picture.is_some() && editor.cue().is_some() {
+                            editor.color_sample = Some(property);
+                            editor.inspector.close_colors(window, cx);
+                            editor.focus.focus(window);
+                            cx.notify();
+                        } else {
+                            editor.status("Open a video to sample a color", cx);
+                        }
+                    }
                     ColorEvent::Changed(color) => {
                         let [_, r, g, b] = color.to_be_bytes();
                         let time = editor.time;
@@ -328,6 +337,21 @@ impl Inspector {
         self.close_colors(window, cx);
         self.tab = InspectorTab::Caption;
         self.scroll[self.tab as usize].set_offset(point(px(0.0), px(0.0)));
+    }
+
+    pub(super) fn use_color_sample(
+        &self,
+        property: Property,
+        color: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(index) = Property::COLORS
+            .iter()
+            .position(|&channel| channel == property)
+        {
+            self.colors[index].update(cx, |input, cx| input.choose_sample(color, window, cx));
+        }
     }
 
     pub fn focus_text(&mut self, window: &mut Window, cx: &mut App) {
@@ -468,6 +492,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.inspector.tab != tab {
+            self.color_sample = None;
             if self.inspector.text_selection.is_some() {
                 self.finish_inline(false, window, cx);
             }
@@ -564,7 +589,11 @@ impl Editor {
     }
 
     fn set_shape_value(&mut self, field: Field, value: f64, cx: &mut Context<Self>) {
-        let Some(shape) = self.cue_mut().and_then(|cue| cue.shape.as_mut()) else {
+        let time = self.time;
+        let auto_key = self.auto_key;
+        let Some(cue) = self.cue_mut() else { return };
+        let local = cue.local(time);
+        let Some(shape) = cue.shape.as_mut() else {
             return;
         };
         let changed = if field == Field::ShapeBaseline {
@@ -572,7 +601,7 @@ impl Editor {
             shape.baseline = value;
             changed
         } else {
-            shape.resize(field.shape_axis(), value)
+            shape.resize(field.shape_axis(), value, local, auto_key)
         };
         if changed {
             self.note_change(cx);
@@ -930,23 +959,26 @@ impl Editor {
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let content = if let Some(shape) = &cue.shape {
-            section(shape.kind.label(), p).child(
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(labeled_input(
-                        "Width",
-                        self.numeric_field(Field::ShapeWidth, "shape-width", cx),
-                        p,
-                    ))
-                    .child(labeled_input(
-                        "Height",
-                        self.numeric_field(Field::ShapeHeight, "shape-height", cx),
-                        p,
-                    )),
-            )
+            section(shape.kind.label(), p)
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(labeled_input(
+                            "Width",
+                            self.numeric_field(Field::ShapeWidth, "shape-width", cx),
+                            p,
+                        ))
+                        .child(labeled_input(
+                            "Height",
+                            self.numeric_field(Field::ShapeHeight, "shape-height", cx),
+                            p,
+                        )),
+                )
+                .child(self.path_key_controls(cx))
+                .child(self.edit_path_button(cx))
         } else if ass_drawing::is_drawing(cue) {
-            section("Vector path", p).child(field_label("Drag path points in the preview.", p))
+            section("Vector path", p).child(self.edit_path_button(cx))
         } else {
             div()
                 .flex()
@@ -1048,6 +1080,144 @@ impl Editor {
                         })),
                 ),
             )
+    }
+
+    fn edit_path_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editing = self.preview_tool == super::vector_preview::Tool::EditPath;
+        button(
+            "edit-shape-path",
+            if editing {
+                "Finish path edit"
+            } else {
+                "Edit path"
+            },
+            editing,
+            cx.listener(|editor, _, window, cx| editor.toggle_path_edit(window, cx)),
+            cx,
+        )
+    }
+
+    pub(super) fn path_key_at_frame(&self, time: f64) -> Option<usize> {
+        let cue = self.cue()?;
+        let frame = self.project.frame(time);
+        cue.shape
+            .as_ref()?
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| {
+                cue.start + key.at <= cue.end && self.project.frame(cue.start + key.at) == frame
+            })
+            .min_by(|(_, a), (_, b)| {
+                (cue.start + a.at - time)
+                    .abs()
+                    .total_cmp(&(cue.start + b.at - time).abs())
+            })
+            .map(|(index, _)| index)
+    }
+
+    pub(super) fn toggle_path_key_at(&mut self, time: f64, cx: &mut Context<Self>) {
+        let existing = self.path_key_at_frame(time);
+        let Some(cue) = self.cue_mut() else { return };
+        if !(cue.start..=cue.end).contains(&time) {
+            return;
+        }
+        let local = cue.local(time);
+        let Some(shape) = cue.shape.as_mut() else {
+            return;
+        };
+        if let Some(index) = existing {
+            shape.remove_key(index);
+        } else {
+            shape.add_key(local);
+        }
+        self.note_change(cx);
+    }
+
+    fn path_key_controls(&self, cx: &mut Context<Self>) -> Div {
+        let adjacent = |forward: bool| {
+            let cue = self.cue()?;
+            let frame = self.project.frame(self.time);
+            let mut times = cue
+                .shape
+                .as_ref()?
+                .keys
+                .iter()
+                .map(|key| cue.start + key.at)
+                .filter(|&time| time <= cue.end);
+            if forward {
+                times.find(|&time| self.project.frame(time) > frame)
+            } else {
+                times.rev().find(|&time| self.project.frame(time) < frame)
+            }
+        };
+        let path_key = self.clock.is_none() && self.path_key_at_frame(self.time).is_some();
+        let p = palette(cx);
+        let step = |forward: bool, cx: &Context<Self>| {
+            let target = adjacent(forward);
+            let (id, icon, label) = if forward {
+                ("path-next", "player-track-next", "Next path keyframe")
+            } else {
+                (
+                    "path-previous",
+                    "player-track-prev",
+                    "Previous path keyframe",
+                )
+            };
+            icon_button(
+                id,
+                icon,
+                label,
+                false,
+                true,
+                cx.listener(move |editor, _, window, cx| {
+                    if let Some(time) = target {
+                        editor.seek(time, window, cx);
+                        editor.reveal_time();
+                    }
+                }),
+                cx,
+            )
+            .disabled(target.is_none() || self.clock.is_some())
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex_1().child(field_label("Path keyframes", p)))
+            .child(step(false, cx))
+            .child(
+                icon_button(
+                    "path-toggle-key",
+                    if path_key {
+                        "keyframe-filled"
+                    } else {
+                        "keyframe"
+                    },
+                    if path_key {
+                        "Remove path keyframe"
+                    } else {
+                        "Add path keyframe"
+                    },
+                    path_key,
+                    true,
+                    cx.listener(|editor, _, window, cx| {
+                        editor.focus.focus(window);
+                        editor.toggle_path_key_at(editor.time, cx);
+                        editor
+                            .inspector
+                            .sync(editor.cue(), editor.time, true, window, cx);
+                    }),
+                    cx,
+                )
+                .disabled(
+                    self.clock.is_some()
+                        || !self
+                            .cue()
+                            .is_some_and(|cue| (cue.start..=cue.end).contains(&self.time)),
+                ),
+            )
+            .child(step(true, cx))
     }
 
     fn change_placement(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1196,9 +1366,9 @@ impl Editor {
             .child(self.properties(
                 cue,
                 if vector {
-                    &[Property::X, Property::Y]
+                    &[Property::X, Property::Y, Property::RotationZ]
                 } else {
-                    &[Property::X, Property::Y, Property::Width]
+                    &Property::TRANSFORM[..4]
                 },
                 cx,
             ))
@@ -1292,7 +1462,7 @@ impl Editor {
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
-                        .child(self.properties(cue, &Property::TRANSFORM[3..], cx))
+                        .child(self.properties(cue, &Property::TRANSFORM[4..], cx))
                         .when(cue.shape.is_some(), |form| {
                             form.child(labeled_input(
                                 "Baseline offset",

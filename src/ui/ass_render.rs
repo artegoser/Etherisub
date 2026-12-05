@@ -1,4 +1,7 @@
-use std::sync::{Arc, mpsc};
+use std::{
+    borrow::Cow,
+    sync::{Arc, mpsc},
+};
 
 use gpui::{Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window, point, size};
 
@@ -6,14 +9,14 @@ use crate::libass::{self, has_ink};
 use crate::model::Project;
 use crate::subtitle_tracks::Font;
 
-pub use crate::libass::snapshot;
+pub use crate::libass::snapshot_active as snapshot;
 
 const TEXTURE_GUARD: usize = 2;
 
 #[derive(PartialEq)]
 struct Scene {
-    project: Project,
     time: f64,
+    project: Project,
     dimensions: (u32, u32),
     invert: bool,
     pick: bool,
@@ -381,7 +384,15 @@ impl Worker {
         let Some(ass) = &mut self.ass else {
             return false;
         };
-        let Ok(changed) = ass.render(&scene.project, scene.time, scene.dimensions) else {
+        let mut project = Cow::Borrowed(&scene.project);
+        if scene.project.cues.iter().any(|cue| {
+            cue.shape
+                .as_ref()
+                .is_some_and(|shape| !shape.keys.is_empty())
+        }) {
+            libass::sample_paths(project.to_mut(), scene.time);
+        }
+        let Ok(changed) = ass.render(&project, scene.time, scene.dimensions) else {
             return false;
         };
         let new_cues = !self.cue_ids.iter().copied().eq(scene.cue_ids());
@@ -398,7 +409,7 @@ impl Worker {
             self.raster = ass.overlay().map(|overlay| {
                 let hits = scene
                     .pick
-                    .then(|| hit_masks(&mut self.picker, ass, overlay, scene));
+                    .then(|| hit_masks(&mut self.picker, ass, overlay, scene, &project));
                 let image = if !changed && let Some(raster) = &self.raster {
                     raster.image.clone()
                 } else {
@@ -425,8 +436,9 @@ fn hit_masks(
     ass: &libass::Renderer,
     overlay: &libass::Overlay,
     scene: &Scene,
+    project: &Project,
 ) -> Vec<(u64, HitMask)> {
-    if let [cue] = scene.project.cues.as_slice() {
+    if let [cue] = project.cues.as_slice() {
         return vec![(cue.id, HitMask::new(overlay))];
     }
     if picker.is_none() {
@@ -435,7 +447,7 @@ fn hit_masks(
     let Some(picker) = picker else {
         return Vec::new();
     };
-    let mut project = scene.project.clone();
+    let mut project = project.clone();
     let mut cues = std::mem::take(&mut project.cues);
     cues.sort_unstable_by_key(|cue| (cue.render_layer(), cue.id));
     cues.into_iter()

@@ -317,6 +317,7 @@ struct Editor {
     cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
+    color_sample: Option<Property>,
     vector_gesture: Option<vector_preview::Gesture>,
     camera: preview::Camera,
     preview_pan: Option<preview::Pan>,
@@ -450,6 +451,7 @@ impl Editor {
             cue_popup: None,
             graph_range: None,
             preview_drag: None,
+            color_sample: None,
             vector_gesture: None,
             camera: Default::default(),
             preview_pan: None,
@@ -611,7 +613,8 @@ impl Editor {
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
-        self.leave_mask_edit();
+        self.leave_vector_edit();
+        self.color_sample = None;
         self.selected = None;
         self.cue_tools.clear_selection();
         self.selected_layer = None;
@@ -709,7 +712,8 @@ impl Editor {
     fn select(&mut self, id: u64, seek: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.skipped_playback_cue = None;
         if self.selected != Some(id) {
-            self.leave_mask_edit();
+            self.color_sample = None;
+            self.leave_vector_edit();
             self.finish_property_scrub(cx);
             self.inspector.close_colors(window, cx);
             self.finish_inline(false, window, cx);
@@ -1063,6 +1067,7 @@ impl Editor {
     }
 
     fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.color_sample = None;
         self.finish_inline(false, window, cx);
         if self.clock.take().is_none() {
             let end = self.duration();
@@ -1077,7 +1082,7 @@ impl Editor {
                 self.time = 0.0;
             }
             self.resume_cue_follow();
-            self.leave_mask_edit();
+            self.leave_vector_edit();
             self.clock = Some((Instant::now(), self.time));
         }
         self.set_time(self.time, true, window, cx);
@@ -1377,6 +1382,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.color_sample = None;
         self.finish_inline(false, window, cx);
         self.camera = preview::Camera::default();
         self.preview_pan = None;
@@ -1416,13 +1422,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_mask_edit();
+        self.leave_vector_edit();
         let parent = path
             .as_deref()
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."))
             .to_owned();
         let playhead = project.playhead.take();
+        self.color_sample = None;
         self.project = if importing {
             let mut project = project;
             project.media = self.project.media.clone();
@@ -1847,6 +1854,15 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
+        if key.key == "escape" && self.cancel_rotation(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "escape" && self.color_sample.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.recovery.open {
             if key.key == "escape" {
                 self.dismiss_recovery(window, cx);
@@ -1896,6 +1912,7 @@ impl Editor {
         if key.key == "escape"
             && (self.preview_tool.draws()
                 || self.preview_tool == vector_preview::Tool::EditMask
+                || self.preview_tool == vector_preview::Tool::EditPath
                 || self.preview_tool == vector_preview::Tool::Split
                 || self.vector_gesture.is_some())
         {
@@ -2318,6 +2335,11 @@ impl Render for Editor {
                 }
             }))
             .on_key_down(cx.listener(Self::shortcuts))
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.preview_tool.draws() && this.vector_gesture.is_some() {
+                    cx.notify();
+                }
+            }))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.wheel_scroll.cancel();
                 this.finish_property_scrub(cx);
@@ -2339,6 +2361,7 @@ impl Render for Editor {
                     }
                 }
                 if this.inline_edit.is_some()
+                    && this.color_sample.is_none()
                     && this.inspector.text_selection.is_none()
                     && !this.inline_bounds.get().contains(&event.position)
                 {

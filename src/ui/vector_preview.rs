@@ -4,7 +4,7 @@ use super::drawing::{fill_rect, line, offset};
 use super::theme::mix;
 use super::{Editor, Property};
 use crate::formats::ass_drawing::{
-    Drawing, clip_drawings, clip_inverse, drawings, point_bounds, set_mask,
+    Drawing, clip_drawings, clip_inverse, drawings_at, point_bounds, set_mask,
 };
 use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
 use crate::model::{Cue, horizontal_anchor};
@@ -147,10 +147,17 @@ pub(super) struct Shape {
     projection: Projection,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShapeControls {
+    Transform,
+    Path,
+    Mask,
+}
+
 impl Shape {
     pub fn all(cue: &Cue, frame: Bounds<Pixels>, script: [f64; 2], time: f64) -> Vec<Self> {
         let mut advance = 0.0;
-        drawings(cue)
+        drawings_at(cue, time)
             .map(|drawing| {
                 let [min, max] = drawing.path.bounds();
                 let mut projection = Projection::new(cue, &drawing, frame, script, time);
@@ -229,14 +236,21 @@ impl Shape {
         })
     }
 
-    fn handle_at(&self, at: Point<Pixels>) -> Option<Handle> {
-        self.drawing
+    fn handle_at(&self, at: Point<Pixels>, controls: ShapeControls) -> Option<Handle> {
+        let vertices = self
+            .drawing
             .path
             .vertices
             .iter()
             .enumerate()
-            .map(|(index, vertex)| (Handle::Vertex(index), vertex.position))
-            .chain(self.sides())
+            .filter(|_| controls != ShapeControls::Transform)
+            .map(|(index, vertex)| (Handle::Vertex(index), vertex.position));
+        vertices
+            .chain(
+                self.sides()
+                    .into_iter()
+                    .filter(|_| controls != ShapeControls::Path),
+            )
             .filter_map(|(handle, point)| {
                 let d = (self.projection.project(point) - at).magnitude();
                 (d <= NODE_TARGET).then_some((handle, d))
@@ -245,11 +259,24 @@ impl Shape {
             .map(|(handle, _)| handle)
     }
 
-    pub fn paint(&self, window: &mut Window, color: u32) {
+    pub fn paint(&self, window: &mut Window, color: u32, controls: ShapeControls) {
         let project = |at| self.projection.project(at);
-        let frame = self.corners().map(project);
-        for (start, end) in frame.into_iter().zip(frame.into_iter().cycle().skip(1)) {
-            line(window, start, end, color, 1.0);
+        if controls != ShapeControls::Path {
+            let frame = self.corners().map(project);
+            for (start, end) in frame.into_iter().zip(frame.into_iter().cycle().skip(1)) {
+                line(window, start, end, color, 1.0);
+            }
+            for (_, at) in self.sides() {
+                let at = project(at);
+                fill_rect(
+                    window,
+                    Bounds::new(offset(at, -2.5, -2.5), size(px(5.0), px(5.0))),
+                    rgb(color),
+                );
+            }
+        }
+        if controls == ShapeControls::Transform {
+            return;
         }
         let vertices = &self.drawing.path.vertices;
         let mut previous = None;
@@ -278,14 +305,6 @@ impl Shape {
                 previous = Some(last.position);
             }
         }
-        for (_, at) in self.sides() {
-            let at = project(at);
-            fill_rect(
-                window,
-                Bounds::new(offset(at, -2.5, -2.5), size(px(5.0), px(5.0))),
-                rgb(color),
-            );
-        }
         for vertex in vertices {
             paint_node(window, project(vertex.position), 3.5, vertex.control, color);
         }
@@ -302,6 +321,7 @@ pub(super) enum Tool {
     Draw(Kind),
     Mask,
     EditMask,
+    EditPath,
 }
 
 impl Tool {
@@ -312,12 +332,13 @@ impl Tool {
     pub fn hint(self) -> Option<&'static str> {
         match self {
             Self::Select | Self::Pan | Self::EditMask => None,
+            Self::EditPath => Some("Drag path points · Esc to finish"),
             Self::Text => Some("Click to place text"),
             Self::Split => Some("Click between characters to split the cue"),
             Self::Draw(Kind::Polygon) | Self::Mask => {
                 Some("Add points · Double-click, click first point, or press Enter to close")
             }
-            Self::Draw(_) => Some("Drag to draw"),
+            Self::Draw(_) => Some("Drag to draw · Hold Shift to constrain proportions"),
         }
     }
 }
@@ -352,10 +373,30 @@ impl Draft {
             )
     }
 
+    fn endpoint(&self, frame: Bounds<Pixels>, constrain: bool) -> [f64; 2] {
+        if !constrain || self.kind == Kind::Polygon {
+            return self.pointer;
+        }
+        let origin = Self::screen(frame, self.points[0]);
+        let delta = Self::screen(frame, self.pointer) - origin;
+        let x = f32::from(delta.x);
+        let y = f32::from(delta.y);
+        let aspect = if self.kind == Kind::Triangle {
+            3.0_f32.sqrt() / 2.0
+        } else {
+            1.0
+        };
+        let width = x.abs().max(y.abs() / aspect);
+        Self::relative(
+            frame,
+            origin + point(px(width.copysign(x)), px((width * aspect).copysign(y))),
+        )
+    }
+
     pub fn paint(&self, frame: Bounds<Pixels>, color: u32, window: &mut Window) {
         let project = |at| Self::screen(frame, at);
         let mut points = self.points.clone();
-        points.push(self.pointer);
+        points.push(self.endpoint(frame, window.modifiers().shift));
         if self.kind != Kind::Polygon {
             let [[left, top], [right, bottom]] = point_bounds(points.iter().copied());
             points = match self.kind {
@@ -406,6 +447,31 @@ impl Editor {
         }
     }
 
+    pub(super) fn leave_vector_edit(&mut self) {
+        if matches!(self.preview_tool, Tool::EditMask | Tool::EditPath) {
+            self.preview_tool = Tool::Select;
+        }
+    }
+
+    pub(super) fn toggle_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_tool == Tool::EditPath {
+            self.choose_preview_tool(Tool::Select, window, cx);
+        } else if let Some(start) = self
+            .cue()
+            .filter(|cue| crate::formats::ass_drawing::is_drawing(cue))
+            .map(|cue| cue.start)
+        {
+            if self.clock.is_some() {
+                self.toggle_play(window, cx);
+            }
+            if self.cue().is_some_and(|cue| !cue.contains(self.time)) {
+                self.seek(start, window, cx);
+                self.reveal_time();
+            }
+            self.choose_preview_tool(Tool::EditPath, window, cx);
+        }
+    }
+
     pub(super) fn toggle_mask_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview_tool == Tool::EditMask {
             self.choose_preview_tool(Tool::Select, window, cx);
@@ -434,6 +500,7 @@ impl Editor {
         if self.preview_tool == tool {
             return;
         }
+        self.color_sample = None;
         self.finish_inline(false, window, cx);
         self.finish_vector(true, window, cx);
         if tool == Tool::Split && self.clock.is_some() {
@@ -493,6 +560,7 @@ impl Editor {
             f64::from(self.project.height),
         ];
         let editing_mask = self.preview_tool == Tool::EditMask;
+        let editing_path = self.preview_tool == Tool::EditPath;
         let hit = if editing_mask {
             self.cue()
                 .filter(|cue| cue.contains(self.time))
@@ -500,12 +568,21 @@ impl Editor {
                 .flat_map(|cue| Shape::clips(cue, frame, script))
                 .filter_map(|shape| {
                     let handle = shape
-                        .handle_at(at)
+                        .handle_at(at, ShapeControls::Mask)
                         .or_else(|| shape.contains(at).then_some(Handle::Body))?;
                     Some((shape, handle))
                 })
                 .max_by_key(|(_, handle)| !matches!(handle, Handle::Body))
                 .map(|(shape, handle)| (shape, Some(handle)))
+        } else if editing_path {
+            self.cue()
+                .filter(|cue| cue.contains(self.time))
+                .into_iter()
+                .flat_map(|cue| Shape::all(cue, frame, script, self.time))
+                .find_map(|shape| {
+                    let handle = shape.handle_at(at, ShapeControls::Path)?;
+                    Some((shape, Some(handle)))
+                })
         } else {
             self.project
                 .cues
@@ -514,7 +591,7 @@ impl Editor {
                 .flat_map(|cue| Shape::all(cue, frame, script, self.time))
                 .filter_map(|shape| {
                     let handle = (Some(shape.id) == self.selected)
-                        .then(|| shape.handle_at(at))
+                        .then(|| shape.handle_at(at, ShapeControls::Transform))
                         .flatten();
                     let hits_body = picked.map_or_else(|| shape.contains(at), |id| id == shape.id);
                     (handle.is_some() || hits_body).then_some((shape, handle))
@@ -522,13 +599,17 @@ impl Editor {
                 .max_by_key(|(shape, handle)| (handle.is_some(), shape.layer, shape.id))
         };
         let Some((shape, handle)) = hit else {
-            return editing_mask;
+            return editing_mask || editing_path;
         };
         if self.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.select(shape.id, false, window, cx);
         self.focus.focus(window);
+        if self.preview_tool == Tool::Select && event.click_count == 2 {
+            self.toggle_path_edit(window, cx);
+            return true;
+        }
         let cue = self.cue().expect("selected vector cue");
         if let Some(handle) = handle
             && let Some(initial_pointer) = shape.projection.unproject(at)
@@ -597,7 +678,8 @@ impl Editor {
                     }
                 }
                 let mut next = edit.cue.clone();
-                edit.drawing.edit(&mut next, &points);
+                edit.drawing
+                    .edit(&mut next, &points, self.time, self.auto_key);
                 if matches!(edit.handle, Handle::Vertex(_))
                     && let Some(shape) = &mut next.shape
                     && edit.drawing.clip.is_none()
@@ -613,7 +695,7 @@ impl Editor {
                 let new_bounds = point_bounds(points.iter().copied());
                 let next_shape = (edit.drawing.clip.is_none() && new_bounds != old_bounds)
                     .then(|| {
-                        drawings(&next)
+                        drawings_at(&next, self.time)
                             .find(|drawing| drawing.bytes.start == edit.drawing.bytes.start)
                     })
                     .flatten();
@@ -689,7 +771,9 @@ impl Editor {
                 cx.notify();
             }
             Gesture::Draw(mut draft) if !cancel => {
-                draft.points.push(draft.pointer);
+                draft
+                    .points
+                    .push(draft.endpoint(self.preview_bounds.get(), window.modifiers().shift));
                 self.add_vector(draft, window, cx);
             }
             Gesture::Draw(_) => cx.notify(),
@@ -857,7 +941,7 @@ pub(super) fn translate_clipping(
                         })
                     })
                     .collect();
-                mask.edit(cue, &points);
+                mask.edit(cue, &points, time, auto_key);
             }
         }
     }

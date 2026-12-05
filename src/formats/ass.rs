@@ -761,7 +761,9 @@ fn encode_source_cue(
         && cue.shape == base.shape
         && cue.layout.ass_overrides == base.layout.ass_overrides;
     let source_style = uses_source_style(cue);
+    let animated_path = !preview && cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1);
     if source_style
+        && !animated_path
         && body_unchanged
         && cue.start == base.start
         && cue.end == base.end
@@ -774,7 +776,7 @@ fn encode_source_cue(
     }
 
     let mut generated = Vec::new();
-    if !source_style {
+    if !source_style || animated_path {
         encode_cue(project, cue, &mut generated, preview, warnings)?;
     }
     let generated = String::from_utf8(generated)?;
@@ -798,7 +800,7 @@ fn encode_source_cue(
         .iter()
         .copied()
         .map(Some)
-        .chain(source_style.then_some(None))
+        .chain((source_style && !animated_path).then_some(None))
     {
         let generated = line.map(|line| dialogue_fields(line, EVENT_FIELDS.len()));
         let generated_field = |field: &str| {
@@ -806,7 +808,7 @@ fn encode_source_cue(
             let index = EVENT_FIELDS.iter().position(|&name| name == field)?;
             columns.get(index).map(String::as_str)
         };
-        let body = if source_style && body_unchanged {
+        let body = if source_style && body_unchanged && !animated_path {
             None
         } else {
             let native = generated_field("Text")
@@ -851,6 +853,9 @@ fn encode_source_cue(
                         || (clip_changed && matches!(tag, "clip" | "iclip"))
                 },
                 &extra,
+                generated_field("Start")
+                    .and_then(crate::model::parse_time)
+                    .map_or(0.0, |time| cue.local(time)),
             ))
         };
         let fields = source
@@ -898,14 +903,19 @@ fn encode_cue(
     preview: bool,
     warnings: &mut Vec<&'static str>,
 ) -> Result<()> {
+    let animated_path = cue
+        .shape
+        .as_ref()
+        .is_some_and(|shape| !shape.keys.is_empty());
     let dynamic = !preview
-        && cue.tracks.iter().any(|(property, track)| {
-            track.keys.len() > 1
-                && cue
-                    .ass_event
-                    .as_ref()
-                    .is_none_or(|event| event.baseline.tracks.get(property) != Some(track))
-        });
+        && (cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1)
+            || cue.tracks.iter().any(|(property, track)| {
+                track.keys.len() > 1
+                    && cue
+                        .ass_event
+                        .as_ref()
+                        .is_none_or(|event| event.baseline.tracks.get(property) != Some(track))
+            }));
     let (start, end) = if preview {
         // The snapshot already filters exact cue times. Keep its active cues
         // visible across ASS's coarser timing grid.
@@ -918,7 +928,7 @@ fn encode_cue(
     };
     let start = start as u64;
     let end = (end as u64).max(start.saturating_add(1));
-    let text = ass_text(cue, |_| false, "");
+    let static_text = (!animated_path).then(|| ass_text(cue, |_| false, "", 0.0));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]
             .iter()
@@ -942,6 +952,10 @@ fn encode_cue(
     }
     while at < end {
         let sample = (at as f64 / 100.0).max(cue.start);
+        let text = static_text.as_deref().map_or_else(
+            || std::borrow::Cow::Owned(ass_text(cue, |_| false, "", cue.local(sample))),
+            std::borrow::Cow::Borrowed,
+        );
         let next = if dynamic {
             let fps = project.fps.min(100.0);
             let frame = (at as f64 / 100.0 * fps).round() + 1.0;
@@ -1059,7 +1073,7 @@ fn encode_cue(
     Ok(())
 }
 
-fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str) -> String {
+fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str, time: f64) -> String {
     let mut output = String::new();
     let mut tags = cue.layout.ass_overrides.iter().peekable();
     let push_tags = |output: &mut String, code: &str| {
@@ -1087,7 +1101,7 @@ fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str) -> Stri
     }
     push_tags(&mut output, after_leading);
     if let Some(shape) = &cue.shape {
-        output.push_str(&super::ass_drawing::shape_text(shape));
+        output.push_str(&super::ass_drawing::shape_text_at(shape, time));
     }
     let spacing = source_spacing(cue);
     for (index, character) in cue.text.chars().enumerate() {
@@ -1284,5 +1298,52 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
         let (samples, _) = decode(std::str::from_utf8(&output).unwrap()).unwrap();
         assert_eq!(samples.cues.len(), 20);
         assert!((samples.cues[10].sample(Property::X, 2.0) - 0.6).abs() < 0.001);
+    }
+
+    #[test]
+    fn path_keys_survive_project_save_and_export_imported_drawings() -> Result<()> {
+        let source = r"[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(100,50)\p1}m 0 0 l 60 0 60 30 0 30
+";
+        let (mut project, _) = decode(source)?;
+        let shape = project.cues[0].shape.as_mut().unwrap();
+        let mut wider = shape.path.clone();
+        wider.map_points(|[x, y]| [x * 2.0, y]);
+        shape.edit_path(2.0, wider, true);
+        assert_eq!(shape.keys.len(), 2);
+        assert_eq!(shape.dimension(0, 1.0), 90.0);
+        let mut binary = Vec::new();
+        super::super::ether::write(&project, &mut binary)?;
+        let reopened = super::super::ether::read(&binary)?;
+        assert_eq!(reopened, project);
+
+        let snapshot = crate::libass::snapshot(&reopened, 2.0);
+        assert_eq!(
+            snapshot.cues[0].shape.as_ref().unwrap().dimension(0, 0.0),
+            90.0
+        );
+
+        let mut output = Vec::new();
+        encode(&reopened, &mut output, false)?;
+        let (exported, _) = decode(std::str::from_utf8(&output)?)?;
+        assert!(exported.cues.len() > 2);
+        let at = |time| {
+            exported
+                .cues
+                .iter()
+                .find(|cue| cue.contains(time))
+                .and_then(|cue| cue.shape.as_ref())
+                .unwrap()
+                .dimension(0, 0.0)
+        };
+        assert_eq!(at(1.0), 60.0);
+        assert!((at(2.0) - 90.0).abs() <= 2.0);
+        assert_eq!(at(3.2), 120.0);
+        Ok(())
     }
 }

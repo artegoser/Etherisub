@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::popover::Popover;
 
@@ -65,6 +65,7 @@ pub(super) enum ColorEvent {
     Opened,
     Changed(u32),
     Released,
+    SampleRequested,
 }
 
 pub(super) struct ColorInput {
@@ -126,6 +127,18 @@ impl ColorInput {
             self.value = value;
             self.sync_hex(window, cx);
             cx.notify();
+        }
+    }
+
+    pub(super) fn choose_sample(
+        &mut self,
+        value: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.value != value {
+            self.sync(value, window, cx);
+            cx.emit(ColorEvent::Changed(value));
         }
     }
 
@@ -334,6 +347,16 @@ impl Render for ColorInput {
                                         .font_family(MONO)
                                         .when(invalid, |input| input.border_color(rgb(p.danger))),
                                 ),
+                            )
+                            .child(
+                                Button::new("sample-video-color")
+                                    .small()
+                                    .ghost()
+                                    .icon(super::icon("pipette"))
+                                    .tooltip("Sample a color from the video preview")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ColorEvent::SampleRequested)
+                                    })),
                             ),
                     ),
             )

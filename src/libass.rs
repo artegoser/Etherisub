@@ -428,6 +428,22 @@ impl Drop for Renderer {
 }
 
 pub fn snapshot(project: &Project, time: f64) -> Project {
+    let mut snapshot = snapshot_active(project, time);
+    sample_paths(&mut snapshot, time);
+    snapshot
+}
+
+pub fn sample_paths(project: &mut Project, time: f64) {
+    for cue in &mut project.cues {
+        let local = cue.local(time);
+        if let Some(shape) = cue.shape.as_mut().filter(|shape| !shape.keys.is_empty()) {
+            shape.path = shape.path_at(local).into_owned();
+            shape.keys = Default::default();
+        }
+    }
+}
+
+pub fn snapshot_active(project: &Project, time: f64) -> Project {
     let cues = project
         .cues
         .iter()

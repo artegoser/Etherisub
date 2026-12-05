@@ -1,3 +1,5 @@
+use std::{borrow::Cow, sync::Arc};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +68,15 @@ impl Geometry {
         for point in self.0.iter_mut().flat_map(|segment| &mut segment.points) {
             *point = map(*point);
         }
+    }
+
+    fn matches_topology(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|(a, b)| a.command == b.command && a.points.len() == b.points.len())
     }
 
     pub fn bounds(&self) -> [[f64; 2]; 2] {
@@ -152,6 +163,14 @@ pub struct Shape {
     /// Number of fractional coordinate bits to retain on interchange.
     #[serde(default, skip_serializing_if = "is_zero_bits")]
     pub precision: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Arc<Vec<PathKeyframe>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PathKeyframe {
+    pub at: f64,
+    pub path: Geometry,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -184,6 +203,7 @@ impl Shape {
             path,
             baseline: 0.0,
             precision: 0,
+            keys: Arc::default(),
         }
     }
 
@@ -228,24 +248,115 @@ impl Shape {
     }
 
     pub fn valid(&self) -> bool {
-        self.baseline.is_finite() && self.precision <= 30 && self.path.valid()
+        self.baseline.is_finite()
+            && self.precision <= 30
+            && self.path.valid()
+            && self.keys.windows(2).all(|keys| keys[0].at < keys[1].at)
+            && self.keys.iter().all(|key| {
+                key.at.is_finite()
+                    && key.at >= 0.0
+                    && key.path.valid()
+                    && self.path.matches_topology(&key.path)
+            })
     }
 
-    pub fn dimension(&self, axis: usize) -> f64 {
-        let [min, max] = self.path.bounds();
+    pub fn path_at(&self, time: f64) -> Cow<'_, Geometry> {
+        let next = self.keys.partition_point(|key| key.at <= time);
+        match (
+            next.checked_sub(1).map(|i| &self.keys[i]),
+            self.keys.get(next),
+        ) {
+            (Some(left), Some(right)) if time > left.at => {
+                let fraction = (time - left.at) / (right.at - left.at);
+                let mut path = left.path.clone();
+                let mut points = right.path.points();
+                path.map_points(|[x, y]| {
+                    let [right_x, right_y] = points.next().expect("matching path topology");
+                    [x + (right_x - x) * fraction, y + (right_y - y) * fraction]
+                });
+                Cow::Owned(path)
+            }
+            (Some(key), _) | (_, Some(key)) => Cow::Borrowed(&key.path),
+            _ => Cow::Borrowed(&self.path),
+        }
+    }
+
+    pub fn key_at(&self, time: f64) -> Option<usize> {
+        self.keys
+            .iter()
+            .position(|key| (key.at - time).abs() < 1e-5)
+    }
+
+    pub fn add_key(&mut self, time: f64) {
+        if self.key_at(time).is_none() {
+            self.insert_key(time, self.path_at(time).into_owned());
+        }
+    }
+
+    fn insert_key(&mut self, time: f64, path: Geometry) {
+        let index = self.keys.partition_point(|key| key.at < time);
+        Arc::make_mut(&mut self.keys).insert(index, PathKeyframe { at: time, path });
+    }
+
+    pub fn remove_key(&mut self, index: usize) {
+        let removed = Arc::make_mut(&mut self.keys).remove(index);
+        if self.keys.is_empty() {
+            self.path = removed.path;
+        }
+    }
+
+    pub fn retime_key(&mut self, index: usize, time: f64) {
+        Arc::make_mut(&mut self.keys)[index].at = time;
+    }
+
+    pub fn edit_path(&mut self, time: f64, path: Geometry, auto_key: bool) {
+        if let Some(index) = self.key_at(time) {
+            Arc::make_mut(&mut self.keys)[index].path = path;
+        } else if auto_key {
+            if self.keys.is_empty() && time > 1e-5 {
+                self.insert_key(0.0, self.path.clone());
+            }
+            self.insert_key(time, path);
+        } else if self.keys.is_empty() {
+            self.path = path;
+        } else {
+            let deltas: Vec<_> = self
+                .path_at(time)
+                .points()
+                .zip(path.points())
+                .map(|([x, y], [to_x, to_y])| [to_x - x, to_y - y])
+                .collect();
+            for path in std::iter::once(&mut self.path).chain(
+                Arc::make_mut(&mut self.keys)
+                    .iter_mut()
+                    .map(|key| &mut key.path),
+            ) {
+                let mut deltas = deltas.iter();
+                path.map_points(|[x, y]| {
+                    let [dx, dy] = *deltas.next().expect("matching path topology");
+                    [x + dx, y + dy]
+                });
+            }
+        }
+    }
+
+    pub fn dimension(&self, axis: usize, time: f64) -> f64 {
+        let [min, max] = self.path_at(time).bounds();
         max[axis] - min[axis]
     }
 
-    pub fn resize(&mut self, axis: usize, length: f64) -> bool {
-        let [min, max] = self.path.bounds();
+    pub fn resize(&mut self, axis: usize, length: f64, time: f64, auto_key: bool) -> bool {
+        let mut path = self.path_at(time).into_owned();
+        let [min, max] = path.bounds();
         let size = max[axis] - min[axis];
         if size <= 1e-8 || (size - length).abs() <= 1e-8 {
             return false;
         }
-        self.path.map_points(|mut point| {
+        path.map_points(|mut point| {
             point[axis] = min[axis] + (point[axis] - min[axis]) * (length / size);
             point
         });
+        self.edit_path(time, path, auto_key);
         true
     }
 }
