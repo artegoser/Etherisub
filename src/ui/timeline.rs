@@ -2535,8 +2535,11 @@ impl Editor {
         let clip = (!pan && at.x >= axis.start_x())
             .then(|| self.cue_at(axis, at))
             .flatten();
-        if event.button == MouseButton::Left && toggle && clip.is_some() {
-            let id = clip.as_ref().unwrap().id;
+        if event.button == MouseButton::Left
+            && toggle
+            && let Some(clip) = &clip
+        {
+            let id = clip.id;
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
             }
@@ -2561,10 +2564,10 @@ impl Editor {
             return;
         }
         if event.button == MouseButton::Left
-            && toggle
             && !pan
             && at.x >= axis.start_x()
-            && at.y < axis.y(axis.key_lane_top(0))
+            && ((toggle && at.y < axis.y(axis.key_lane_top(0)))
+                || (event.modifiers.shift && clip.is_some()))
         {
             self.begin_cue_range(event, axis, RangePane::Timeline, window, cx);
             return;
