@@ -23,8 +23,16 @@ if pkg-config --exists libva libva-drm; then
     vaapi=true
 fi
 
+nvenc=false
+if pkg-config --exists 'ffnvcodec >= 12.1.14.0' ||
+   pkg-config --exists 'ffnvcodec >= 12.0.16.1' 'ffnvcodec < 12.1' ||
+   pkg-config --exists 'ffnvcodec >= 11.1.5.3' 'ffnvcodec < 12.0'; then
+    nvenc=true
+fi
+
 if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-subtitle-muxers" ||
-      ( "$vaapi" == true && ! -f "$prefix/.etherisub-vaapi" ) ]]; then
+      ( "$vaapi" == true && ! -f "$prefix/.etherisub-vaapi" ) ||
+      ( "$nvenc" == true && ! -f "$prefix/.etherisub-nvenc" ) ]]; then
     tar -xJf "$archive" -C "$vendor"
     options=()
     if ! command -v nasm >/dev/null; then
@@ -35,6 +43,9 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-su
     fi
     if "$vaapi"; then
         options+=(--enable-vaapi --enable-encoder=h264_vaapi)
+    fi
+    if "$nvenc"; then
+        options+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc)
     fi
     (
         cd "$source"
@@ -54,6 +65,13 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-su
     touch "$prefix/.etherisub-subtitle-muxers"
     if "$vaapi"; then
         touch "$prefix/.etherisub-vaapi"
+    else
+        rm -f -- "$prefix/.etherisub-vaapi"
+    fi
+    if "$nvenc"; then
+        touch "$prefix/.etherisub-nvenc"
+    else
+        rm -f -- "$prefix/.etherisub-nvenc"
     fi
 fi
 

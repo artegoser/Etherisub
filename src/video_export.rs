@@ -1,5 +1,7 @@
 mod hardware;
 
+pub use hardware::Backend;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -47,21 +49,6 @@ impl std::fmt::Display for Cancelled {
 }
 
 impl std::error::Error for Cancelled {}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Backend {
-    Cpu,
-    Vaapi,
-}
-
-impl Backend {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Cpu => "CPU · MPEG-4",
-            Self::Vaapi => "GPU · H.264 (VA-API)",
-        }
-    }
-}
 
 pub enum Update {
     Encoder(Backend),
@@ -123,6 +110,58 @@ pub fn render(
             != source,
         "Choose a different file for the rendered video"
     );
+    let candidates = if settings.use_gpu {
+        hardware::candidates(std::env::consts::OS)
+    } else {
+        &[]
+    };
+    for (backend, codec) in candidates
+        .iter()
+        .copied()
+        .filter_map(|backend| backend.codec().map(|codec| (backend, codec)))
+    {
+        match render_once(
+            project,
+            &source,
+            &destination,
+            (backend, codec),
+            settings,
+            cancel,
+            &mut update,
+        ) {
+            Err(error) if error.is::<HardwareError>() => {
+                crate::debug_log::event(
+                    "render.encoder_fallback",
+                    format_args!("{} {error}", backend.label()),
+                );
+            }
+            result => return result,
+        }
+    }
+    check_cancel(cancel)?;
+    let software = Backend::Cpu.codec().context("MPEG-4 encoder unavailable")?;
+    render_once(
+        project,
+        &source,
+        &destination,
+        (Backend::Cpu, software),
+        settings,
+        cancel,
+        &mut update,
+    )
+}
+
+fn render_once(
+    project: &Project,
+    source: &Path,
+    destination: &Path,
+    selected_encoder: (Backend, ff::Codec),
+    settings: Settings,
+    cancel: Option<&AtomicBool>,
+    update: &mut impl FnMut(Update),
+) -> Result<()> {
+    check_cancel(cancel)?;
+    let parent = destination.parent().context("Find the output directory")?;
     let muxer = match destination
         .extension()
         .and_then(|ext| ext.to_str())
@@ -133,46 +172,6 @@ pub fn render(
         Some("mp4") => "mp4",
         _ => bail!("Use .mkv or .mp4 for video export"),
     };
-    let result = render_once(
-        project,
-        &source,
-        &destination,
-        muxer,
-        settings,
-        cancel,
-        &mut update,
-    );
-    if let Err(error) = &result
-        && error.is::<HardwareError>()
-    {
-        crate::debug_log::event("render.cpu_fallback", format_args!("{error}"));
-        return render_once(
-            project,
-            &source,
-            &destination,
-            muxer,
-            Settings {
-                use_gpu: false,
-                ..settings
-            },
-            cancel,
-            &mut update,
-        );
-    }
-    result
-}
-
-fn render_once(
-    project: &Project,
-    source: &Path,
-    destination: &Path,
-    muxer: &str,
-    settings: Settings,
-    cancel: Option<&AtomicBool>,
-    update: &mut impl FnMut(Update),
-) -> Result<()> {
-    check_cancel(cancel)?;
-    let parent = destination.parent().context("Find the output directory")?;
     let temp = tempfile::Builder::new()
         .prefix(".etherisub-render-")
         .suffix(if muxer == "mp4" {
@@ -181,7 +180,7 @@ fn render_once(
             ".partial.mkv"
         })
         .tempfile_in(parent)?;
-    let mut input = format::input(&source)?;
+    let mut input = format::input(source)?;
     let mut output = format::output_as(temp.path(), muxer)?;
     let source_video = input
         .streams()
@@ -198,6 +197,7 @@ fn render_once(
         settings,
         &fonts,
         SubtitleTiming::new(project),
+        selected_encoder,
     )?;
     update(Update::Encoder(pipeline.backend));
     let mut copied = vec![None; input.nb_streams() as usize];
@@ -347,6 +347,7 @@ impl Pipeline {
         settings: Settings,
         fonts: &[crate::subtitle_tracks::Font],
         subtitle_timing: SubtitleTiming,
+        (backend, codec): (Backend, ff::Codec),
     ) -> Result<Self> {
         let threads = std::thread::available_parallelism().map_or(2, |count| count.get().min(4));
         let mut decoder = codec::context::Context::from_parameters(source.parameters())?;
@@ -362,15 +363,6 @@ impl Pipeline {
             .round() as u32)
             .clamp(2, 7680)
             & !1;
-        let hardware = settings.use_gpu.then(hardware::vaapi_encoder).flatten();
-        let backend = if hardware.is_some() {
-            Backend::Vaapi
-        } else {
-            Backend::Cpu
-        };
-        let codec = hardware
-            .or_else(|| encoder::find(codec::Id::MPEG4))
-            .context("MPEG-4 encoder unavailable")?;
         let mut encoder = codec::context::Context::new_with_codec(codec)
             .encoder()
             .video()?;
@@ -382,7 +374,11 @@ impl Pipeline {
         let fps = f64::from(rate);
         let valid_fps = (0.1..=480.0).contains(&fps);
         encoder.set_frame_rate(valid_fps.then_some(rate));
-        encoder.set_gop((if valid_fps { fps } else { 24.0 } * 2.0).round() as u32);
+        let fps = if valid_fps { fps } else { 24.0 };
+        if !valid_fps && backend != Backend::Cpu {
+            encoder.set_frame_rate(Some(Rational(24, 1)));
+        }
+        encoder.set_gop((fps * 2.0).round() as u32);
         let global = output
             .format()
             .flags()
@@ -393,40 +389,21 @@ impl Pipeline {
             codec::Flags::empty()
         };
         let quality = usize::from(settings.quality) * ff::ffi::FF_QP2LAMBDA as usize;
-        let (encoder, upload_format) = match backend {
-            Backend::Cpu => {
-                encoder.set_format(Pixel::YUV420P);
-                encoder.set_threading(codec::threading::Config {
-                    kind: codec::threading::Type::Slice,
-                    count: threads,
-                    ..Default::default()
-                });
-                encoder.set_flags(flags | codec::Flags::QSCALE);
-                encoder.set_quality(quality);
-                (
-                    encoder
-                        .open_as(codec)
-                        .context("Open MPEG-4 video encoder")?,
-                    Pixel::YUV420P,
-                )
-            }
-            Backend::Vaapi => {
-                encoder.set_format(Pixel::VAAPI);
-                encoder.set_flags(flags);
-                encoder.set_max_b_frames(0);
-                hardware::attach_frames(&mut encoder).map_err(HardwareError)?;
-                let mut options = ff::Dictionary::new();
-                options.set("rc_mode", "CQP");
-                let qp = (16 + 2 * u32::from(settings.quality)).min(51);
-                options.set("qp", &qp.to_string());
-                (
-                    encoder
-                        .open_as_with(codec, options)
-                        .context("Open VA-API H.264 encoder")
-                        .map_err(HardwareError)?,
-                    Pixel::NV12,
-                )
-            }
+        let encoder = if backend == Backend::Cpu {
+            encoder.set_format(backend.input_format());
+            encoder.set_threading(codec::threading::Config {
+                kind: codec::threading::Type::Slice,
+                count: threads,
+                ..Default::default()
+            });
+            encoder.set_flags(flags | codec::Flags::QSCALE);
+            encoder.set_quality(quality);
+            encoder
+                .open_as(codec)
+                .context("Open MPEG-4 video encoder")?
+        } else {
+            encoder.set_flags(flags);
+            hardware::open(backend, encoder, codec, settings.quality, fps).map_err(HardwareError)?
         };
         let mut stream = output.add_stream(codec)?;
         stream.set_parameters(&encoder);
@@ -440,7 +417,7 @@ impl Pipeline {
             Pixel::BGRA,
             width,
             height,
-            upload_format,
+            backend.input_format(),
             width,
             height,
             scaling::Flags::BILINEAR,
@@ -457,11 +434,7 @@ impl Pipeline {
             width,
             height,
             quality,
-            step: if valid_fps {
-                (1_000.0 / fps).round() as i64
-            } else {
-                42
-            },
+            step: (1_000.0 / fps).round() as i64,
             last_pts: None,
             rgb_scale: None,
             yuv_scale,
@@ -544,6 +517,9 @@ impl Pipeline {
                 let surface = hardware::upload(&self.encoder, &self.yuv).map_err(HardwareError)?;
                 self.encoder.send_frame(&surface)
             }
+            Backend::VideoToolbox | Backend::MediaFoundation | Backend::Nvenc => {
+                self.encoder.send_frame(&self.yuv)
+            }
         }
         .context("Encode video frame")
         .map_err(|error| self.encoder_failure(error))?;
@@ -554,7 +530,7 @@ impl Pipeline {
     fn encoder_failure(&self, error: anyhow::Error) -> anyhow::Error {
         match self.backend {
             Backend::Cpu => error,
-            Backend::Vaapi => HardwareError(error).into(),
+            _ => HardwareError(error).into(),
         }
     }
 

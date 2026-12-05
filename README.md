@@ -108,6 +108,10 @@ Use **Project → New subtitle track** to start a fresh track. **Project → Add
 
 Use **File → Export with embedded subtitles…** to keep the source file and write new media with a selectable track. MKV supports ASS, SubRip, and WebVTT tracks. MP4 and MOV use Timed Text, and WebM uses WebVTT. The destination must support the source audio and video codecs. Use MKV with ASS to carry rich subtitle styling.
 
+### Burned-in subtitles
+
+Use **File → Export → Render video…** to burn subtitles into the video. **GPU when available** uses H.264 hardware encoding if FFmpeg and the driver support it. It tries VA-API then NVENC on Linux, Media Foundation then NVENC on Windows, and VideoToolbox on macOS. The render dialog shows the active encoder, and **CPU** is available as a manual choice. Subtitle drawing still uses libass.
+
 ## Files
 
 Start a blank project with **File → New project**. Use **File → Save project** or **Save project as…** to write a `.ether` file, including when you opened an embedded subtitle track. Use **File → Save embedded subtitle track** to write edits back to that media file.
