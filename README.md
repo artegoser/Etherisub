@@ -16,7 +16,7 @@ Use a Wayland or X11 desktop with a Vulkan-capable graphics driver. File dialogs
 sudo apt install build-essential pkg-config libclang-dev libasound2-dev \
   libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
   libass9 fontconfig libvulkan1 libavformat-dev libavcodec-dev libavutil-dev \
-  libswscale-dev libswresample-dev
+  libavfilter-dev libswscale-dev libswresample-dev
 ```
 
 **Fedora**
@@ -26,7 +26,7 @@ sudo dnf install gcc clang-devel pkgconf-pkg-config alsa-lib-devel \
   wayland-devel libX11-devel libxcb-devel libxkbcommon-devel \
   libxkbcommon-x11-devel libass fontconfig vulkan-loader \
   'pkgconfig(libavformat)' 'pkgconfig(libavcodec)' 'pkgconfig(libavutil)' \
-  'pkgconfig(libswscale)' 'pkgconfig(libswresample)'
+  'pkgconfig(libavfilter)' 'pkgconfig(libswscale)' 'pkgconfig(libswresample)'
 ```
 
 **Arch Linux**

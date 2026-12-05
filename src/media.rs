@@ -13,6 +13,8 @@ use ff::software::{resampling, scaling};
 use ffmpeg_next as ff;
 use gpui::RenderImage;
 
+mod preview_scale;
+
 #[derive(Clone, Debug)]
 pub struct Info {
     pub width: u32,
@@ -335,65 +337,71 @@ impl Input {
             };
             let current =
                 || !control.stopped() && control.request.lock().unwrap().epoch == request.epoch;
-            let result = reader.position(
-                &mut active,
-                &mut next,
-                time,
-                request.frame_step.unwrap_or(0),
-                request.playing,
-                current,
-            );
-            if let Err(error) = result {
-                if reader.hardware.is_none() {
-                    return Err(error);
-                }
-                reader = VideoReader::open(reader.input, false)?;
-                reader.seek(time)?;
-                active = None;
-                next.clear();
-                sequence = u64::MAX;
-                continue;
-            }
-            if !current() {
-                continue;
-            }
-            if let Some(frame) = active.as_mut() {
+            let result = (|| {
+                reader.position(
+                    &mut active,
+                    &mut next,
+                    time,
+                    request.frame_step.unwrap_or(0),
+                    request.playing,
+                    current,
+                )?;
+                let Some(frame) = active.as_mut().filter(|_| current()) else {
+                    return Ok(None);
+                };
                 let pts = frame.pts;
                 let identity = (request.epoch, pts);
-                if published != Some(identity) {
-                    let step_time = request.frame_step.map(|_| pts.max(0.0));
-                    let start = pts.max(0.0);
-                    let end = next.front().map_or(f64::INFINITY, |frame| frame.pts);
-                    let current_frame = frame.preview(start, end, &mut converter)?;
-                    let mut upcoming = Vec::new();
-                    if request.playing {
-                        for index in 0..next.len() {
-                            let end = match next.get(index + 1) {
-                                Some(following) => following.pts,
-                                None if reader.eof => f64::INFINITY,
-                                None => break,
-                            };
-                            let frame = &mut next[index];
-                            upcoming.push(frame.preview(frame.pts, end, &mut converter)?);
-                        }
-                    }
-                    if let Some(time) = step_time {
-                        let mut latest = control.request.lock().unwrap();
-                        if latest.epoch != request.epoch {
-                            continue;
-                        }
-                        latest.frame_step = None;
-                        latest.time = time;
-                    }
-                    *target_frame.lock().unwrap() = Some(Event::Frame {
-                        epoch: request.epoch,
-                        current: current_frame,
-                        upcoming,
-                        step_time,
-                    });
-                    published = Some(identity);
+                if published == Some(identity) {
+                    return Ok(None);
                 }
+                let step_time = request.frame_step.map(|_| pts.max(0.0));
+                let start = pts.max(0.0);
+                let end = next.front().map_or(f64::INFINITY, |frame| frame.pts);
+                let current_frame = frame.preview(start, end, &mut converter)?;
+                let mut upcoming = Vec::new();
+                if request.playing {
+                    for index in 0..next.len() {
+                        let end = match next.get(index + 1) {
+                            Some(following) => following.pts,
+                            None if reader.eof => f64::INFINITY,
+                            None => break,
+                        };
+                        let frame = &mut next[index];
+                        upcoming.push(frame.preview(frame.pts, end, &mut converter)?);
+                    }
+                }
+                Ok(Some((identity, current_frame, upcoming, step_time)))
+            })();
+            let (identity, current, upcoming, step_time) = match result {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(error) if reader.hardware.is_none() => return Err(error),
+                Err(_) => {
+                    reader = VideoReader::open(reader.input, false)?;
+                    reader.seek(time)?;
+                    active = None;
+                    next.clear();
+                    sequence = u64::MAX;
+                    continue;
+                }
+            };
+            let mut latest = control.request.lock().unwrap();
+            if latest.epoch != request.epoch {
+                continue;
             }
+            if let Some(time) = step_time {
+                latest.frame_step = None;
+                latest.time = time;
+            }
+            let previous = target_frame.lock().unwrap().replace(Event::Frame {
+                epoch: request.epoch,
+                current,
+                upcoming,
+                step_time,
+            });
+            drop(latest);
+            drop(previous);
+            published = Some(identity);
         }
         Ok(())
     }
@@ -401,7 +409,7 @@ impl Input {
 
 struct VideoFrame {
     pts: f64,
-    decoded: ff::frame::Video,
+    decoded: Option<ff::frame::Video>,
     image: Option<Arc<RenderImage>>,
 }
 
@@ -415,7 +423,11 @@ impl VideoFrame {
         let image = if let Some(image) = &self.image {
             image.clone()
         } else {
-            let picture = converter.convert(&self.decoded)?;
+            let decoded = self
+                .decoded
+                .take()
+                .context("Missing decoded preview frame")?;
+            let picture = converter.convert(&decoded)?;
             let buffer = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)
                 .context("Invalid decoded preview picture")?;
             let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
@@ -430,6 +442,7 @@ impl VideoFrame {
 }
 
 const FRAME_TIME_EPSILON: f64 = 0.000_001;
+const MAX_PREVIEW_LOOKAHEAD: usize = 10;
 
 struct VideoReader<'a> {
     index: usize,
@@ -458,6 +471,11 @@ impl<'a> VideoReader<'a> {
         let hardware = prefer_hardware
             .then(|| attach_hardware(&mut context))
             .flatten();
+        if hardware.is_some() {
+            // SAFETY: The unopened decoder may hold the current frame, the
+            // preview lookahead and one frame to establish the last timestamp.
+            unsafe { (*context.as_mut_ptr()).extra_hw_frames = MAX_PREVIEW_LOOKAHEAD as i32 + 2 };
+        }
         let decoder = match context.decoder().video() {
             Ok(decoder) => decoder,
             Err(_) if hardware.is_some() => return Self::open(input, false),
@@ -547,7 +565,7 @@ impl<'a> VideoReader<'a> {
         // Cover several late UI ticks without keeping an unbounded decoded queue.
         // The extra decoded frame supplies the end timestamp of the last preview.
         let ahead = if lookahead {
-            (self.input.info.fps / 3.0).ceil().clamp(2.0, 10.0) as usize + 1
+            ((self.input.info.fps / 3.0).ceil() as usize).clamp(2, MAX_PREVIEW_LOOKAHEAD) + 1
         } else {
             1
         };
@@ -628,24 +646,9 @@ impl<'a> VideoReader<'a> {
                         pts as f64 * self.time_base - self.input.origin
                     });
                     self.next_pts = pts + 1.0 / self.input.info.fps;
-                    // SAFETY: Both frames are live AVFrame objects. Transfer only hardware-backed frames.
-                    unsafe {
-                        if !(*frame.as_ptr()).hw_frames_ctx.is_null() {
-                            let mut downloaded = ff::frame::Video::empty();
-                            let result = ff::ffi::av_hwframe_transfer_data(
-                                downloaded.as_mut_ptr(),
-                                frame.as_ptr(),
-                                0,
-                            );
-                            if result < 0 {
-                                return Err(ff::Error::from(result).into());
-                            }
-                            frame = downloaded;
-                        }
-                    }
                     return Ok(Some(VideoFrame {
                         pts,
-                        decoded: frame,
+                        decoded: Some(frame),
                         image: None,
                     }));
                 }
@@ -758,6 +761,8 @@ unsafe extern "C" fn select_pixel_format(
 struct VideoConverter {
     scaler: Option<scaling::Context>,
     converted: ff::frame::Video,
+    gpu_scaler: Option<preview_scale::Scaler>,
+    gpu_scaler_failed: bool,
 }
 
 impl Default for VideoConverter {
@@ -765,6 +770,8 @@ impl Default for VideoConverter {
         Self {
             scaler: None,
             converted: ff::frame::Video::empty(),
+            gpu_scaler: None,
+            gpu_scaler_failed: false,
         }
     }
 }
@@ -777,6 +784,25 @@ impl VideoConverter {
             .min(1.0);
         let width = (f64::from(dimensions.0) * scale).round().max(1.0) as u32;
         let height = (f64::from(dimensions.1) * scale).round().max(1.0) as u32;
+        if !self.gpu_scaler_failed && preview_scale::Scaler::supported(frame) {
+            match self.convert_vaapi(frame, (width, height)) {
+                Ok(picture) => return Ok(picture),
+                Err(error) => {
+                    crate::debug_log::event(
+                        "media.preview.gpu_fallback",
+                        format_args!("{error:#}"),
+                    );
+                    self.gpu_scaler = None;
+                    self.gpu_scaler_failed = true;
+                }
+            }
+        }
+        // SAFETY: The decoded frame owns its hardware pool reference, if present.
+        let hardware = unsafe { !(*frame.as_ptr()).hw_frames_ctx.is_null() };
+        let downloaded = hardware
+            .then(|| preview_scale::download(frame))
+            .transpose()?;
+        let frame = downloaded.as_ref().unwrap_or(frame);
         if self.scaler.as_ref().is_none_or(|scaler| {
             let input = scaler.input();
             (input.width, input.height) != dimensions || input.format != frame.format()
@@ -796,25 +822,47 @@ impl VideoConverter {
             .as_mut()
             .unwrap()
             .run(frame, &mut self.converted)?;
-        let stride = self.converted.stride(0);
+        Ok(Picture::from_bgra(&self.converted))
+    }
+
+    fn convert_vaapi(&mut self, frame: &ff::frame::Video, size: (u32, u32)) -> Result<Picture> {
+        if self
+            .gpu_scaler
+            .as_ref()
+            .is_none_or(|scaler| !scaler.accepts(frame, size))
+        {
+            self.gpu_scaler = Some(preview_scale::Scaler::new(frame, size)?);
+            crate::debug_log::event(
+                "media.preview.gpu",
+                format_args!("VA-API {}x{}", size.0, size.1),
+            );
+        }
+        let frame = self
+            .gpu_scaler
+            .as_mut()
+            .expect("configured GPU scaler")
+            .convert(frame)?;
+        Ok(Picture::from_bgra(&frame))
+    }
+}
+
+impl Picture {
+    fn from_bgra(frame: &ff::frame::Video) -> Self {
+        let (width, height) = (frame.width(), frame.height());
+        let stride = frame.stride(0);
         let row_bytes = width as usize * 4;
         let mut bgra = Vec::with_capacity(row_bytes * height as usize);
-        for row in self
-            .converted
-            .data(0)
-            .chunks_exact(stride)
-            .take(height as usize)
-        {
+        for row in frame.data(0).chunks_exact(stride).take(height as usize) {
             bgra.extend_from_slice(&row[..row_bytes]);
         }
         for alpha in bgra[3..].iter_mut().step_by(4) {
             *alpha = 255;
         }
-        Ok(Picture {
+        Self {
             width,
             height,
             bgra,
-        })
+        }
     }
 }
 
@@ -1316,6 +1364,28 @@ fn waveform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_reuses_the_image_and_releases_the_decoded_frame() -> Result<()> {
+        ff::init()?;
+        let mut pixels = ff::frame::Video::new(Pixel::YUV420P, 32, 16);
+        pixels.data_mut(0).fill(16);
+        pixels.data_mut(1).fill(128);
+        pixels.data_mut(2).fill(128);
+        let mut frame = VideoFrame {
+            pts: 1.0,
+            decoded: Some(pixels),
+            image: None,
+        };
+        let mut converter = VideoConverter::default();
+        let first = frame.preview(1.0, 1.04, &mut converter)?;
+        let reused = frame.preview(1.0, 1.05, &mut converter)?;
+        assert!(frame.decoded.is_none());
+        assert!(Arc::ptr_eq(&first.image, &reused.image));
+        assert!(!first.timing.contains(1.045));
+        assert!(reused.timing.contains(1.045));
+        Ok(())
+    }
 
     #[test]
     fn damaged_eac3_frame_preserves_timing_and_playback_continues() -> Result<()> {

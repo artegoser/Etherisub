@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 version=9.1
 checksum=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 vendor="$PWD/target/vendor"
-prefix="$vendor/ffmpeg-$version-render"
+prefix="$vendor/ffmpeg-$version-render-filters"
 archive="$vendor/ffmpeg-$version.tar.xz"
 source="$vendor/ffmpeg-$version"
 jobs="$(getconf _NPROCESSORS_ONLN)"
@@ -42,7 +42,7 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-su
         options+=(--enable-vulkan)
     fi
     if "$vaapi"; then
-        options+=(--enable-vaapi --enable-encoder=h264_vaapi)
+        options+=(--enable-vaapi --enable-encoder=h264_vaapi --enable-filter=scale_vaapi)
     fi
     if "$nvenc"; then
         options+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc)
@@ -51,7 +51,7 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-su
         cd "$source"
         ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic \
             --disable-programs --disable-doc --disable-autodetect --disable-network \
-            --disable-avdevice --disable-avfilter \
+            --disable-avdevice --disable-filters \
             --disable-encoders --enable-encoder=mpeg4 --disable-muxers --enable-muxer=matroska,mp4,mov,webm,ass,srt,webvtt \
             --disable-bsfs --enable-bsf=aac_adtstoasc --disable-protocols \
             --enable-protocol=file --disable-demuxers \
