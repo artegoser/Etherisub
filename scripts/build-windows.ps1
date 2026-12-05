@@ -22,7 +22,9 @@ if ($compilerInstall.ExitCode -ne 0) { throw "Inno Setup installation failed ($(
 
 $rustArch = if ($Architecture -eq 'x64') { 'x86_64' } else { 'aarch64' }
 $toolchain = "stable-$rustArch-pc-windows-msvc"
-rustup toolchain install $toolchain --profile minimal --no-self-update
+if ($env:RUSTUP_TOOLCHAIN -ne $toolchain) {
+    rustup toolchain install $toolchain --profile minimal --no-self-update
+}
 
 $kitBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
 $fxc = Get-ChildItem $kitBin -Directory |
@@ -61,7 +63,12 @@ git -C $vcpkg checkout --quiet --detach FETCH_HEAD
 & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
 $env:VCPKG_ROOT = $vcpkg
 $triplet = "$Architecture-windows"
-& (Join-Path $vcpkg 'vcpkg.exe') install ffmpeg libass --triplet $triplet --host-triplet $triplet --clean-after-build
+$overlay = New-Item (Join-Path $env:RUNNER_TEMP 'etherisub-vcpkg-triplets') -ItemType Directory -Force
+$releaseTriplet = Join-Path $overlay "$triplet.cmake"
+Copy-Item (Join-Path $vcpkg "triplets\$triplet.cmake") $releaseTriplet
+Add-Content $releaseTriplet "`nset(VCPKG_BUILD_TYPE release)"
+& (Join-Path $vcpkg 'vcpkg.exe') install ffmpeg libass --triplet $triplet --host-triplet $triplet `
+    "--overlay-triplets=$($overlay.FullName)" --clean-after-build
 $env:FFMPEG_DIR = Join-Path $vcpkg "installed\$triplet"
 $bin = Join-Path $env:FFMPEG_DIR 'bin'
 $originalPath = $env:Path

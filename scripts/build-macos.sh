@@ -5,11 +5,13 @@ cd "$(dirname "$0")/.."
 source scripts/ffmpeg.sh
 prefix="$vendor/ffmpeg-$version-macos"
 prepare_ffmpeg
-options=(--enable-videotoolbox --enable-encoder=h264_videotoolbox)
-if ! command -v nasm >/dev/null; then
-    options+=(--disable-x86asm)
+if [[ "${FFMPEG_CACHE_HIT:-false}" != true || ! -f "$prefix/lib/pkgconfig/libavformat.pc" ]]; then
+    options=(--enable-videotoolbox --enable-encoder=h264_videotoolbox)
+    if ! command -v nasm >/dev/null; then
+        options+=(--disable-x86asm)
+    fi
+    build_ffmpeg "$prefix" "${options[@]}"
 fi
-build_ffmpeg "$prefix" "${options[@]}"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cargo build --release --locked --features static-ffmpeg
 
@@ -32,7 +34,7 @@ install -m 755 target/release/etherisub "$macos/etherisub"
 install -m 755 "$(brew --prefix libass)/lib/libass.9.dylib" "$macos/lib/libass.9.dylib"
 install -m 644 LICENSE "$resources/LICENSE"
 install -m 644 assets/tabler/LICENSE "$resources/LICENSE-Tabler"
-install -m 644 "$source/COPYING.LGPLv2.1" "$resources/LICENSE-FFmpeg"
+tar -xOf "$archive" "ffmpeg-$version/COPYING.LGPLv2.1" > "$resources/LICENSE-FFmpeg"
 for formula in libass $(brew deps --installed libass); do
     for notice in "$(brew --prefix "$formula")"/{COPYING,LICENSE,LICENSE.txt}; do
         if [[ -f "$notice" ]]; then

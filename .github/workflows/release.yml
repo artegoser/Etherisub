@@ -41,10 +41,12 @@ jobs:
           - runner: windows-2025
             platform: windows
             arch: x64
+            rust_toolchain: stable-x86_64-pc-windows-msvc
             package: Etherisub-windows-x64-setup.exe
           - runner: windows-11-arm
             platform: windows
             arch: arm64
+            rust_toolchain: stable-aarch64-pc-windows-msvc
             package: Etherisub-windows-arm64-setup.exe
 
     steps:
@@ -61,15 +63,6 @@ jobs:
             libasound2-dev libudev-dev libwayland-dev libx11-dev libxcb1-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libva-dev \
             libass9 desktop-file-utils
-          rustup toolchain install stable --profile minimal --no-self-update
-
-      - name: Build and verify AppImage
-        if: matrix.platform == 'linux'
-        env:
-          RUSTUP_TOOLCHAIN: stable
-        run: |
-          bash scripts/build-linux.sh
-          bash scripts/package-appimage.sh
 
       - name: Install macOS build dependencies
         if: matrix.platform == 'macos'
@@ -80,13 +73,84 @@ jobs:
             xcodebuild -downloadComponent metalToolchain
             xcrun metal --version
           fi
-          rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Install Rust toolchain
+        shell: bash
+        env:
+          TOOLCHAIN: ${{ matrix.rust_toolchain || 'stable' }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.runner }}-release-${{ hashFiles('scripts/ffmpeg.sh', format('scripts/build-{0}.*', matrix.platform)) }}
+          cache-bin: false
+          cache-on-failure: true
+
+      - name: Identify the FFmpeg toolchain
+        id: ffmpeg-toolchain
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          fingerprint=$({
+            cc --version
+            if command -v nasm >/dev/null; then
+              nasm -v
+            fi
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              xcrun --show-sdk-version
+            else
+              for library in libva libva-drm vulkan ffnvcodec; do
+                pkg-config --modversion "$library" 2>/dev/null || true
+              done
+            fi
+          } | shasum -a 256 | cut -d ' ' -f1)
+          printf 'fingerprint=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiled FFmpeg
+        id: ffmpeg-cache
+        if: matrix.platform != 'windows'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*.tar.xz
+            ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*-render-filters
+            ${{ runner.temp }}/etherisub-ffmpeg/ffmpeg-*-macos
+          key: ffmpeg-${{ matrix.runner }}-${{ steps.ffmpeg-toolchain.outputs.fingerprint }}-${{ hashFiles('.github/workflows/release.yml', 'scripts/ffmpeg.sh', format('scripts/build-{0}.sh', matrix.platform)) }}
+
+      - name: Configure the vcpkg binary cache
+        id: vcpkg-cache
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'etherisub-vcpkg-cache'
+          New-Item $cacheDir -ItemType Directory -Force | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" >> $env:GITHUB_ENV
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Cache vcpkg binary packages
+        if: matrix.platform == 'windows'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/etherisub-vcpkg-cache
+          key: vcpkg-release-${{ matrix.runner }}-${{ steps.vcpkg-cache.outputs.image }}-${{ hashFiles('scripts/build-windows.ps1') }}
+          restore-keys: vcpkg-release-${{ matrix.runner }}-
+
+      - name: Build and verify AppImage
+        if: matrix.platform == 'linux'
+        env:
+          FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
+        run: |
+          bash scripts/build-linux.sh
+          bash scripts/package-appimage.sh
 
       - name: Build and verify macOS disk image
         if: matrix.platform == 'macos'
         env:
-          RUSTUP_TOOLCHAIN: stable
           MACOSX_DEPLOYMENT_TARGET: "15.0"
+          FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
+          FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: bash scripts/build-macos.sh
 
       - name: Build and verify Windows installer

@@ -1,7 +1,7 @@
 # Shared FFmpeg configuration for the Linux and macOS release builds.
 version=9.1
 checksum=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
-vendor="$PWD/target/vendor"
+vendor="${FFMPEG_VENDOR_DIR:-$PWD/target/vendor}"
 archive="$vendor/ffmpeg-$version.tar.xz"
 source="$vendor/ffmpeg-$version"
 
