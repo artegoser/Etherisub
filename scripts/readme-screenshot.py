@@ -149,7 +149,7 @@ def frame(source, destination):
 
     screenshot = cairo.ImageSurface.create_from_png(str(source))
     width, height = screenshot.get_width(), screenshot.get_height()
-    inset = 54
+    inset, radius = 62, 22
     outer_width, outer_height = width + inset * 2, height + inset * 2
     canvas = cairo.ImageSurface(cairo.FORMAT_ARGB32, outer_width, outer_height)
     ctx = cairo.Context(canvas)
@@ -199,6 +199,7 @@ def frame(source, destination):
         position = min(1, max(0, position)) * (len(colors) - 1)
         index = min(int(position), len(colors) - 2)
         fraction = position - index
+        fraction = fraction * fraction * (3 - 2 * fraction)
         return [a + (b - a) * fraction for a, b in zip(colors[index], colors[index + 1])]
 
     # Paint the color of the nearest screen edge and fade out with distance.
@@ -209,21 +210,24 @@ def frame(source, destination):
     glow_pixels = glow.get_data()
     for row in range(glow_height):
         y = (row + 0.5) * step - inset
-        dy = max(-y, y - height, 0)
-        horizontal = top_colors if y < 0 else bottom_colors
+        edge_y = abs(y - height * 0.5) - (height * 0.5 - radius)
+        horizontal = top_colors if y < height * 0.5 else bottom_colors
         for column in range(glow_width):
             x = (column + 0.5) * step - inset
-            dx = max(-x, x - width, 0)
-            if dx == dy == 0:
+            edge_x = abs(x - width * 0.5) - (width * 0.5 - radius)
+            dx, dy = max(edge_x, 0), max(edge_y, 0)
+            # Signed distance from the same rounded rectangle used to crop the window.
+            distance = hypot(dx, dy) + min(max(edge_x, edge_y), 0) - radius
+            if distance <= 0:
                 continue
-            distance = hypot(dx, dy)
-            alpha = round(113 * max(0, 1 - distance / (inset - 3)) ** 2.4)
+            fade = max(0, 1 - distance / (inset - 3))
+            alpha = round(77 * fade * fade * (3 - 2 * fade))
             if alpha == 0:
                 continue
-            vertical = left_colors if x < 0 else right_colors
+            vertical = left_colors if x < width * 0.5 else right_colors
             across = interpolate(horizontal, x / width)
             down = interpolate(vertical, y / height)
-            weight = dx / (dx + dy)
+            weight = dx * dx / (dx * dx + dy * dy)
             red, green, blue = [round((a + (b - a) * weight) * alpha) for a, b in zip(across, down)]
             pixel = (alpha << 24) | (red << 16) | (green << 8) | blue
             index = row * glow.get_stride() + column * 4
@@ -236,14 +240,14 @@ def frame(source, destination):
     ctx.restore()
 
     ctx.save()
-    rounded_rect(inset, inset, width, height, 12)
+    rounded_rect(inset, inset, width, height, radius)
     ctx.clip()
     ctx.set_source_surface(screenshot, inset, inset)
     ctx.paint()
     ctx.restore()
-    rounded_rect(inset, inset, width, height, 12)
+    rounded_rect(inset, inset, width, height, radius)
     ctx.set_line_width(1)
-    ctx.set_source_rgba(0.85, 0.92, 0.96, 0.30)
+    ctx.set_source_rgba(0.85, 0.92, 0.96, 0.18)
     ctx.stroke()
     canvas.write_to_png(str(destination))
 
