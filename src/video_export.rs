@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -31,13 +32,33 @@ impl Default for Settings {
     }
 }
 
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Video render canceled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
 pub fn render(
     project: &Project,
     source: &Path,
     destination: &Path,
     settings: Settings,
+    cancel: Option<&AtomicBool>,
     mut progress: impl FnMut(f64),
 ) -> Result<()> {
+    let check_cancel = || {
+        ensure!(
+            cancel.is_none_or(|cancel| !cancel.load(Ordering::Relaxed)),
+            Cancelled
+        );
+        Ok(())
+    };
+    check_cancel()?;
     ff::init()?;
     project.validate()?;
     ensure!(
@@ -71,7 +92,14 @@ pub fn render(
         Some("mp4") => "mp4",
         _ => bail!("Use .mkv or .mp4 for video export"),
     };
-    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".etherisub-render-")
+        .suffix(if muxer == "mp4" {
+            ".partial.mp4"
+        } else {
+            ".partial.mkv"
+        })
+        .tempfile_in(parent)?;
     let mut input = format::input(&source)?;
     let mut output = format::output_as(temp.path(), muxer)?;
     let source_video = input
@@ -94,13 +122,19 @@ pub fn render(
         }
     }
     copy_metadata(&input, &mut output)?;
+    let mut mux_options = ff::Dictionary::new();
+    if muxer == "mp4" {
+        // Keep completed fragments readable if the process stops before finalization.
+        mux_options.set("movflags", "hybrid_fragmented+frag_keyframe");
+    }
     output
-        .write_header()
+        .write_header_with(mux_options)
         .context("The selected container could not store the source streams")?;
     let bases: Vec<_> = output.streams().map(|stream| stream.time_base()).collect();
     pipeline.output_base = bases[0];
     let mut last_progress = Instant::now();
     while let Some(mut packet) = read_packet(&mut input)? {
+        check_cancel()?;
         let stream = packet.stream();
         if stream == video_id {
             pipeline
@@ -135,6 +169,7 @@ pub fn render(
     output.write_trailer()?;
     drop(output);
     temp.as_file().sync_all()?;
+    check_cancel()?;
     temp.persist(&destination)
         .with_context(|| format!("Save {}", destination.display()))?;
     progress(1.0);

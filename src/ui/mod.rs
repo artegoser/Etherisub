@@ -261,6 +261,7 @@ struct Editor {
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
+    video_render: Option<media_workflows::VideoRender>,
     mux_settings_open: bool,
     track_settings: Option<track_controls::TrackSettings>,
     settings_window: Option<WindowHandle<Root>>,
@@ -396,6 +397,7 @@ impl Editor {
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
+            video_render: None,
             mux_settings_open: false,
             track_settings: None,
             settings_window: None,
@@ -565,7 +567,7 @@ impl Editor {
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unsaved.is_some() || self.ass_source.is_some() {
+        if self.unsaved.is_some() || self.ass_source.is_some() || self.video_render.is_some() {
             return;
         }
         self.finish_inline(false, window, cx);
@@ -1373,9 +1375,9 @@ impl Editor {
             cx.notify();
         }
         if self
-            .media_job
+            .video_render
             .as_mut()
-            .is_some_and(media_workflows::MediaJob::changed)
+            .is_some_and(media_workflows::VideoRender::changed)
         {
             cx.notify();
         }
@@ -1907,6 +1909,14 @@ impl Editor {
             return;
         }
         let key = &event.keystroke;
+        if self.video_render.is_some() {
+            if key.key == "escape" {
+                self.dismiss_render(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.ass_source.is_some() {
             if key.key == "escape" {
                 self.close_ass_source(window, cx);
@@ -2358,6 +2368,7 @@ impl Render for Editor {
         let job_caption = self
             .media_job
             .as_ref()
+            .filter(|_| self.video_render.is_none())
             .map(media_workflows::MediaJob::caption);
         let chooser_caption = self
             .file_picker
@@ -2397,6 +2408,7 @@ impl Render for Editor {
                     && this.ass_source.is_none()
                     && this.file_picker.is_none()
                     && !this.render_settings_open
+                    && this.video_render.is_none()
                     && !this.mux_settings_open
                     && this.track_settings.is_none()
                     && !this.recovery.open
@@ -2551,6 +2563,9 @@ impl Render for Editor {
             })
             .when(self.render_settings_open, |editor| {
                 editor.child(self.render_options(corners, cx))
+            })
+            .when_some(self.video_render.as_ref(), |editor, render| {
+                editor.child(self.render_progress_dialog(render, corners, cx))
             })
             .when_some(self.cue_popup.as_ref(), |editor, popup| {
                 editor.child(

@@ -904,6 +904,8 @@ impl Editor {
     fn rotate_handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.clock.is_some()
             || self.loading
+            || self.render_settings_open
+            || self.video_render.is_some()
             || self.preview_tool != Tool::Select
             || self.inline_edit.is_some()
             || self.preview_drag.is_some()

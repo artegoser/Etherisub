@@ -232,7 +232,7 @@ impl Editor {
         }
     }
 
-    fn autosave(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
         if self.recovery.restoring {
             return;
         }
@@ -409,7 +409,12 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.recovery.restoring {
+        if self.recovery.restoring
+            || self
+                .video_render
+                .as_ref()
+                .is_some_and(super::media_workflows::VideoRender::running)
+        {
             return false;
         }
         self.finish_inline(false, window, cx);

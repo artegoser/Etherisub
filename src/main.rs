@@ -183,6 +183,7 @@ fn main() -> Result<()> {
                     quality,
                     audio: !no_audio,
                 },
+                None,
                 |_| {},
             )
         }

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use gpui::{prelude::*, *};
-use gpui_component::Sizable;
+use gpui_component::{Disableable, Sizable};
 
 use crate::subtitle_tracks::{
     self, Container, DestinationNotWritable, SubtitleFormat, Track, TrackMetadata,
@@ -12,7 +12,7 @@ use crate::video_export;
 
 use gpui_component::button::Button;
 
-use super::theme::palette;
+use super::theme::{palette, radii};
 use super::track_controls::TrackWrite;
 use super::{Editor, button, file_picker, icon, unsaved};
 
@@ -37,38 +37,40 @@ pub(super) enum TrackDestination {
 
 pub(super) struct MediaJob {
     description: &'static str,
-    render_progress: Option<Arc<AtomicU8>>,
-    last: u8,
 }
 
 impl MediaJob {
     pub(super) fn new(description: &'static str) -> Self {
-        Self {
-            description,
-            render_progress: None,
-            last: 0,
-        }
+        Self { description }
     }
 
     pub fn caption(&self) -> String {
-        self.render_progress.as_ref().map_or_else(
-            || self.description.to_owned(),
-            |progress| {
-                format!(
-                    "{} · {}%",
-                    self.description,
-                    progress.load(Ordering::Relaxed)
-                )
-            },
-        )
+        self.description.to_owned()
+    }
+}
+
+enum RenderOutcome {
+    Saved,
+    Cancelled,
+    Failed(String),
+}
+
+pub(super) struct VideoRender {
+    destination: PathBuf,
+    progress: Arc<AtomicU8>,
+    cancel: Arc<AtomicBool>,
+    outcome: Option<RenderOutcome>,
+    last_progress: u8,
+}
+
+impl VideoRender {
+    pub fn running(&self) -> bool {
+        self.outcome.is_none()
     }
 
     pub fn changed(&mut self) -> bool {
-        let now = self
-            .render_progress
-            .as_ref()
-            .map_or(0, |progress| progress.load(Ordering::Relaxed));
-        std::mem::replace(&mut self.last, now) != now
+        let progress = self.progress.load(Ordering::Relaxed);
+        std::mem::replace(&mut self.last_progress, progress) != progress
     }
 }
 
@@ -745,9 +747,133 @@ impl Editor {
             move |editor, destination, window, cx| {
                 if let Some(destination) = destination {
                     editor.export_video(project, source, destination, prefs.settings, window, cx);
+                } else {
+                    editor.render_settings_open = true;
+                    cx.notify();
                 }
             },
         );
+    }
+
+    pub(super) fn render_progress_dialog(
+        &self,
+        render: &VideoRender,
+        corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = palette(cx);
+        let progress = render.progress.load(Ordering::Relaxed);
+        let stopping = render.cancel.load(Ordering::Relaxed);
+        let (title, glyph, color) = match &render.outcome {
+            None if stopping => ("Canceling render…", "video", p.muted),
+            None => ("Rendering video", "video", p.accent_text()),
+            Some(RenderOutcome::Saved) => ("Video rendered", "check", p.accent_text()),
+            Some(RenderOutcome::Cancelled) => ("Render canceled", "video", p.muted),
+            Some(RenderOutcome::Failed(_)) => ("Couldn’t render video", "alert-triangle", p.danger),
+        };
+        let error = match &render.outcome {
+            Some(RenderOutcome::Failed(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let file = render
+            .destination
+            .file_name()
+            .unwrap_or(render.destination.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let directory = render
+            .destination
+            .parent()
+            .map(|path| path.display().to_string());
+
+        unsaved::modal_backdrop(corners).child(
+            unsaved::modal_panel(460.0, cx)
+                .id("render-progress")
+                .track_focus(&self.unsaved_focus)
+                .tab_group()
+                .tab_index(0)
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon(glyph).text_color(rgb(color)))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().truncate().child(file))
+                        .when_some(directory, |panel, directory| {
+                            panel.child(div().truncate().text_color(rgb(p.muted)).child(directory))
+                        }),
+                )
+                .when(render.running(), |panel| {
+                    panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(6.0))
+                                    .rounded(radii(cx).control)
+                                    .overflow_hidden()
+                                    .bg(rgb(p.field))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(f32::from(progress) / 100.0))
+                                            .bg(rgb(p.accent)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(40.0))
+                                    .text_right()
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("{progress}%")),
+                            ),
+                    )
+                })
+                .when_some(error, |panel, error| {
+                    panel.child(div().text_color(rgb(p.danger)).child(error))
+                })
+                .child(
+                    div().flex().justify_end().child(
+                        button(
+                            "render-progress-action",
+                            if render.running() {
+                                "Cancel render"
+                            } else {
+                                "Done"
+                            },
+                            !render.running(),
+                            cx.listener(|this, _, window, cx| this.dismiss_render(window, cx)),
+                            cx,
+                        )
+                        .disabled(render.running() && stopping),
+                    ),
+                ),
+        )
+    }
+
+    pub(super) fn dismiss_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(render) = &self.video_render {
+            if render.running() {
+                render.cancel.store(true, Ordering::Relaxed);
+            } else {
+                self.video_render = None;
+                self.focus.focus(window);
+            }
+            cx.notify();
+        }
     }
 
     fn export_video(
@@ -762,28 +888,53 @@ impl Editor {
         if self.media_job.is_some() {
             return;
         }
+        if self.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
+        self.autosave(cx);
         let progress = Arc::new(AtomicU8::new(0));
-        self.media_job = Some(MediaJob {
-            description: "Rendering video",
-            render_progress: Some(progress.clone()),
-            last: 0,
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.video_render = Some(VideoRender {
+            destination: destination.clone(),
+            progress: progress.clone(),
+            cancel: cancel.clone(),
+            outcome: None,
+            last_progress: 0,
         });
+        self.media_job = Some(MediaJob::new("Rendering video"));
+        self.unsaved_focus.focus(window);
         self.ensure_task(window, cx);
         cx.notify();
         let output = destination.clone();
         let task = cx.background_spawn(async move {
-            video_export::render(&project, &source, &output, settings, |fraction| {
-                progress.store((fraction * 100.0).round() as u8, Ordering::Relaxed);
-            })
+            video_export::render(
+                &project,
+                &source,
+                &output,
+                settings,
+                Some(&cancel),
+                |fraction| progress.store((fraction * 100.0).round() as u8, Ordering::Relaxed),
+            )
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = task.await;
             let _ = editor.update_in(cx, |editor, _, cx| {
                 editor.media_job = None;
-                match result {
-                    Ok(()) => editor.status(format!("Rendered {}", destination.display()), cx),
-                    Err(error) => editor.report(format!("{error:#}"), cx),
+                let outcome = match result {
+                    Ok(()) => {
+                        editor.status(format!("Rendered {}", destination.display()), cx);
+                        RenderOutcome::Saved
+                    }
+                    Err(error) if error.is::<video_export::Cancelled>() => {
+                        editor.status("Render canceled", cx);
+                        RenderOutcome::Cancelled
+                    }
+                    Err(error) => RenderOutcome::Failed(format!("{error:#}")),
+                };
+                if let Some(render) = &mut editor.video_render {
+                    render.outcome = Some(outcome);
                 }
+                cx.notify();
             });
         })
         .detach();
