@@ -44,6 +44,8 @@ done
 # libass is loaded at runtime, so it must also be an explicit bundler input.
 dylibbundler -b -of -x "$macos/etherisub" -x "$macos/lib/libass.9.dylib" \
     -d "$macos/lib/" -p '@executable_path/lib/' -s "$(brew --prefix)/lib"
+# dylibbundler rewrites IDs for libraries it copies, so set the ID of our input too.
+install_name_tool -id '@executable_path/lib/libass.9.dylib' "$macos/lib/libass.9.dylib"
 if otool -L "$macos/etherisub" "$macos"/lib/*.dylib | awk '/^[[:space:]]+\// && $1 !~ /^\/(usr\/lib|System\/Library)\// { print; found=1 } END { exit !found }'; then
     printf 'The app references libraries outside the bundle.\n' >&2
     exit 1
