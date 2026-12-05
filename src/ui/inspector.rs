@@ -10,18 +10,20 @@ use super::formatting::Section as FormatSection;
 use super::inspector_font::FontPicker;
 use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
+use super::selector::{Choice, Selector};
 use super::theme::{Palette, palette};
 use super::{Editor, MONO, button, button_label, icon, icon_button};
 use crate::formats::ass::{
     drawing as ass_drawing,
     inline::{self as ass_inline, Emphasis},
 };
-use crate::model::{Cue, Property, Value, parse_time, timecode};
+use crate::model::{Cue, Property, Value, formatting::Change, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
 const FORM_PADDING: f32 = 12.0;
 const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
+pub(super) const TEXT_TOOLBAR_HEIGHT: f32 = 38.0;
 const VALUE_WIDTH: f32 = 92.0;
 const KEY_BUTTON_WIDTH: f32 = 20.0;
 
@@ -153,7 +155,7 @@ pub struct Inspector {
     _subscriptions: Vec<Subscription>,
     expanded: [bool; 4],
     tab: InspectorTab,
-    pub(super) text_selection: Option<Range<usize>>,
+    text_selection: Option<(u64, Range<usize>)>,
     scroll: [ScrollHandle; InspectorTab::ALL.len()],
     thumb: ScrollThumb,
     value_drag: Option<number_input::Scrub<(Field, u64)>>,
@@ -226,7 +228,10 @@ impl Inspector {
                 &state,
                 window,
                 move |editor, state, event, window, cx| match event {
-                    InputEvent::Focus if field == Field::Text => editor.typing_text = true,
+                    InputEvent::Focus if field == Field::Text => {
+                        editor.finish_inline(false, window, cx);
+                        editor.typing_text = true;
+                    }
                     InputEvent::Blur if field == Field::Text => {
                         editor.typing_text = false;
                         editor.finish_history();
@@ -247,6 +252,16 @@ impl Inspector {
                     _ => {}
                 },
             ));
+            if field == Field::Text {
+                subscriptions.push(cx.observe_in(&state, window, |editor, input, window, cx| {
+                    if input.read(cx).focus_handle(cx).is_focused(window)
+                        && editor.inline_edit.is_none()
+                        && let Some(range) = super::text_input::selection(&input, window, cx)
+                    {
+                        editor.set_text_selection(range, window, cx);
+                    }
+                }));
+            }
         }
         let font = FontPicker::new(window, cx);
         let colors = Property::COLORS.map(|property| {
@@ -338,6 +353,7 @@ impl Inspector {
 
     pub(super) fn show_shape(&mut self, window: &mut Window, cx: &mut App) {
         self.close_colors(window, cx);
+        self.clear_selection();
         self.tab = InspectorTab::Caption;
         self.scroll[self.tab as usize].set_offset(point(px(0.0), px(0.0)));
     }
@@ -364,16 +380,14 @@ impl Inspector {
     }
 
     pub(super) fn font_family<'a>(&self, cue: &'a Cue) -> &'a str {
-        self.text_selection
-            .as_ref()
+        self.selected_text(cue)
             .map_or(cue.font.as_str(), |selection| {
                 ass_inline::font_at(cue, selection.start)
             })
     }
 
     fn value_at(&self, cue: &Cue, property: Property, time: f64) -> Value {
-        self.text_selection
-            .as_ref()
+        self.selected_text(cue)
             .filter(|_| ass_inline::supports(property))
             .map_or_else(
                 || cue.value(property, time),
@@ -386,6 +400,28 @@ impl Inspector {
             Field::Value(property) => self.value_at(cue, property, time).scalar(),
             _ => field.number(cue, time),
         }
+    }
+
+    pub(super) fn selected_text(&self, cue: &Cue) -> Option<&Range<usize>> {
+        let (id, range) = self.text_selection.as_ref()?;
+        (*id == cue.id && cue.text.get(range.clone()).is_some()).then_some(range)
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.text_selection = None;
+    }
+
+    pub(super) fn subtitle_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field(Field::Text)
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
+    pub(super) fn subtitle_caret(&self, cue: &Cue, window: &Window, cx: &App) -> Option<usize> {
+        let field = self.field(Field::Text).read(cx);
+        (self.subtitle_input_focused(window, cx) && field.text().len() == cue.text.len())
+            .then(|| field.cursor())
     }
 
     pub fn sync(
@@ -433,14 +469,80 @@ impl Inspector {
 }
 
 impl Editor {
-    pub(super) fn style_text_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.inline_input.read(cx).selection();
-        if self.inline_edit.is_some() && !selection.is_empty() {
-            self.select_inspector_tab(InspectorTab::Style, window, cx);
-            self.inspector.text_selection = Some(selection);
-            self.inspector.scroll[InspectorTab::Style as usize].set_offset(point(px(0.0), px(0.0)));
-            self.inspector.sync(self.cue(), self.time, true, window, cx);
+    fn set_text_selection(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self
+            .cue()
+            .filter(|cue| !range.is_empty() && cue.text.get(range.clone()).is_some())
+            .map(|cue| (cue.id, range));
+        if self.inspector.text_selection != selection {
+            self.inspector.text_selection = selection;
+            self.inspector
+                .sync(self.cue(), self.time, false, window, cx);
             cx.notify();
+        }
+    }
+
+    pub(super) fn select_canvas_text(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .inline_edit
+            .as_ref()
+            .is_some_and(|edit| self.selected == Some(edit.id))
+        {
+            if !range.is_empty() && self.inspector.tab != InspectorTab::Style {
+                self.select_inspector_tab(InspectorTab::Style, window, cx);
+                self.inspector.scroll[InspectorTab::Style as usize]
+                    .set_offset(point(px(0.0), px(0.0)));
+            }
+            self.set_text_selection(range, window, cx);
+        }
+    }
+
+    pub(super) fn deselect_subtitle_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_inline(false, window, cx);
+        let input = self.inspector.field(Field::Text).clone();
+        input.update(cx, |input, cx| input.unselect(window, cx));
+        self.set_text_selection(0..0, window, cx);
+    }
+
+    pub(super) fn has_selected_text(&self) -> bool {
+        self.cue()
+            .is_some_and(|cue| self.inspector.selected_text(cue).is_some())
+    }
+
+    pub(super) fn toggle_selected_emphasis(&mut self, style: Emphasis, cx: &mut Context<Self>) {
+        if let Some(range) = self
+            .cue()
+            .and_then(|cue| self.inspector.selected_text(cue))
+            .cloned()
+            && let Some(cue) = self.cue_mut()
+        {
+            style.toggle(cue, range);
+            self.note_change(cx);
+        }
+    }
+
+    fn set_font_weight(&mut self, id: u64, weight: u16, cx: &mut Context<Self>) {
+        let selection = self
+            .cue()
+            .and_then(|cue| self.inspector.selected_text(cue))
+            .cloned();
+        if let Some(cue) = self.cue_mut().filter(|cue| cue.id == id) {
+            let range = selection.unwrap_or(0..cue.text.len());
+            if range.is_empty() {
+                return;
+            }
+            ass_inline::set_font_weight(cue, range, weight);
+            self.note_change(cx);
         }
     }
 
@@ -450,7 +552,11 @@ impl Editor {
         value: Value,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(selection) = self.inspector.text_selection.clone() else {
+        let Some(selection) = self
+            .cue()
+            .and_then(|cue| self.inspector.selected_text(cue))
+            .cloned()
+        else {
             return false;
         };
         let time = self.time;
@@ -472,7 +578,10 @@ impl Editor {
     }
 
     pub(super) fn set_inspector_font(&mut self, family: &str, cx: &mut Context<Self>) {
-        let selection = self.inspector.text_selection.clone();
+        let selection = self
+            .cue()
+            .and_then(|cue| self.inspector.selected_text(cue))
+            .cloned();
         let Some(cue) = self.cue_mut() else {
             return;
         };
@@ -495,12 +604,12 @@ impl Editor {
         if self.inspector.tab != tab {
             self.color_sample = None;
             if matches!(tab, InspectorTab::Effects | InspectorTab::Layout) {
-                self.remember_formatting_position();
+                self.remember_formatting_position(window, cx);
+                self.deselect_subtitle_text(window, cx);
             }
-            if self.inspector.text_selection.is_some() {
-                self.finish_inline(false, window, cx);
-            }
-            if self.inspector.has_focus(window, cx) {
+            if self.inspector.has_focus(window, cx)
+                && !self.inspector.subtitle_input_focused(window, cx)
+            {
                 self.focus.focus(window);
             }
             self.set_font_picker_open(false, window, cx);
@@ -534,7 +643,9 @@ impl Editor {
             window,
             cx,
         ));
-        if self.inspector.text_selection.is_none()
+        if !self
+            .cue()
+            .is_some_and(|cue| self.inspector.selected_text(cue).is_some())
             && let Field::Value(property) = field
         {
             self.choose_property(property, cx);
@@ -832,38 +943,30 @@ impl Editor {
             selected.map(|cue| match tab {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
                 InspectorTab::Style => form()
-                    .when(self.inspector.text_selection.is_some(), |form| {
-                        form.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(field_label("Editing selected text", p))
-                                .child(button(
-                                    "finish-text-selection",
-                                    "Done",
-                                    false,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.finish_inline(false, window, cx);
-                                    }),
-                                    cx,
-                                )),
+                    .when(!vector, |form| {
+                        form.child(self.style_text_input(cue, cx)).child(
+                            section("Typography", p).child(self.properties(
+                                cue,
+                                if self.has_selected_text() {
+                                    &[Property::Spacing]
+                                } else {
+                                    Property::TYPE
+                                },
+                                cx,
+                            )),
                         )
                     })
-                    .when(!vector, |form| {
-                        form.child(self.typography_controls(cue, cx))
-                    })
-                    .child(self.appearance_controls(cue, cx))
-                    .children(self.formatting_section(cue, FormatSection::Text, cx)),
+                    .child(self.appearance_controls(cue, cx)),
                 InspectorTab::Layout => form()
                     .child(self.placement_controls(cue, cx))
                     .child(self.margin_controls(cue, cx))
                     .child(self.clipping_controls(cue, cx))
                     .children(self.formatting_section(cue, FormatSection::Layout, cx)),
                 InspectorTab::Effects => form()
-                    .children(self.formatting_section(cue, FormatSection::Animation, cx))
-                    .child(self.motion_controls(cue, cx)),
+                    .child(self.quick_fade(cue, cx))
+                    .children(self.karaoke_controls(cue, cx))
+                    .child(self.motion_controls(cue, cx))
+                    .children(self.formatting_section(cue, FormatSection::Animation, cx)),
             })
         };
         let content = if let Some(fields) = fields {
@@ -989,6 +1092,70 @@ impl Editor {
             })
     }
 
+    fn subtitle_text_input(&self, cue: u64, split: bool, cx: &Context<Self>) -> Div {
+        super::text_input::unicode_word_selection(div(), self.inspector.field(Field::Text))
+            .key_context("SubtitleCaption")
+            .on_action(|_: &FocusNextField, window, _| window.focus_next())
+            .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
+            .when(split, |field| {
+                super::text_input::split_on_input_click(
+                    field,
+                    self.inspector.field(Field::Text),
+                    cx.entity().downgrade(),
+                    cue,
+                )
+            })
+            .child(self.inspector.input(Field::Text).h(px(100.0)))
+    }
+
+    fn style_text_input(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let selection = self
+            .inspector
+            .selected_text(cue)
+            .and_then(|range| cue.text.get(range.clone()));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(24.0))
+                    .child(section_title("Subtitle text", p))
+                    .when(selection.is_some(), |row| {
+                        row.child(icon_button(
+                            "clear-text-selection",
+                            "x",
+                            "Clear text selection",
+                            false,
+                            true,
+                            cx.listener(|editor, _, window, cx| {
+                                editor.deselect_subtitle_text(window, cx)
+                            }),
+                            cx,
+                        ))
+                    }),
+            )
+            .child(self.subtitle_text_input(cue.id, false, cx))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(rgb(if selection.is_some() {
+                        p.accent_text()
+                    } else {
+                        p.muted
+                    }))
+                    .child(selection.map_or_else(
+                        || "Styling whole cue".to_owned(),
+                        |text| format!("Selected text · {}", text.replace(['\n', '\r'], " ")),
+                    )),
+            )
+    }
+
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let id = cue.id;
@@ -1020,27 +1187,11 @@ impl Editor {
                 .flex_col()
                 .gap(px(8.0))
                 .child(section_title("Subtitle text", p))
-                .child(
-                    super::text_input::unicode_word_selection(
-                        div(),
-                        self.inspector.field(Field::Text),
-                    )
-                    .key_context("SubtitleCaption")
-                    .on_action(|_: &FocusNextField, window, _| window.focus_next())
-                    .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
-                    .when(
-                        self.preview_tool == super::vector_preview::Tool::Split,
-                        |field| {
-                            super::text_input::split_on_input_click(
-                                field,
-                                self.inspector.field(Field::Text),
-                                cx.entity().downgrade(),
-                                id,
-                            )
-                        },
-                    )
-                    .child(self.inspector.input(Field::Text).h(px(100.0))),
-                )
+                .child(self.subtitle_text_input(
+                    id,
+                    self.preview_tool == super::vector_preview::Tool::Split,
+                    cx,
+                ))
         };
         form()
             .child(content)
@@ -1316,10 +1467,21 @@ impl Editor {
         }
     }
 
-    fn typography_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
-        use Property::{Size, Spacing};
-
+    pub(super) fn text_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .flex_none()
+            .h(px(TEXT_TOOLBAR_HEIGHT))
+            .bg(rgb(p.panel))
+            .border_b_1()
+            .border_color(rgb(p.line));
+        let Some(cue) = self.cue().filter(|cue| !ass_drawing::is_drawing(cue)) else {
+            return toolbar.child(field_label("Select a subtitle to style it", p));
+        };
         let emphasis = |style: Emphasis,
                         label,
                         active,
@@ -1327,13 +1489,21 @@ impl Editor {
                         cx: &mut Context<Self>| {
             let active = self
                 .inspector
-                .text_selection
-                .as_ref()
+                .selected_text(cue)
                 .map_or(active, |selection| style.active(cue, selection.start));
             choice_button(style.name().1, label, active, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    if this.inspector.text_selection.is_some() {
-                        this.style_inline_selection(style, cx);
+                    if this.has_selected_text() {
+                        this.toggle_selected_emphasis(style, cx);
+                    } else if matches!(style, Emphasis::Bold)
+                        && let Some(cue) = this.cue().filter(|cue| !cue.text.is_empty())
+                    {
+                        let weight = if Emphasis::Bold.active(cue, 0) {
+                            400
+                        } else {
+                            700
+                        };
+                        this.set_font_weight(cue.id, weight, cx);
                     } else if let Some(cue) = this.cue_mut() {
                         let value = field(cue);
                         *value = !*value;
@@ -1342,14 +1512,68 @@ impl Editor {
                 },
             ))
         };
-        section("Typography", p)
+        let id = cue.id;
+        let start = self
+            .inspector
+            .selected_text(cue)
+            .map_or(0, |range| range.start);
+        let weight = ass_inline::font_weight_at(cue, start);
+        let mut weights = [
+            (100, "Thin"),
+            (200, "Extra light"),
+            (300, "Light"),
+            (400, "Regular"),
+            (500, "Medium"),
+            (600, "Semibold"),
+            (700, "Bold"),
+            (800, "Extra bold"),
+            (900, "Black"),
+        ]
+        .map(|(value, label)| Choice::new(value, label))
+        .to_vec();
+        if !(100..=900).contains(&weight) || !weight.is_multiple_of(100) {
+            weights.push(Choice::new(weight, weight.to_string()));
+        }
+        let separator = || div().w(px(1.0)).h(px(20.0)).flex_none().bg(rgb(p.line));
+        let alignment = cue_alignment(cue);
+        let horizontal = (alignment / 3) * 3;
+        toolbar
             .child(
-                self.inspector
-                    .font
-                    .view(self.inspector.font_family(cue), cx),
+                div().w(px(180.0)).flex_none().child(
+                    self.inspector
+                        .font
+                        .view(self.inspector.font_family(cue), cx),
+                ),
             )
+            .child(
+                Selector::new(
+                    "subtitle-font-weight",
+                    "Regular",
+                    cx.entity().downgrade(),
+                    move |weight, editor, _, cx| {
+                        editor.set_font_weight(id, weight, cx);
+                    },
+                )
+                .width(px(126.0))
+                .group("", weights)
+                .selected(Some(weight))
+                .disabled(cue.text.is_empty()),
+            )
+            .child(
+                div().w(px(82.0)).flex_none().child(
+                    self.numeric_field(Field::Value(Property::Size), "toolbar-font-size", cx)
+                        .h(px(26.0)),
+                ),
+            )
+            .child(separator())
             .child(div().flex().items_center().gap(px(4.0)).children([
-                emphasis(Emphasis::Bold, "Bold", cue.bold, |cue| &mut cue.bold, cx),
+                emphasis(
+                    Emphasis::Bold,
+                    "Bold",
+                    weight >= 600,
+                    |cue| &mut cue.bold,
+                    cx,
+                ),
                 emphasis(
                     Emphasis::Italic,
                     "Italic",
@@ -1372,7 +1596,23 @@ impl Editor {
                     cx,
                 ),
             ]))
-            .child(self.properties(cue, &[Size, Spacing], cx))
+            .child(separator())
+            .child(
+                div()
+                    .w(px(92.0))
+                    .flex_none()
+                    .child(self.inspector.colors[0].clone()),
+            )
+            .child(separator())
+            .child(self.alignment_buttons(
+                alignment,
+                [
+                    ("align-left", "Align cue left", horizontal),
+                    ("align-center", "Center cue text", horizontal + 1),
+                    ("align-right", "Align cue right", horizontal + 2),
+                ],
+                cx,
+            ))
     }
 
     fn appearance_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
@@ -1391,7 +1631,15 @@ impl Editor {
         .when(!vector, |section| {
             section.border_t_1().border_color(rgb(p.line)).pt(px(12.0))
         })
-        .child(self.properties(cue, &[FillColor, StrokeColor, Outline, Opacity], cx))
+        .child(self.properties(
+            cue,
+            if self.has_selected_text() {
+                &[StrokeColor, Outline, Opacity]
+            } else {
+                &[FillColor, StrokeColor, Outline, Opacity]
+            },
+            cx,
+        ))
         .child(
             self.details(Details::Appearance, "Fill, stroke & shadow", cx, |cx| {
                 div()
@@ -1440,7 +1688,7 @@ impl Editor {
     fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let vector = ass_drawing::is_drawing(cue);
-        let alignment = cue.layout.alignment.clamp(1, 9) - 1;
+        let alignment = cue_alignment(cue);
         let horizontal = (alignment / 3) * 3;
         let vertical = alignment % 3;
         section("Placement", p)
@@ -1714,6 +1962,16 @@ impl Editor {
                     move |this, _, _, cx| {
                         if let Some(cue) = this.cue_mut() {
                             cue.layout.alignment = value + 1;
+                            for change in cue
+                                .layout
+                                .formatting
+                                .iter_mut()
+                                .flat_map(|block| &mut block.changes)
+                            {
+                                if let Change::Alignment(alignment) = change {
+                                    *alignment = value + 1;
+                                }
+                            }
                             this.note_change(cx);
                         }
                     },
@@ -1769,7 +2027,7 @@ impl Editor {
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = palette(cx);
-        let selection = self.inspector.text_selection.is_some();
+        let selection = self.inspector.selected_text(cue).is_some();
         let active = !selection && self.property == property;
         let playing = !self.show_playhead_keys();
         let key_here = !playing && self.key_at_frame(property, self.time).is_some();
@@ -1788,7 +2046,25 @@ impl Editor {
                 .disabled(!enabled)
                 .tooltip(label)
         };
-        let input = if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
+        let in_toolbar = !ass_drawing::is_drawing(cue)
+            && matches!(property, Property::Size | Property::FillColor);
+        let input = if in_toolbar {
+            let value = self.inspector.value_at(cue, property, self.time);
+            let value = if property.is_color() {
+                let [r, g, b] = value.rgb();
+                format!("#{r:02X}{g:02X}{b:02X}")
+            } else {
+                self.inspector
+                    .number(Field::Value(property))
+                    .format
+                    .format(value.scalar())
+            };
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(p.muted))
+                .child(value)
+                .into_any_element()
+        } else if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
             self.inspector.colors[index].clone().into_any_element()
         } else {
             self.numeric_field(
@@ -1912,6 +2188,20 @@ impl Editor {
                 )
             })
     }
+}
+
+fn cue_alignment(cue: &Cue) -> u8 {
+    let alignment = cue
+        .layout
+        .formatting
+        .iter()
+        .flat_map(|block| &block.changes)
+        .find_map(|change| match change {
+            Change::Alignment(value) => Some(*value),
+            _ => None,
+        })
+        .unwrap_or(cue.layout.alignment);
+    alignment.clamp(1, 9) - 1
 }
 
 fn labeled_group(label: &'static str, p: Palette) -> Div {

@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Entity, EntityInputHandler, Focusable, InteractiveElement, Modifiers, MouseButton, WeakEntity,
+    App, Entity, EntityInputHandler, Focusable, InteractiveElement, Modifiers, MouseButton,
+    WeakEntity, Window,
 };
 use gpui_component::input::{InputState, RopeExt, SelectToNextWordEnd};
 use unicode_segmentation::UnicodeSegmentation;
@@ -35,6 +36,18 @@ pub(super) fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
     text.unicode_word_indices()
         .map(|(start, word)| start..start + word.len())
         .find(|word| word.contains(&at))
+}
+
+pub(super) fn selection(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Range<usize>> {
+    input.update(cx, |input, cx| {
+        let range = input.selected_text_range(false, window, cx)?.range;
+        let rope = input.text();
+        Some(rope.offset_utf16_to_offset(range.start)..rope.offset_utf16_to_offset(range.end))
+    })
 }
 
 pub(super) fn unicode_word_selection<E: InteractiveElement>(

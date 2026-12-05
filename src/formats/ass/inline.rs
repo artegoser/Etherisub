@@ -35,6 +35,9 @@ impl Emphasis {
     }
 
     fn at(self, cue: &Cue, character: usize) -> bool {
+        if matches!(self, Self::Bold) {
+            return weight_at(cue, character) >= 600;
+        }
         let base = self.base(cue);
         tags_iter(&formatting_at(cue, character)).fold(base, |active, (name, value)| {
             if name == self.name().0 {
@@ -52,10 +55,14 @@ impl Emphasis {
     }
 
     pub fn toggle(self, cue: &mut Cue, bytes: Range<usize>) {
-        if bytes.is_empty() {
+        if bytes.is_empty() || cue.text.get(bytes.clone()).is_none() {
             return;
         }
         let apply_value = !self.active(cue, bytes.start);
+        if matches!(self, Self::Bold) {
+            set_font_weight(cue, bytes, if apply_value { 700 } else { 400 });
+            return;
+        }
         let restore = self.active(cue, bytes.end);
         let name = self.name().0;
         apply(
@@ -66,6 +73,34 @@ impl Emphasis {
             format!(r"\{name}{}", u8::from(restore)),
         );
     }
+}
+
+fn weight_at(cue: &Cue, character: usize) -> u16 {
+    let base = if cue.bold { 700 } else { 400 };
+    tags_iter(&formatting_at(cue, character)).fold(base, |weight, (tag, value)| match tag {
+        "b" => match value.trim().parse::<u16>() {
+            Ok(0) => 400,
+            Ok(1) => 700,
+            Ok(value) => value,
+            Err(_) if value.trim().is_empty() => base,
+            Err(_) => weight,
+        },
+        "r" => base,
+        _ => weight,
+    })
+}
+
+pub fn font_weight_at(cue: &Cue, byte: usize) -> u16 {
+    weight_at(cue, cue.text[..byte].chars().count())
+}
+
+pub fn set_font_weight(cue: &mut Cue, bytes: Range<usize>, weight: u16) {
+    if bytes.is_empty() || cue.text.get(bytes.clone()).is_none() {
+        return;
+    }
+    let code = |weight| format!(r"\b{weight}");
+    let restore = font_weight_at(cue, bytes.end);
+    apply(cue, bytes, |tag| tag == "b", code(weight), code(restore));
 }
 
 fn apply(
@@ -96,19 +131,48 @@ fn apply(
         };
         let formatting = &mut cue.layout.formatting;
         let from = formatting.partition_point(|block| block.character <= start);
-        formatting.insert(
-            from,
-            FormatChange {
-                character: start,
-                changes: replacement.clone(),
-            },
-        );
+        let replace_latest = |changes: &mut [Change]| {
+            // Repeated clicks and scrubs on the same range update the effective value.
+            if let ([next], Some(last)) = (replacement.as_slice(), changes.last_mut()) {
+                let same = match (&*last, next) {
+                    (
+                        Change::Property { property: a, .. },
+                        Change::Property { property: b, .. },
+                    ) => a == b,
+                    (Change::Font(_), Change::Font(_))
+                    | (Change::FontWeight(_), Change::FontWeight(_))
+                    | (Change::Italic(_), Change::Italic(_))
+                    | (Change::Underline(_), Change::Underline(_))
+                    | (Change::Strikethrough(_), Change::Strikethrough(_)) => true,
+                    _ => false,
+                };
+                if same {
+                    *last = next.clone();
+                    return true;
+                }
+            }
+            false
+        };
+        let mut next = from;
+        if !(from > 0
+            && formatting[from - 1].character == start
+            && replace_latest(&mut formatting[from - 1].changes))
+        {
+            formatting.insert(
+                from,
+                FormatChange {
+                    character: start,
+                    changes: replacement.clone(),
+                },
+            );
+            next += 1;
+        }
         for block in formatting
             .iter_mut()
-            .skip(from + 1)
+            .skip(next)
             .take_while(|block| block.character < end)
         {
-            if block.changes.iter().any(&mut changes_style) {
+            if block.changes.iter().any(&mut changes_style) && !replace_latest(&mut block.changes) {
                 block.changes.extend(replacement.iter().cloned());
             }
         }
@@ -434,6 +498,21 @@ fn effective_outline(cue: &Cue, byte: usize, channel: Property, time: f64) -> f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weight_edits_keep_the_exact_weight_after_the_selection() {
+        let mut cue = Cue::new(1, 0.0, 1.0, "αβγ");
+        set_font_weight(&mut cue, 0.."αβγ".len(), 650);
+        let selection = "α".len().."αβ".len();
+        Emphasis::Bold.toggle(&mut cue, selection.clone());
+        assert_eq!(font_weight_at(&cue, selection.start), 400);
+        assert_eq!(font_weight_at(&cue, selection.end), 650);
+        let count = cue.layout.formatting.len();
+        set_font_weight(&mut cue, selection.clone(), 500);
+        assert_eq!(cue.layout.formatting.len(), count);
+        assert_eq!(font_weight_at(&cue, selection.start), 500);
+        assert_eq!(font_weight_at(&cue, selection.end), 650);
+    }
 
     #[test]
     fn font_and_paint_restore_at_the_selection_boundary() {

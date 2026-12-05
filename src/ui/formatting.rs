@@ -1,16 +1,15 @@
 mod controls;
+mod karaoke;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
     Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::model::{
     Cue, Property, Value,
-    formatting::{Change, FormatChange, Highlight, MotionEffect},
-    vector::{Kind, Shape},
+    formatting::{Change, FormatChange, MotionEffect},
 };
 
 use super::{
@@ -121,6 +120,7 @@ pub(super) struct FormattingEditor {
     selected: Option<Address>,
     point: Option<(Address, (usize, usize))>,
     target: Option<(Address, usize)>,
+    karaoke: Option<(u64, usize)>,
 }
 
 pub(super) enum ColorSample {
@@ -130,19 +130,9 @@ pub(super) enum ColorSample {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Add {
-    Fade,
-    Envelope,
-    Transition,
-    Highlight,
-    Move,
     Clip,
-    Graphic,
     Property,
-    ResetProperty,
-    Weight,
     FontScale,
-    Encoding,
-    ResetStyle,
 }
 
 impl Add {
@@ -150,73 +140,23 @@ impl Add {
 
     fn presentation(self) -> (&'static str, &'static str) {
         match self {
-            Self::Fade => ("Fade in / out", "chart-line"),
-            Self::Envelope => ("Opacity envelope", "wave-sine"),
-            Self::Transition => ("Transition", "keyframe"),
-            Self::Highlight => ("Karaoke", "underline"),
-            Self::Move => ("Move between points", "arrows-move"),
             Self::Clip => ("Rectangular clip", "square"),
-            Self::Graphic => ("Inline drawing", "polygon"),
             Self::Property => ("Style property", "adjustments"),
-            Self::ResetProperty => ("Reset property", "repeat"),
-            Self::Weight => ("Font weight", "bold"),
             Self::FontScale => ("Relative font size", "typography"),
-            Self::Encoding => ("Font encoding", "file-text"),
-            Self::ResetStyle => ("Reset style", "repeat"),
         }
     }
 
     fn make(self, cue: &Cue, canvas: [f64; 2], local: f64) -> Change {
-        let duration = cue.end - cue.start;
-        let point = [
-            cue.sample(Property::X, cue.start + local) * canvas[0],
-            cue.sample(Property::Y, cue.start + local) * canvas[1],
-        ];
-        let fade = (duration * 0.25).min(0.25);
         match self {
-            Self::Fade => Change::Fade {
-                enter: fade,
-                exit: fade,
-            },
-            Self::Envelope => Change::OpacityEnvelope {
-                values: [0.0, 1.0, 0.0],
-                times: [0.0, fade, duration - fade, duration],
-            },
-            Self::Transition => Change::Transition {
-                interval: Some([local.min(duration * 0.9), duration]),
-                exponent: 1.0,
-                target: vec![Change::Property {
-                    property: Property::FillOpacity,
-                    value: Value::Scalar(0.5),
-                }],
-            },
-            Self::Highlight => Change::Highlight {
-                mode: Highlight::Sweep,
-                duration: duration.min(0.25),
-            },
-            Self::Move => Change::Motion {
-                start: point,
-                end: [point[0] + canvas[0] * 0.1, point[1]],
-                interval: None,
-            },
             Self::Clip => Change::RectangleClip {
                 bounds: [0.0, 0.0, canvas[0], canvas[1]],
                 inverse: false,
             },
-            Self::Graphic => Change::Graphic(Shape::primitive(
-                Kind::Rectangle,
-                canvas[0] * 0.04,
-                canvas[0] * 0.04,
-            )),
             Self::Property => Change::Property {
                 property: Property::Size,
                 value: cue.value(Property::Size, cue.start + local),
             },
-            Self::ResetProperty => Change::ResetProperty(Property::Size),
-            Self::Weight => Change::FontWeight(if cue.bold { 700 } else { 400 }),
             Self::FontScale => Change::FontSizeFactor(1.15),
-            Self::Encoding => Change::Encoding(1),
-            Self::ResetStyle => Change::ResetStyle(None),
         }
     }
 
@@ -238,62 +178,49 @@ fn change_label(change: &Change) -> &'static str {
 fn change_presentation(change: &Change) -> (&'static str, &'static str) {
     match change {
         Change::Property { property, .. } => (property.label(), "adjustments"),
-        Change::ResetProperty(_) => Add::ResetProperty.presentation(),
+        Change::ResetProperty(_) => ("Reset property", "repeat"),
         Change::Font(_) => ("Font family", "typography"),
-        Change::FontWeight(_) => Add::Weight.presentation(),
+        Change::FontWeight(_) => ("Font weight", "bold"),
         Change::Italic(_) => ("Italic", "italic"),
         Change::Underline(_) => ("Underline", "underline"),
         Change::Strikethrough(_) => ("Strikethrough", "strikethrough"),
         Change::FontSizeFactor(_) => Add::FontScale.presentation(),
-        Change::Encoding(_) => Add::Encoding.presentation(),
-        Change::ResetStyle(_) => Add::ResetStyle.presentation(),
+        Change::Encoding(_) => ("Font encoding", "file-text"),
+        Change::ResetStyle(_) => ("Reset style", "repeat"),
         Change::Alignment(_) => ("Alignment", "align-center"),
         Change::Wrapping(_) => ("Wrapping", "list-details"),
         Change::Position(_) => ("Position", "arrows-move"),
         Change::Origin(_) => ("Rotation origin", "focus-2"),
-        Change::Motion { .. } => Add::Move.presentation(),
+        Change::Motion { .. } => ("Move between points", "arrows-move"),
         Change::RectangleClip { .. } => Add::Clip.presentation(),
         Change::Mask(_) => ("Vector mask", "polygon"),
-        Change::Graphic(_) => Add::Graphic.presentation(),
-        Change::Fade { .. } => Add::Fade.presentation(),
-        Change::OpacityEnvelope { .. } => Add::Envelope.presentation(),
-        Change::Transition { .. } => Add::Transition.presentation(),
-        Change::Highlight { .. } => Add::Highlight.presentation(),
+        Change::Graphic(_) => ("Inline drawing", "polygon"),
+        Change::Fade { .. } => ("Fade in / out", "chart-line"),
+        Change::OpacityEnvelope { .. } => ("Opacity envelope", "wave-sine"),
+        Change::Transition { .. } => ("Transition", "keyframe"),
+        Change::Highlight { .. } => ("Karaoke", "underline"),
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Animation,
-    Text,
     Layout,
 }
 
 impl Section {
-    fn for_change(change: &Change) -> Self {
+    fn for_change(change: &Change) -> Option<Self> {
         match change {
-            Change::Fade { .. }
-            | Change::OpacityEnvelope { .. }
-            | Change::Transition { .. }
-            | Change::Highlight { .. }
-            | Change::Motion { .. } => Self::Animation,
+            Change::OpacityEnvelope { .. } | Change::Transition { .. } | Change::Motion { .. } => {
+                Some(Self::Animation)
+            }
             Change::Position(_)
             | Change::Origin(_)
-            | Change::Alignment(_)
             | Change::Wrapping(_)
             | Change::RectangleClip { .. }
             | Change::Mask(_)
-            | Change::Graphic(_) => Self::Layout,
-            Change::Property { .. }
-            | Change::ResetProperty(_)
-            | Change::Font(_)
-            | Change::FontWeight(_)
-            | Change::Italic(_)
-            | Change::Underline(_)
-            | Change::Strikethrough(_)
-            | Change::FontSizeFactor(_)
-            | Change::Encoding(_)
-            | Change::ResetStyle(_) => Self::Text,
+            | Change::Graphic(_) => Some(Self::Layout),
+            _ => None,
         }
     }
 }
@@ -390,42 +317,21 @@ fn insert(cue: &mut Cue, character: usize, change: Change) -> Address {
 }
 
 impl Editor {
-    pub(super) fn remember_formatting_position(&mut self) {
-        let selection = self.inspector.text_selection.as_ref();
+    pub(super) fn remember_formatting_position(&mut self, window: &Window, cx: &App) {
         self.formatting_editor.anchor = self.cue().and_then(|cue| {
-            let selection = selection?;
-            Some((cue.id, cue.text.get(..selection.start)?.chars().count()))
+            let byte = self
+                .inspector
+                .selected_text(cue)
+                .map(|selection| selection.start)
+                .or_else(|| self.inspector.subtitle_caret(cue, window, cx))
+                .or_else(|| {
+                    self.inline_edit
+                        .as_ref()
+                        .filter(|edit| edit.id == cue.id)
+                        .map(|_| self.inline_input.read(cx).split_index())
+                })?;
+            Some((cue.id, cue.text.get(..byte)?.chars().count()))
         });
-    }
-    fn formatting_position(&self, id: u64) -> Option<usize> {
-        let cue = self.cue().filter(|cue| cue.id == id)?;
-        self.inspector
-            .text_selection
-            .as_ref()
-            .and_then(|selection| cue.text.get(..selection.start))
-            .map(|prefix| prefix.chars().count())
-            .or_else(|| {
-                self.formatting_editor
-                    .anchor
-                    .filter(|(cue_id, _)| *cue_id == id)
-                    .map(|(_, index)| index.min(cue.text.chars().count()))
-            })
-    }
-
-    fn add_format_change(&mut self, kind: Add, id: u64, cx: &mut Context<Self>) {
-        let canvas = [
-            f64::from(self.project.width),
-            f64::from(self.project.height),
-        ];
-        let time = self.time;
-        let position = self.formatting_position(id);
-        let Some(cue) = self.cue_mut().filter(|cue| cue.id == id) else {
-            return;
-        };
-        let character = position.unwrap_or(0);
-        let change = kind.make(cue, canvas, cue.local(time).clamp(0.0, cue.end - cue.start));
-        self.formatting_editor.selected = Some(insert(cue, character, change));
-        self.note_change(cx);
     }
 
     fn remove_format_change(&mut self, address: &Address, cx: &mut Context<Self>) {
@@ -506,67 +412,17 @@ impl Editor {
                         )
                     })
             })
-            .filter(|(_, _, change)| Section::for_change(change) == section)
+            .filter(|(_, _, change)| Section::for_change(change) == Some(section))
             .collect::<Vec<_>>();
-        let selected = list
+        let (address, character, change) = list
             .iter()
             .find(|(address, _, _)| self.formatting_editor.selected.as_ref() == Some(address))
-            .or_else(|| list.first());
-        let can_add = section == Section::Animation || cue.shape.is_none();
-        if !can_add && list.is_empty() {
-            return None;
-        }
-        let (heading, glyph, action) = match section {
-            Section::Animation => ("Animation & timing", "keyframe", "Add effect"),
-            Section::Text => ("Text overrides", "typography", "Add text override"),
-            Section::Layout => ("Layout overrides", "adjustments", "Add inline drawing"),
+            .or_else(|| list.first())?;
+        let (heading, glyph) = match section {
+            Section::Animation => ("Existing animation", "keyframe"),
+            Section::Layout => ("Layout overrides", "adjustments"),
         };
-        let add = Selector::new(
-            "add-format-change",
-            action,
-            cx.entity().downgrade(),
-            move |kind, editor, _, cx| editor.add_format_change(kind, id, cx),
-        )
-        .menu_width(px(276.0))
-        .icon("plus");
-        let mut form = effect_section(heading, glyph, section != Section::Animation, p).when(
-            can_add,
-            |form| match section {
-                Section::Animation => form.child(
-                    add.group("Opacity", Add::choices([Add::Fade, Add::Envelope]))
-                        .group("Animation", Add::choices([Add::Transition, Add::Move]))
-                        .group("Text timing", Add::choices([Add::Highlight])),
-                ),
-                Section::Text => form.child(
-                    add.group(
-                        "Typography",
-                        Add::choices([Add::Weight, Add::FontScale, Add::Encoding]),
-                    )
-                    .group("Reset", Add::choices([Add::ResetProperty, Add::ResetStyle])),
-                ),
-                Section::Layout => form.child(
-                    icon_button(
-                        "add-inline-drawing",
-                        "plus",
-                        action,
-                        false,
-                        false,
-                        cx.listener(move |editor, _, _, cx| {
-                            editor.add_format_change(Add::Graphic, id, cx);
-                        }),
-                        cx,
-                    )
-                    .w_full()
-                    .justify_start()
-                    .px(px(8.0))
-                    .border_1()
-                    .border_color(rgb(p.line)),
-                ),
-            },
-        );
-        let Some((address, character, change)) = selected else {
-            return Some(form);
-        };
+        let mut form = effect_section(heading, glyph, true, p);
         let list_view = div()
             .id("formatting-list")
             .flex()
@@ -664,82 +520,98 @@ impl Editor {
                     )),
             )
             .child(controls::Controls::new(address.clone(), cue, self, cx).view(change, cx));
-        if cue.shape.is_none() && cue_wide(change).is_none() {
-            form = form.child(self.effect_text_position(cue, address, *character, cx));
+        if cue.shape.is_none()
+            && cue_wide(change).is_none()
+            && let Some((id, at)) = self.formatting_editor.anchor
+            && cue.id == id
+            && at != *character
+        {
+            let address = address.clone();
+            form = form.child(icon_button(
+                "move-inline-change",
+                "focus-2",
+                "Move to text cursor",
+                false,
+                false,
+                cx.listener(move |editor, _, _, cx| {
+                    editor.set_format_position(&address, at, cx);
+                }),
+                cx,
+            ));
         }
         Some(form)
     }
 
-    fn effect_text_position(
-        &self,
-        cue: &Cue,
-        address: &Address,
-        character: usize,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let edit = address.clone();
-        let position = address.clone();
-        let mut choices = Vec::new();
-        let mut offset = 0;
-        for word in cue.text.split_word_bounds() {
-            if !word.trim().is_empty() {
-                choices.push(Choice::new(offset, format!("Before {word}")));
-            }
-            offset += word.chars().count();
-        }
-        let caret = self.formatting_position(cue.id);
-        let address = address.clone();
-        effect_section("Text position", "typography", true, palette(cx))
-            .child(
-                value_field::row()
-                    .child(ValueField::number(
-                        address.key("character"),
-                        "Character offset",
-                        character as f64,
-                        "chars",
-                        0,
+    pub(super) fn quick_fade(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let fade = cue
+            .layout
+            .formatting
+            .iter()
+            .enumerate()
+            .find_map(|(block, markup)| {
+                markup
+                    .changes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, change)| match change {
+                        Change::Fade { enter, exit } => {
+                            Some((Address::root(cue.id, block, index), [*enter, *exit]))
+                        }
+                        _ => None,
+                    })
+            });
+        let id = cue.id;
+        let values = fade.as_ref().map_or([0.0, 0.0], |(_, values)| *values);
+        effect_section("Quick fade", "chart-line", false, palette(cx)).child(
+            value_field::row().children(["Fade in", "Fade out"].into_iter().enumerate().map(
+                |(index, label)| {
+                    let address = fade.as_ref().map(|(address, _)| address.clone());
+                    ValueField::number(
+                        format!("quick-fade-{id}-{index}"),
+                        label,
+                        values[index],
+                        "s",
+                        3,
                         cx,
                         move |value, editor, _, cx| {
-                            value >= 0.0 && editor.set_format_position(&edit, value as usize, cx)
+                            let Some(cue) = editor.cue().filter(|cue| cue.id == id) else {
+                                return false;
+                            };
+                            if !(0.0..=(cue.end - cue.start - values[1 - index]).max(values[index]))
+                                .contains(&value)
+                            {
+                                return false;
+                            }
+                            if value == values[index] {
+                                return true;
+                            }
+                            if let Some(address) = &address {
+                                if value == 0.0 && values[1 - index] == 0.0 {
+                                    editor.remove_format_change(address, cx);
+                                    return true;
+                                }
+                                address.edit(editor, cx, |change| {
+                                    let Change::Fade { enter, exit } = change else {
+                                        return false;
+                                    };
+                                    *[enter, exit][index] = value;
+                                    true
+                                })
+                            } else if let Some(cue) = editor.cue_mut() {
+                                let mut values = [0.0, 0.0];
+                                values[index] = value;
+                                let [enter, exit] = values;
+                                insert(cue, 0, Change::Fade { enter, exit });
+                                editor.note_change(cx);
+                                true
+                            } else {
+                                false
+                            }
                         },
-                    ))
-                    .when(!choices.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(value_field::label("Word boundary", cx))
-                                .child(
-                                    Selector::new(
-                                        "format-text-boundary",
-                                        "Choose a word",
-                                        cx.entity().downgrade(),
-                                        move |character, editor, _, cx| {
-                                            editor.set_format_position(&position, character, cx);
-                                        },
-                                    )
-                                    .group("", choices)
-                                    .selected(Some(character)),
-                                ),
-                        )
-                    }),
-            )
-            .when_some(caret, |group, caret| {
-                group.child(div().flex().child(icon_button(
-                    "format-use-selection",
-                    "focus-2",
-                    "Use text selection",
-                    false,
-                    false,
-                    cx.listener(move |editor, _, _, cx| {
-                        editor.set_format_position(&address, caret, cx);
-                    }),
-                    cx,
-                )))
-            })
+                    )
+                },
+            )),
+        )
     }
 
     pub(super) fn motion_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {

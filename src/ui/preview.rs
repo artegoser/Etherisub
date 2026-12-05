@@ -10,7 +10,7 @@ use super::scrolling::ScrollThumb;
 use super::theme::{mix, palette, radii};
 use super::vector_preview::{Shape as VectorShape, ShapeControls, Tool};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
-use crate::formats::ass::{drawing as ass_drawing, inline::Emphasis};
+use crate::formats::ass::drawing as ass_drawing;
 use crate::model::vector::Kind;
 use crate::model::{Cue, Project, Track, horizontal_anchor};
 
@@ -940,9 +940,6 @@ impl Editor {
                 .size_full(),
             )
             .when_some(inline, |preview, editor| preview.child(editor))
-            .when(show_selection, |preview| {
-                preview.child(self.inline_format_bar(cx))
-            })
             .when(!empty && !loading, |preview| {
                 preview.child(self.preview_controls(cx))
             })
@@ -1148,77 +1145,6 @@ impl Editor {
         self.note_change(cx);
         self.inspector.sync(self.cue(), self.time, true, window, cx);
         true
-    }
-
-    fn inline_format_bar(&self, cx: &mut Context<Self>) -> Div {
-        let p = palette(cx);
-        let start = self.inline_input.read(cx).selection().start;
-        div()
-            .absolute()
-            .top(px(10.0))
-            .left(px(10.0))
-            .flex()
-            .gap(px(3.0))
-            .p(px(3.0))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded(radii(cx).control)
-            .bg(rgb(p.panel))
-            .occlude()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .children(
-                [
-                    (Emphasis::Bold, "selection-bold", "Bold selected text"),
-                    (
-                        Emphasis::Italic,
-                        "selection-italic",
-                        "Italicize selected text",
-                    ),
-                    (
-                        Emphasis::Underline,
-                        "selection-underline",
-                        "Underline selected text",
-                    ),
-                    (
-                        Emphasis::Strike,
-                        "selection-strike",
-                        "Strike through selected text",
-                    ),
-                ]
-                .map(|(style, id, label)| {
-                    icon_button(
-                        id,
-                        style.name().1,
-                        label,
-                        self.cue().is_some_and(|cue| style.active(cue, start)),
-                        true,
-                        cx.listener(move |this, _, _, cx| this.style_inline_selection(style, cx)),
-                        cx,
-                    )
-                }),
-            )
-            .child(icon_button(
-                "style-selection",
-                "adjustments",
-                "Style selection",
-                self.inspector.text_selection.is_some(),
-                false,
-                cx.listener(|this, _, window, cx| this.style_text_selection(window, cx)),
-                cx,
-            ))
-    }
-
-    pub(super) fn style_inline_selection(&mut self, style: Emphasis, cx: &mut Context<Self>) {
-        let Some(id) = self.inline_edit.as_ref().map(|edit| edit.id) else {
-            return;
-        };
-        let range = self.inline_input.read(cx).selection();
-        if !range.is_empty()
-            && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id)
-        {
-            style.toggle(cue, range);
-            self.note_change(cx);
-        }
     }
 
     fn preview_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1563,6 +1489,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.deselect_subtitle_text(window, cx);
         let Some(cue) = self.project.cues.iter().find(|cue| cue.id == id) else {
             return;
         };
@@ -1591,7 +1518,7 @@ impl Editor {
         let Some(edit) = self.inline_edit.take() else {
             return;
         };
-        self.inspector.text_selection = None;
+        self.inspector.clear_selection();
         if self.inline_input.read(cx).is_focused(window) {
             self.focus.focus(window);
         }

@@ -92,7 +92,7 @@ impl NumberFormat {
         0.5 * 10_f64.powi(-(self.decimals as i32)) / self.scale
     }
 
-    fn format(self, value: f64) -> String {
+    pub(super) fn format(self, value: f64) -> String {
         format!("{:.*}", self.decimals, value * self.scale)
     }
 }

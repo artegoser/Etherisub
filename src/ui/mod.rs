@@ -380,16 +380,10 @@ impl Editor {
                     }
                 }
                 inline_text::Event::SelectionChanged => {
-                    if editor.inspector.text_selection.is_some() {
-                        let range = input.read(cx).selection();
-                        editor.inspector.text_selection = (!range.is_empty()).then_some(range);
-                        editor
-                            .inspector
-                            .sync(editor.cue(), editor.time, true, window, cx);
-                    }
+                    editor.select_canvas_text(input.read(cx).selection(), window, cx);
                     cx.notify();
                 }
-                inline_text::Event::Blurred if editor.inspector.text_selection.is_none() => {
+                inline_text::Event::Blurred if !editor.has_selected_text() => {
                     editor.finish_inline(false, window, cx);
                 }
                 inline_text::Event::Blurred => {}
@@ -644,6 +638,7 @@ impl Editor {
         self.leave_vector_edit();
         self.color_sample = None;
         self.selected = None;
+        self.inspector.clear_selection();
         self.timeline_selection = Default::default();
         self.cue_tools.clear_selection();
         self.selected_layer = None;
@@ -808,6 +803,7 @@ impl Editor {
             self.finish_property_scrub(cx);
             self.inspector.close_colors(window, cx);
             self.finish_inline(false, window, cx);
+            self.inspector.clear_selection();
             self.selected = Some(id);
             self.set_font_picker_open(false, window, cx);
             self.key = None;
@@ -2206,7 +2202,9 @@ impl Editor {
             return;
         }
         if key.modifiers.control || key.modifiers.platform {
-            if self.inline_edit.is_some()
+            if (self.inline_edit.is_some() && self.inline_input.read(cx).is_focused(window)
+                || self.inspector.subtitle_input_focused(window, cx))
+                && self.has_selected_text()
                 && let Some(style) = match key.key.as_str() {
                     "b" => Some(formats::ass::inline::Emphasis::Bold),
                     "i" => Some(formats::ass::inline::Emphasis::Italic),
@@ -2214,7 +2212,8 @@ impl Editor {
                     _ => None,
                 }
             {
-                self.style_inline_selection(style, cx);
+                self.toggle_selected_emphasis(style, cx);
+                window.prevent_default();
                 cx.stop_propagation();
                 return;
             }
@@ -2510,7 +2509,8 @@ impl Render for Editor {
         let compact = width < 1050.0;
         let workspace_height =
             f32::from(viewport.height - paddings.top - paddings.bottom - TITLE_BAR_HEIGHT)
-                - STATUS_HEIGHT;
+                - STATUS_HEIGHT
+                - inspector::TEXT_TOOLBAR_HEIGHT;
         let properties_width = (width * 0.30).clamp(
             MIN_PROPERTIES_WIDTH,
             (width - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),
@@ -2617,7 +2617,7 @@ impl Render for Editor {
                 }
                 if this.inline_edit.is_some()
                     && this.color_sample.is_none()
-                    && this.inspector.text_selection.is_none()
+                    && !this.has_selected_text()
                     && !this.inline_bounds.get().contains(&event.position)
                 {
                     this.finish_inline(false, window, cx);
@@ -2634,6 +2634,7 @@ impl Render for Editor {
                 this.move_cue_range(event, cx);
             }))
             .child(self.window_bar(client_title_bar, corners, window, cx))
+            .child(self.text_toolbar(cx))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-columns")
@@ -2820,7 +2821,7 @@ fn button_label(label: impl Into<SharedString>, foreground: u32) -> Div {
 }
 
 fn button_base(
-    id: &'static str,
+    id: impl Into<ElementId>,
     active: bool,
     p: theme::Palette,
     foreground: u32,
