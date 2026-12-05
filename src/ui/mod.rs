@@ -34,7 +34,6 @@ mod window_chrome;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
@@ -329,10 +328,11 @@ struct Editor {
     media: Option<Media>,
     info: Option<media::Info>,
     waveform: media::Waveform,
-    picture: Option<Arc<RenderImage>>,
+    picture: Option<media::PreviewFrame>,
     media_epoch: u64,
     loading: bool,
     waiting_picture: bool,
+    upcoming_pictures: Vec<media::PreviewFrame>,
     clamp_restored_playhead: bool,
     fit_on_open: bool,
     status: Option<(String, bool)>,
@@ -467,6 +467,7 @@ impl Editor {
             media_epoch: 0,
             loading: false,
             waiting_picture: false,
+            upcoming_pictures: Vec::new(),
             clamp_restored_playhead: false,
             fit_on_open: false,
             status: None,
@@ -676,6 +677,29 @@ impl Editor {
     fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.clamp_restored_playhead = false;
         self.set_time(time, true, window, cx);
+    }
+
+    fn step_frame(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
+        if self.info.as_ref().is_some_and(|info| info.video)
+            && let Some(media) = &self.media
+        {
+            self.media_epoch = media.step_video(forward);
+            self.clamp_restored_playhead = false;
+            self.waiting_picture = true;
+            self.ensure_task(window, cx);
+            cx.notify();
+        } else {
+            let frame = self.project.frame(self.time);
+            let frame = if forward {
+                frame.saturating_add(1)
+            } else {
+                frame.saturating_sub(1)
+            };
+            self.seek(frame as f64 / self.project.fps, window, cx);
+        }
     }
 
     fn scrubbing(&self) -> bool {
@@ -1275,10 +1299,20 @@ impl Editor {
                         self.view.fit(self.duration());
                     }
                 }
-                media::Event::Frame(epoch, picture) if epoch == self.media_epoch => {
-                    frame = Some(picture)
+                media::Event::Frame {
+                    epoch,
+                    current,
+                    upcoming,
+                    step_time,
+                } if epoch == self.media_epoch => {
+                    if let Some(time) = step_time {
+                        self.time = time;
+                        self.reveal_time();
+                        self.inspector.sync(self.cue(), time, false, window, cx);
+                    }
+                    frame = Some((current, upcoming));
                 }
-                media::Event::Frame(..) => {}
+                media::Event::Frame { .. } => {}
                 media::Event::Waveform(waveform) => {
                     if waveform.complete {
                         debug_log::event(
@@ -1304,21 +1338,17 @@ impl Editor {
             }
             cx.notify();
         }
-        if let Some(picture) = frame {
+        if let Some((current, upcoming)) = frame {
             if self.picture.is_none() {
+                let size = current.image.size(0);
                 debug_log::event(
                     "media.first_frame",
-                    format_args!("{}x{}", picture.width, picture.height),
+                    format_args!("{}x{}", size.width.0, size.height.0),
                 );
             }
             self.waiting_picture = false;
-            if let Some(buffer) =
-                image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)
-            {
-                self.clear_picture(window);
-                self.picture = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
-                cx.notify();
-            }
+            self.replace_pictures(Some(current), upcoming, window);
+            cx.notify();
         }
         if self
             .media_job
@@ -1327,7 +1357,11 @@ impl Editor {
         {
             cx.notify();
         }
-        if self.ass_preview.borrow_mut().poll(window) {
+        if self
+            .ass_preview
+            .borrow_mut()
+            .poll(window, self.has_video_preview())
+        {
             cx.notify();
         }
         self.ass_preview.borrow().busy()
@@ -1344,8 +1378,26 @@ impl Editor {
     }
 
     fn clear_picture(&mut self, window: &mut Window) {
-        if let Some(picture) = self.picture.take() {
-            let _ = window.drop_image(picture);
+        self.replace_pictures(None, Vec::new(), window);
+    }
+
+    fn replace_pictures(
+        &mut self,
+        current: Option<media::PreviewFrame>,
+        upcoming: Vec<media::PreviewFrame>,
+        window: &mut Window,
+    ) {
+        let old_current = std::mem::replace(&mut self.picture, current);
+        let old_upcoming = std::mem::replace(&mut self.upcoming_pictures, upcoming);
+        for frame in old_current.into_iter().chain(old_upcoming) {
+            if !self
+                .picture
+                .iter()
+                .chain(&self.upcoming_pictures)
+                .any(|new| new.image.id == frame.image.id)
+            {
+                let _ = window.drop_image(frame.image);
+            }
         }
     }
 
@@ -2029,16 +2081,7 @@ impl Editor {
                 "left" | "right" if key.modifiers.alt => {
                     self.adjacent_key(key.key == "right", window, cx);
                 }
-                "left" => self.seek(
-                    self.project.snap(self.time - 1.0 / self.project.fps),
-                    window,
-                    cx,
-                ),
-                "right" => self.seek(
-                    self.project.snap(self.time + 1.0 / self.project.fps),
-                    window,
-                    cx,
-                ),
+                "left" | "right" => self.step_frame(key.key == "right", window, cx),
                 "up" | "down" if key.modifiers.alt => {
                     self.nudge_layer(key.key == "down", key.modifiers.shift, window, cx);
                 }

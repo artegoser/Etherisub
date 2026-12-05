@@ -30,11 +30,29 @@ impl Scene {
     fn same_cues(&self, other: &Self) -> bool {
         self.dimensions == other.dimensions && self.cue_ids().eq(other.cue_ids())
     }
+
+    fn same_overlay(&self, other: &Self) -> bool {
+        self.dimensions == other.dimensions
+            && self.invert == other.invert
+            && (self.time == other.time || !self.project.cues.iter().any(changes_over_time))
+            && self.project == other.project
+    }
+}
+
+pub(super) fn changes_over_time(cue: &crate::model::Cue) -> bool {
+    !cue.layout.effect.is_empty()
+        || cue.tracks.values().any(|track| track.keys.len() > 1)
+        || cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1)
+        || cue.layout.ass_overrides.iter().any(|block| {
+            [r"\move", r"\t", r"\fad", r"\k", r"\K"]
+                .iter()
+                .any(|tag| block.code.contains(tag))
+        })
 }
 
 enum Request {
     Fonts(Vec<Font>),
-    Render(u64, Arc<Scene>),
+    Render(u64, Vec<Arc<Scene>>),
 }
 
 struct Frame {
@@ -106,12 +124,13 @@ impl HitMask {
 
 pub struct Renderer {
     requests: mpsc::Sender<Request>,
-    frames: mpsc::Receiver<Frame>,
+    frames: mpsc::Receiver<(Frame, bool)>,
     epoch: u64,
     running: bool,
-    queued: bool,
     latest: Option<Arc<Scene>>,
     frame: Option<Frame>,
+    prefetch: Vec<Arc<Scene>>,
+    prefetched: Vec<Frame>,
 }
 
 impl Renderer {
@@ -123,9 +142,13 @@ impl Renderer {
             while let Ok(request) = receive.recv() {
                 match request {
                     Request::Fonts(fonts) => worker = Worker::new(&fonts),
-                    Request::Render(epoch, scene) => {
-                        if send.send(worker.render(epoch, scene)).is_err() {
-                            break;
+                    Request::Render(epoch, scenes) => {
+                        let count = scenes.len();
+                        for (index, scene) in scenes.into_iter().enumerate() {
+                            let frame = worker.render(epoch, scene);
+                            if send.send((frame, index + 1 == count)).is_err() {
+                                return;
+                            }
                         }
                     }
                 }
@@ -136,17 +159,21 @@ impl Renderer {
             frames,
             epoch: 0,
             running: false,
-            queued: false,
             latest: None,
             frame: None,
+            prefetch: Vec::new(),
+            prefetched: Vec::new(),
         }
     }
 
     pub fn reset(&mut self, window: &mut Window) {
         self.epoch += 1;
         self.latest = None;
-        self.queued = false;
-        self.replace_frame(None, window);
+        self.prefetch.clear();
+        let prefetched = std::mem::take(&mut self.prefetched);
+        for frame in prefetched.into_iter().chain(self.frame.take()) {
+            self.release_frame(frame, window);
+        }
     }
 
     pub fn use_fonts(&mut self, fonts: Vec<Font>, window: &mut Window) {
@@ -174,19 +201,50 @@ impl Renderer {
             return;
         }
         self.latest = Some(Arc::new(scene));
-        self.queued = true;
+    }
+
+    pub fn prefetch(&mut self, snapshots: Vec<(Project, f64)>, dimensions: (u32, u32)) {
+        self.prefetch = snapshots
+            .into_iter()
+            .filter(|(project, _)| !project.cues.is_empty())
+            .map(|(project, time)| {
+                Arc::new(Scene {
+                    time,
+                    project,
+                    dimensions,
+                    invert: false,
+                    pick: false,
+                })
+            })
+            .collect();
         self.start();
     }
 
+    fn cached_for(&self, scene: &Scene, pick: bool) -> Option<&Frame> {
+        self.frame.iter().chain(&self.prefetched).find(|frame| {
+            frame.epoch == self.epoch
+                && (!pick || !scene.pick || frame.scene.pick)
+                && frame.scene.same_overlay(scene)
+        })
+    }
+
     fn start(&mut self) {
-        if self.queued
-            && !self.running
-            && let Some(scene) = self.latest.clone()
-        {
-            self.queued = false;
+        if self.running {
+            return;
+        }
+        let mut scenes: Vec<Arc<Scene>> = Vec::new();
+        for scene in self.latest.iter().chain(&self.prefetch) {
+            if !scene.project.cues.is_empty()
+                && self.cached_for(scene, true).is_none()
+                && !scenes.iter().any(|queued| queued.same_overlay(scene))
+            {
+                scenes.push(scene.clone());
+            }
+        }
+        if !scenes.is_empty() {
             self.running = self
                 .requests
-                .send(Request::Render(self.epoch, scene))
+                .send(Request::Render(self.epoch, scenes))
                 .is_ok();
         }
     }
@@ -195,47 +253,97 @@ impl Renderer {
         self.running
     }
 
-    pub fn poll(&mut self, window: &mut Window) -> bool {
-        let frame = match self.frames.try_recv() {
-            Ok(frame) => frame,
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.running = false;
-                return false;
+    pub fn poll(&mut self, window: &mut Window, exact: bool) -> bool {
+        let mut changed = false;
+        let mut received = false;
+        loop {
+            let (frame, last) = match self.frames.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.running = false;
+                    break;
+                }
+            };
+            received = true;
+            self.running = !last;
+            if self.matches_current_scene(&frame)
+                && (!exact
+                    || self
+                        .latest
+                        .as_ref()
+                        .is_some_and(|latest| frame.scene.same_overlay(latest)))
+            {
+                changed |= (exact && !self.video_ready())
+                    || self.frame.as_ref().is_none_or(|old| {
+                        !old.scene.same_cues(&frame.scene)
+                            || old.available != frame.available
+                            || old.raster.as_ref().map(|raster| raster.image.id)
+                                != frame.raster.as_ref().map(|raster| raster.image.id)
+                            || old.inverted != frame.inverted
+                    });
+                if let Some(old) = self.frame.replace(frame) {
+                    self.release_frame(old, window);
+                }
+            } else if frame.epoch == self.epoch
+                && self
+                    .prefetch
+                    .iter()
+                    .any(|scene| frame.scene.same_overlay(scene))
+            {
+                self.prefetched.push(frame);
             }
-        };
-        self.running = false;
-        self.start();
-        if !self.matches_current_scene(&frame) {
-            return false;
         }
-        let changed = self.frame.as_ref().is_none_or(|old| {
-            !old.scene.same_cues(&frame.scene)
-                || old.available != frame.available
-                || old.raster.as_ref().map(|raster| raster.image.id)
-                    != frame.raster.as_ref().map(|raster| raster.image.id)
-                || old.inverted != frame.inverted
-        });
-        self.replace_frame(Some(frame), window);
+        if received {
+            let mut retained = Vec::new();
+            let mut expired = Vec::new();
+            for frame in self.prefetched.drain(..) {
+                if self
+                    .latest
+                    .iter()
+                    .chain(&self.prefetch)
+                    .any(|scene| frame.scene.same_overlay(scene))
+                {
+                    retained.push(frame);
+                } else {
+                    expired.push(frame);
+                }
+            }
+            self.prefetched = retained;
+            for frame in expired {
+                self.release_frame(frame, window);
+            }
+            self.start();
+        }
         changed
     }
 
-    fn replace_frame(&mut self, frame: Option<Frame>, window: &mut Window) {
-        if let Some(old) = &self.frame {
-            let image = |frame: &Frame| frame.raster.as_ref().map(|raster| raster.image.clone());
-            let next_image = frame.as_ref().and_then(image);
-            if let Some(previous) = image(old)
-                && Some(&previous) != next_image.as_ref()
-            {
-                let _ = window.drop_image(previous);
-            }
-            if let Some(previous) = &old.inverted
-                && Some(previous) != frame.as_ref().and_then(|frame| frame.inverted.as_ref())
-            {
-                let _ = window.drop_image(previous.clone());
+    pub fn video_ready(&self) -> bool {
+        self.latest.as_ref().is_some_and(|latest| {
+            latest.project.cues.is_empty() || self.cached_for(latest, false).is_some()
+        })
+    }
+
+    fn release_frame(&self, frame: Frame, window: &mut Window) {
+        for image in frame
+            .raster
+            .iter()
+            .map(|raster| &raster.image)
+            .chain(frame.inverted.iter())
+        {
+            if !self.frame.iter().chain(&self.prefetched).any(|frame| {
+                frame
+                    .raster
+                    .as_ref()
+                    .is_some_and(|raster| raster.image.id == image.id)
+                    || frame
+                        .inverted
+                        .as_ref()
+                        .is_some_and(|next| next.id == image.id)
+            }) {
+                let _ = window.drop_image(image.clone());
             }
         }
-        self.frame = frame;
     }
 
     pub fn overlay(&self, frame: Bounds<Pixels>) -> Option<Option<PreviewOverlay>> {
@@ -263,10 +371,16 @@ impl Renderer {
 
     fn display_raster(&self) -> Option<Option<&Raster>> {
         let latest = self.latest.as_ref()?;
-        if latest.project.cues.is_empty() || (self.running && self.frame.is_none()) {
+        if latest.project.cues.is_empty() {
             return Some(None);
         }
-        let rendered = self.frame.as_ref().filter(|frame| frame.available)?;
+        let matched = self.cached_for(latest, false);
+        if matched.is_none() && self.running && self.frame.is_none() {
+            return Some(None);
+        }
+        let rendered = matched
+            .or(self.frame.as_ref())
+            .filter(|frame| frame.available)?;
         // Keep the last complete overlay while the worker renders the new cues.
         // Selection and ink measurements still require the current cue set.
         Some(
@@ -532,6 +646,42 @@ fn display_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_waits_for_matching_subtitles_and_can_use_a_prefetched_overlay() {
+        let scene = |time, text, effect: &str| {
+            let mut project = Project::default();
+            project.add(0.0, 3.0, text);
+            project.cues[0].layout.effect = effect.to_owned();
+            Arc::new(Scene {
+                time,
+                project,
+                dimensions: (640, 360),
+                invert: false,
+                pick: false,
+            })
+        };
+        let frame = |scene| Frame {
+            epoch: 0,
+            scene,
+            raster: None,
+            inverted: None,
+            available: true,
+        };
+        let mut renderer = Renderer::new();
+        renderer.frame = Some(frame(scene(1.0, "Previous caption", "")));
+        let upcoming = scene(2.0, "Next caption", "");
+        renderer.latest = Some(upcoming.clone());
+        assert!(!renderer.video_ready());
+        renderer.prefetched = vec![frame(upcoming)];
+        assert!(renderer.video_ready());
+        renderer.latest = Some(scene(2.04, "Next caption", ""));
+        assert!(renderer.video_ready());
+
+        renderer.prefetched = vec![frame(scene(2.0, "Next caption", "Scroll up;0;360;40"))];
+        renderer.latest = Some(scene(2.04, "Next caption", "Scroll up;0;360;40"));
+        assert!(!renderer.video_ready());
+    }
 
     #[test]
     fn a_pending_cue_transition_keeps_the_last_overlay_visible() {

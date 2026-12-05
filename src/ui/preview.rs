@@ -9,7 +9,7 @@ use super::vector_preview::{Shape as VectorShape, ShapeControls, Tool};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
 use crate::formats::{ass_drawing, ass_inline::Emphasis};
 use crate::model::vector::Kind;
-use crate::model::{Cue, Track, horizontal_anchor};
+use crate::model::{Cue, Project, Track, horizontal_anchor};
 
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
@@ -444,20 +444,97 @@ impl Editor {
         width as f32 / height as f32
     }
 
+    pub(super) fn has_video_preview(&self) -> bool {
+        self.info.as_ref().is_some_and(|info| info.video)
+    }
+
+    fn picture_at_playhead(&self) -> Option<&crate::media::PreviewFrame> {
+        self.picture
+            .iter()
+            .chain(&self.upcoming_pictures)
+            .find(|frame| frame.timing.contains(self.time))
+    }
+
+    fn preview_time(&self) -> Option<f64> {
+        if !self.has_video_preview() {
+            return Some(self.time);
+        }
+        let timing = self.picture_at_playhead()?.timing;
+        Some(if self.clock.is_some() {
+            timing.start
+        } else {
+            self.time
+        })
+    }
+
     pub(super) fn request_ass_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let snapshot = super::ass_render::snapshot(self.timeline_preview_project(), self.time);
+        let time = self.preview_time().unwrap_or(self.time);
+        let snapshot = super::ass_render::snapshot(self.timeline_preview_project(), time);
+        let upcoming = self.upcoming_ass_scenes(time);
         let invert =
             self.inline_edit.is_some() && !self.inline_input.read(cx).selection().is_empty();
         let busy = {
             let mut renderer = self.ass_preview.borrow_mut();
-            let pick =
-                !self.scrubbing() && self.preview_drag.is_none() && self.vector_gesture.is_none();
-            renderer.request(snapshot, self.time, self.preview_dimensions(), invert, pick);
+            let pick = self.clock.is_none()
+                && !self.scrubbing()
+                && self.preview_drag.is_none()
+                && self.vector_gesture.is_none();
+            renderer.request(snapshot, time, self.preview_dimensions(), invert, pick);
+            renderer.prefetch(upcoming, self.preview_dimensions());
             renderer.busy()
         };
         if busy {
             self.ensure_task(window, cx);
         }
+    }
+
+    fn upcoming_ass_scenes(&self, time: f64) -> Vec<(Project, f64)> {
+        if self.clock.is_none() || !self.has_video_preview() {
+            return Vec::new();
+        }
+        let project = self.timeline_preview_project();
+        let limit = time + 0.4;
+        let mut boundaries: Vec<_> = project
+            .cues
+            .iter()
+            .flat_map(|cue| [cue.start, cue.end])
+            .filter(|&boundary| time < boundary && boundary <= limit)
+            .collect();
+        boundaries.sort_unstable_by(f64::total_cmp);
+
+        let mut previous = time;
+        let mut scenes = Vec::new();
+        for start in self
+            .upcoming_pictures
+            .iter()
+            .map(|frame| frame.timing.start)
+        {
+            if start <= self.time {
+                continue;
+            }
+            if boundaries
+                .iter()
+                .any(|&boundary| previous < boundary && boundary <= start)
+                || project
+                    .cues
+                    .iter()
+                    .any(|cue| cue.contains(start) && super::ass_render::changes_over_time(cue))
+            {
+                scenes.push((super::ass_render::snapshot(project, start), start));
+            }
+            previous = start;
+        }
+        // A static overlay can be ready before decoding reaches its cue boundary.
+        // Animation is sampled only at actual video timestamps.
+        if let Some(&next) = boundaries.iter().find(|&&boundary| boundary > previous)
+            && !project
+                .cues
+                .iter()
+                .any(|cue| cue.contains(next) && super::ass_render::changes_over_time(cue))
+        {
+            scenes.push((super::ass_render::snapshot(project, next), next));
+        }
+        scenes
     }
 
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -469,11 +546,15 @@ impl Editor {
     }
 
     fn preview_stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let preview_time = self.preview_time();
+        let ready = preview_time.is_some()
+            && (!self.has_video_preview() || self.ass_preview.borrow().video_ready());
+        let time = preview_time.unwrap_or(self.time);
         let project = self.timeline_preview_project();
         let mut captions: Vec<_> = project
             .cues
             .iter()
-            .filter(|cue| cue.contains(self.time))
+            .filter(|cue| cue.contains(time))
             .collect();
         let ink_cue = match captions.as_slice() {
             [cue] => Some((cue.id, SharedString::from(cue.text.clone()))),
@@ -483,18 +564,17 @@ impl Editor {
         let captions: Vec<_> = captions
             .into_iter()
             .filter(|cue| !ass_drawing::is_drawing(cue))
-            .map(|cue| Caption::new(cue, self.time))
+            .map(|cue| Caption::new(cue, time))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
         let area = self.preview_area.clone();
         let renderer = self.ass_preview.clone();
         let ink = self.inline_ink.clone();
-        let time = self.time;
         let p = palette(cx);
         let corners = radii(cx);
         let height = self.project.height;
         let ratio = self.preview_ratio();
-        let picture = self.picture.clone();
+        let picture = self.picture_at_playhead().map(|frame| frame.image.clone());
         let selected = if self.clock.is_none() {
             self.selected
         } else {
@@ -546,7 +626,7 @@ impl Editor {
         } else {
             self.split_target(window.mouse_position(), window)
         };
-        let rotate_handle = self.rotate_handle(cx);
+        let rotate_handle = if ready { self.rotate_handle(cx) } else { None };
 
         div()
             .h_full()
@@ -656,8 +736,11 @@ impl Editor {
                           window,
                           cx| {
                         let visible = frame.intersect(&stage);
-                        if picture.is_none() && !empty && !loading {
+                        if (!ready || picture.is_none()) && !empty && !loading {
                             fill_rect(window, visible, rgb(p.canvas()));
+                        }
+                        if !ready {
+                            return;
                         }
                         window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
                             if let Some(picture) = picture {
@@ -1547,7 +1630,7 @@ impl Editor {
     }
 
     fn video_color_at(&self, position: Point<Pixels>) -> Option<u32> {
-        let picture = self.picture.as_ref()?;
+        let picture = &self.picture_at_playhead()?.image;
         let frame = self.preview_bounds.get();
         if !frame.contains(&position) {
             return None;
