@@ -1,0 +1,125 @@
+name: Release packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-packages-${{ github.event.release.id || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.package }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux
+            package: Etherisub-linux-x86_64.AppImage
+          - runner: ubuntu-22.04-arm
+            platform: linux
+            package: Etherisub-linux-aarch64.AppImage
+          - runner: macos-15-intel
+            platform: macos
+            package: Etherisub-macos-x86_64.zip
+          - runner: macos-15
+            platform: macos
+            package: Etherisub-macos-arm64.zip
+          - runner: windows-2025
+            platform: windows
+            arch: x64
+            package: Etherisub-windows-x64.zip
+          - runner: windows-11-arm
+            platform: windows
+            arch: arm64
+            package: Etherisub-windows-arm64.zip
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev pkg-config nasm \
+            libasound2-dev libudev-dev libwayland-dev libx11-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libva-dev \
+            libass9 desktop-file-utils
+          rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Build and verify AppImage
+        if: matrix.platform == 'linux'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          bash scripts/build-linux.sh
+          bash scripts/package-appimage.sh
+
+      - name: Install macOS build dependencies
+        if: matrix.platform == 'macos'
+        run: |
+          brew install pkgconf libass dylibbundler
+          if [[ "$(uname -m)" == x86_64 ]]; then brew install nasm; fi
+          if ! xcrun metal --version; then
+            xcodebuild -downloadComponent metalToolchain
+            xcrun metal --version
+          fi
+          rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Build and verify macOS app
+        if: matrix.platform == 'macos'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: bash scripts/build-macos.sh
+
+      - name: Build and verify Windows package
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: ./scripts/build-windows.ps1 -Architecture $env:PACKAGE_ARCH
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.package }}
+          path: target/dist/${{ matrix.package }}
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Attach packages and update the release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Etherisub-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload packages and write release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: bash scripts/publish-release.sh release-assets

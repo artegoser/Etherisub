@@ -2,6 +2,18 @@
 
 Etherisub is a desktop subtitle editor for timing, typesetting, and animation. Edit captions directly over the video, line them up with the audio waveform, and build titles or signs with text, vector shapes, masks, and keyframes.
 
+## Downloads
+
+Get the package for your OS and architecture from [GitHub Releases](https://github.com/artegoser/Etherisub/releases).
+
+- **Linux x86_64 or ARM64**. Make the AppImage executable and launch it. You can also launch it with `--appimage-extract-and-run` on a system without FUSE.
+- **macOS Intel or Apple Silicon**. Unzip the download and open Etherisub.app. These builds are ad-hoc signed.
+- **Windows x64 or ARM64**. Extract the whole ZIP and start `Etherisub\etherisub.exe`.
+
+The packages include FFmpeg, libass, and their runtime libraries. Video and audio use the operating system's graphics and audio drivers.
+
+Publishing a release builds the six packages from its tagged commit. The workflow attaches them under **Assets** and appends the commit list and download links to the release notes. To check the builds without updating a release, run **Release packages** from the **Actions** tab and download the workflow artifacts.
+
 ## Run from source
 
 Install [stable Rust with Cargo](https://rustup.rs/), then follow the setup for your OS. The macOS and Windows instructions are experimental.
