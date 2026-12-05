@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
-use super::ass_render::Sync;
+use super::ass_render::{Sync, TextGeometry};
 use super::drawing::{contains, cue_font, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
 use super::scrolling::ScrollThumb;
@@ -605,8 +605,6 @@ impl Editor {
         } else {
             self.upcoming_ass_scenes(time)
         };
-        let invert =
-            self.inline_edit.is_some() && !self.inline_input.read(cx).selection().is_empty();
         let sync = self.preview_sync();
         let (busy, dropped, completed_preview) = {
             let mut renderer = self.ass_preview.borrow_mut();
@@ -614,14 +612,21 @@ impl Editor {
                 && !scrubbing
                 && self.preview_drag.is_none()
                 && self.vector_gesture.is_none();
-            renderer.request(
-                snapshot,
-                time,
-                dimensions,
-                invert,
-                pick,
-                pick && self.preview_tool == Tool::Split,
-            );
+            let geometry = if pick && self.preview_tool == Tool::Split {
+                TextGeometry::All
+            } else if pick && self.preview_tool == Tool::Select {
+                self.selected
+                    .filter(|id| {
+                        snapshot
+                            .cues
+                            .iter()
+                            .any(|cue| cue.id == *id && !cue.text.is_empty())
+                    })
+                    .map_or(TextGeometry::None, TextGeometry::Cue)
+            } else {
+                TextGeometry::None
+            };
+            renderer.request(snapshot, time, dimensions, pick, geometry);
             renderer.prefetch(upcoming, dimensions);
             let completed_preview = timed && renderer.video_ready(sync);
             let dropped =
@@ -811,7 +816,6 @@ impl Editor {
         } else {
             Vec::new()
         };
-        let show_selection = !selection.is_empty();
         let split = if sampling_color {
             None
         } else {
@@ -875,11 +879,6 @@ impl Editor {
                             .collect();
                         let renderer = renderer.borrow();
                         let overlay = renderer.overlay(frame, sync);
-                        let inverted = if show_selection {
-                            renderer.inverted_image(sync)
-                        } else {
-                            None
-                        };
                         let measurement =
                             CaptionInk::measure(&renderer, ink_cue.as_ref(), frame, sync);
                         let controls = text
@@ -925,12 +924,9 @@ impl Editor {
                         if frame_changed || (edit_id.is_some() && ink_changed) {
                             window.request_animation_frame();
                         }
-                        (frame, text, overlay, inverted, controls, rotation, shapes)
+                        (frame, text, overlay, controls, rotation, shapes)
                     },
-                    move |stage,
-                          (frame, text, overlay, inverted, controls, rotation, shapes),
-                          window,
-                          cx| {
+                    move |stage, (frame, text, overlay, controls, rotation, shapes), window, cx| {
                         let visible = frame.intersect(&stage);
                         if (!ready || picture.is_none()) && !empty && !loading {
                             fill_rect(window, visible, rgb(p.canvas()));
@@ -951,25 +947,15 @@ impl Editor {
                                     false,
                                 );
                             }
+                            let highlight = mix(p.accent, 0xffffff, 75);
+                            for selection in &selection {
+                                fill_rect(window, selection.intersect(&visible), rgb(highlight));
+                            }
                             if let Some(overlay) = overlay {
                                 if let Some(overlay) = overlay {
                                     overlay.paint(&overlay.image, window);
-                                    if let Some(inverted) = inverted {
-                                        let highlight = mix(p.accent, 0xffffff, 75);
-                                        for selection in &selection {
-                                            let selection = selection.intersect(&visible);
-                                            fill_rect(window, selection, rgb(highlight));
-                                            window.with_content_mask(
-                                                Some(ContentMask { bounds: selection }),
-                                                |window| overlay.paint(&inverted, window),
-                                            );
-                                        }
-                                    }
                                 }
                             } else {
-                                for selection in &selection {
-                                    fill_rect(window, *selection, rgb(p.selection()));
-                                }
                                 for caption in &text {
                                     caption.paint(window, cx);
                                 }
@@ -1432,7 +1418,14 @@ impl Editor {
         let ink = ink
             .as_ref()
             .filter(|ink| ink.id == cue.id && ink.text.as_ref() == cue.text);
-        self.caption_layout(cue, ink, window)
+        let (mut layout, bounds) = self.caption_layout(cue, ink, window);
+        let renderer = self.ass_preview.borrow();
+        if let Some(lines) =
+            renderer.text_lines(cue, self.preview_bounds.get(), self.preview_sync())
+        {
+            layout.align_to_rendered(lines);
+        }
+        (layout, bounds)
     }
 
     fn caption_layout(

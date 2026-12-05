@@ -2,7 +2,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{IMAGE_TYPE_CHARACTER, Image, Overlay, Renderer};
 use crate::formats::ass::drawing as ass_drawing;
-use crate::model::{AssOverride, Project};
+use crate::model::{
+    AssOverride, Project, Property, Value,
+    formatting::{Change, FormatChange},
+};
 
 const MARKER_BLUE: u8 = 250;
 
@@ -29,12 +32,16 @@ pub(crate) fn measure(
     time: f64,
     dimensions: (u32, u32),
     reference: &Overlay,
+    cue_id: Option<u64>,
 ) -> Vec<CueLines> {
     let mut project = project.clone();
     super::sample_paths(&mut project, time);
     let mut glyphs = Vec::new();
     for cue in &mut project.cues {
-        if cue.shape.is_some() || ass_drawing::spans(cue).next().is_some() {
+        if cue_id.is_some_and(|id| id != cue.id)
+            || cue.shape.is_some()
+            || ass_drawing::spans(cue).next().is_some()
+        {
             continue;
         }
         let mut character = 0;
@@ -47,11 +54,32 @@ pub(crate) fn measure(
                     return Vec::new();
                 };
                 let bgr = u32::from(index) | (u32::from(MARKER_BLUE) << 16);
-                cue.layout.ass_overrides.push(AssOverride {
-                    character,
-                    code: format!(r"\1c&H{bgr:06X}&\2c&H{bgr:06X}&"),
-                    mask: None,
-                });
+                if character == 0 {
+                    // The initial native formatting is emitted after raw ASS overrides.
+                    cue.layout.formatting.insert(
+                        cue.layout
+                            .formatting
+                            .partition_point(|block| block.character == 0),
+                        FormatChange {
+                            character,
+                            changes: [Property::FillColor, Property::SecondaryColor]
+                                .map(|property| Change::Property {
+                                    property,
+                                    value: Value::Rgb(
+                                        [index as u8, (index >> 8) as u8, MARKER_BLUE]
+                                            .map(f64::from),
+                                    ),
+                                })
+                                .into(),
+                        },
+                    );
+                } else {
+                    cue.layout.ass_overrides.push(AssOverride {
+                        character,
+                        code: format!(r"\1c&H{bgr:06X}&\2c&H{bgr:06X}&"),
+                        mask: None,
+                    });
+                }
                 glyphs.push(Glyph {
                     id: cue.id,
                     byte,
@@ -157,13 +185,14 @@ fn lines(glyphs: &[Glyph]) -> Option<CueLines> {
     };
     let mut lines = Vec::new();
     let mut rightward = None;
+    let mut previous_end = first.end;
     for glyph in &glyphs[1..] {
         let at = glyph.bounds?;
         let down = at[1].saturating_sub(row.bounds[3]);
         if down > (row.bounds[3] - row.bounds[1]) / 5 {
             let rtl = rightward == Some(false);
             row.stops
-                .push((glyph.byte, previous[if rtl { 0 } else { 2 }] as f32));
+                .push((previous_end, previous[if rtl { 0 } else { 2 }] as f32));
             lines.push(row);
             row = Line {
                 bounds: at,
@@ -180,15 +209,21 @@ fn lines(glyphs: &[Glyph]) -> Option<CueLines> {
                 } else {
                     (previous[0], at[2])
                 };
-                row.stops.push((glyph.byte, (a as f32 + b as f32) / 2.0));
+                if previous_end < glyph.byte {
+                    row.stops.push((previous_end, a as f32));
+                    row.stops.push((glyph.byte, b as f32));
+                } else {
+                    row.stops.push((glyph.byte, (a as f32 + b as f32) / 2.0));
+                }
             }
-            if row.stops.len() == 2 && rightward.is_none() && !right {
+            if rightward.is_none() && !right {
                 row.stops[0].1 = previous[2] as f32;
             }
             rightward = Some(right);
             row.bounds = union(row.bounds, at);
         }
         previous = at;
+        previous_end = glyph.end;
     }
     let last = glyphs.last()?;
     let end = if rightward == Some(false) {
@@ -207,6 +242,46 @@ fn lines(glyphs: &[Glyph]) -> Option<CueLines> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_stops_survive_color_changes_at_the_start_and_inside_the_cue() -> anyhow::Result<()>
+    {
+        let Ok(mut original) = Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let text = "Она захочет нам помочь";
+        let mut cue = crate::model::Cue::new(1, 0.0, 3.0, text);
+        cue.layout.formatting = [0, 4]
+            .map(|character| FormatChange {
+                character,
+                changes: vec![Change::Property {
+                    property: Property::FillColor,
+                    value: Value::Rgb([21.0, 255.0, 0.0]),
+                }],
+            })
+            .into();
+        let mut project = Project::default();
+        project.cues.push(cue);
+        let mut marked = original.fork()?;
+        let dimensions = (1920, 1080);
+        original.render(&project, 1.0, dimensions)?;
+        let rendered = measure(
+            &mut marked,
+            &project,
+            1.0,
+            dimensions,
+            original.overlay().unwrap(),
+            Some(1),
+        );
+        let [cue] = rendered.as_slice() else {
+            panic!("expected measurements for the colored cue");
+        };
+        let stops = &cue.lines[0].stops;
+        let stop = |byte| stops.iter().find(|&&(at, _)| byte == at).unwrap().1;
+        assert!(stop("Она".len()) < stop("Она ".len()));
+        assert!(stop("Она ".len()) < stop("Она захочет".len()));
+        Ok(())
+    }
 
     #[test]
     fn wrapped_cyrillic_split_stops_follow_the_rendered_letters() -> anyhow::Result<()> {
@@ -233,7 +308,7 @@ mod tests {
         let dimensions = (1920, 1080);
         original.render(&project, 1.0, dimensions)?;
         let reference = original.overlay().expect("rendered text");
-        let measured = measure(&mut marked, &project, 1.0, dimensions, reference);
+        let measured = measure(&mut marked, &project, 1.0, dimensions, reference, None);
         let [cue] = measured.as_slice() else {
             panic!("expected one measured cue")
         };

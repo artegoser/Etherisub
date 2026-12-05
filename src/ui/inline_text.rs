@@ -15,10 +15,16 @@ struct Row {
     caret_span: Option<(Pixels, Pixels)>,
 }
 
+pub(super) struct RenderedLine {
+    pub bounds: Bounds<Pixels>,
+    pub stops: Vec<(usize, Pixels)>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct TextLayout {
     rows: Vec<Row>,
     line_height: Pixels,
+    measured: bool,
 }
 
 pub(super) fn ink_lines(
@@ -149,7 +155,45 @@ impl TextLayout {
                 }
             }
         }
-        Self { rows, line_height }
+        Self {
+            rows,
+            line_height,
+            measured: false,
+        }
+    }
+
+    pub fn align_to_rendered(&mut self, rendered: impl Iterator<Item = RenderedLine>) {
+        let visible = self.rows.iter_mut().filter(|row| row.ink.1 > row.ink.0);
+        for (row, measured) in visible.zip(rendered) {
+            let first = row.stops[0].0;
+            let last = row.stops.last().unwrap().0;
+            let Some(&(start, _)) = measured.stops.first() else {
+                continue;
+            };
+            let end = measured.stops.last().unwrap().0;
+            if !(first..=last).contains(&start) || !(first..=last).contains(&end) {
+                continue;
+            }
+            self.measured = true;
+            let height = (measured.bounds.size.height + px(4.0)).min(self.line_height);
+            row.caret_span = Some((measured.bounds.center().y - height / 2.0, height));
+            row.origin.y = measured.bounds.center().y - self.line_height / 2.0;
+            for (byte, x) in &mut row.stops {
+                let i = measured.stops.partition_point(|(at, _)| at < byte);
+                let rendered_x = match (
+                    i.checked_sub(1).map(|i| measured.stops[i]),
+                    measured.stops.get(i),
+                ) {
+                    (_, Some(&(_, next))) if i == 0 || measured.stops[i].0 == *byte => next,
+                    (Some((before, left)), Some(&(after, right))) => {
+                        left + (right - left) * ((*byte - before) as f32 / (after - before) as f32)
+                    }
+                    (Some((_, last)), None) => last,
+                    (None, _) => continue,
+                };
+                *x = rendered_x - row.origin.x;
+            }
+        }
     }
 
     fn row_at(&self, byte: usize, preferred: Option<usize>) -> Option<usize> {
@@ -271,9 +315,10 @@ impl TextLayout {
                 };
                 let left = lookup(start);
                 let right = lookup(end) + if newline { px(5.0) } else { px(0.0) };
+                let (top, height) = row.caret_span.unwrap_or((row.origin.y, self.line_height));
                 Some(Bounds::new(
-                    row.origin + point(left.min(right), px(0.0)),
-                    size((right - left).abs().max(px(2.0)), self.line_height),
+                    point(row.origin.x + left.min(right), top),
+                    size((right - left).abs().max(px(2.0)), height),
                 ))
             })
             .collect()
@@ -359,6 +404,7 @@ pub(super) struct InlineInput {
     head: usize,
     anchor: usize,
     caret_row: Option<usize>,
+    pending_hit: Option<Point<Pixels>>,
     desired_x: Option<Pixels>,
     marked: Option<Range<usize>>,
     layout: TextLayout,
@@ -379,6 +425,7 @@ impl InlineInput {
             head: 0,
             anchor: 0,
             caret_row: None,
+            pending_hit: None,
             desired_x: None,
             marked: None,
             layout: TextLayout::default(),
@@ -406,6 +453,7 @@ impl InlineInput {
     ) {
         let hit = at.map(|point| layout.hit(point));
         let start = text.floor_char_boundary(hit.map_or(text.len(), |(byte, _)| byte));
+        self.pending_hit = at.filter(|_| !layout.measured && !text.is_empty());
         self.text = text;
         self.layout = layout;
         self.head = start;
@@ -419,6 +467,14 @@ impl InlineInput {
     }
 
     pub fn place(&mut self, layout: TextLayout, bounds: Bounds<Pixels>) {
+        if layout.measured
+            && let Some(point) = self.pending_hit.take()
+        {
+            let (byte, row) = layout.hit(point);
+            self.head = self.text.floor_char_boundary(byte);
+            self.anchor = self.head;
+            self.caret_row = Some(row);
+        }
         self.layout = layout;
         self.bounds = bounds;
     }
@@ -455,6 +511,7 @@ impl InlineInput {
     }
 
     fn set_head(&mut self, at: usize, extend: bool, cx: &mut Context<Self>) {
+        self.pending_hit = None;
         let before = self.selected();
         self.head = self.text.floor_char_boundary(at);
         self.caret_row = None;
@@ -484,6 +541,7 @@ impl InlineInput {
     }
 
     fn change(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.pending_hit = None;
         if range.is_empty() && text.is_empty() {
             return;
         }
@@ -858,7 +916,45 @@ impl Render for InlineInput {
 
 #[cfg(test)]
 mod tests {
-    use super::byte_index;
+    use super::{RenderedLine, Row, TextLayout, byte_index};
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn selection_and_caret_share_the_rendered_cyrillic_boundaries() {
+        let mut layout = TextLayout {
+            rows: vec![Row {
+                origin: point(px(0.0), px(50.0)),
+                ink: (px(0.0), px(100.0)),
+                stops: vec![
+                    (0, px(0.0)),
+                    (2, px(25.0)),
+                    (4, px(50.0)),
+                    (6, px(75.0)),
+                    (7, px(100.0)),
+                ],
+                hard_break: false,
+                caret_span: None,
+            }],
+            line_height: px(32.0),
+            measured: false,
+        };
+        layout.align_to_rendered(std::iter::once(RenderedLine {
+            bounds: Bounds::new(point(px(10.0), px(10.0)), size(px(120.0), px(20.0))),
+            stops: vec![
+                (0, px(10.0)),
+                (2, px(46.0)),
+                (4, px(84.0)),
+                (6, px(115.0)),
+                (7, px(130.0)),
+            ],
+        }));
+        assert_eq!(layout.hit(point(px(45.0), px(20.0))), (2, 0));
+        assert_eq!(layout.hit(point(px(83.0), px(20.0))), (4, 0));
+        let selection = layout.selection(2..4);
+        assert_eq!(selection[0].left(), layout.caret(2, None).unwrap().0.x);
+        assert_eq!(selection[0].right(), layout.caret(4, None).unwrap().0.x);
+        assert_eq!(selection[0].size.height, px(24.0));
+    }
 
     #[test]
     fn utf16_positions_stay_on_utf8_boundaries() {
