@@ -36,6 +36,10 @@ macro_rules! tabler {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "etherisub-mark.svg",
+        include_bytes!("../../assets/etherisub-mark.svg"),
+    ),
     tabler!("icons/window-minimize.svg", "minus"),
     tabler!("icons/window-maximize.svg", "square"),
     tabler!("icons/window-restore.svg", "squares"),
@@ -417,8 +421,17 @@ impl Editor {
             .pr(px(12.0))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
                     .flex_none()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(
+                        Icon::empty()
+                            .path("etherisub-mark.svg")
+                            .size(px(21.0))
+                            .text_color(rgb(p.text)),
+                    )
                     .child("Etherisub"),
             )
             .child(
