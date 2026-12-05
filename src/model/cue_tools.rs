@@ -47,7 +47,7 @@ fn phrase_break(text: &str, total: usize) -> Option<usize> {
 impl Project {
     pub fn split_point<'a>(&self, cue: &'a Cue, at: usize) -> Result<(f64, &'a str, &'a str)> {
         ensure!(
-            cue.shape.is_none() && crate::formats::ass_drawing::spans(cue).next().is_none(),
+            cue.shape.is_none() && crate::formats::ass::drawing::spans(cue).next().is_none(),
             "Choose a text cue to split"
         );
         ensure!(

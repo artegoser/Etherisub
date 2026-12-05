@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{ass, ass_drawing, ass_markup, note};
+use super::ass::{self, drawing, fonts, markup};
+use super::note;
 use crate::model::{
     AssEvent, AssField, AssLine, Cue, Project, Property,
     formatting::{Change, ColorMatrix, FontResource, FormatChange},
@@ -86,7 +87,7 @@ pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>
                     }) {
                         data.push_str(next);
                     }
-                    let bytes = super::ass_fonts::unpack_resource(&data);
+                    let bytes = fonts::unpack_resource(&data);
                     if !bytes.is_empty() {
                         render.fonts.push(FontResource {
                             name: value.to_owned(),
@@ -116,7 +117,7 @@ fn convert_cues(
     let wrap = project.rendering.wrapping.unwrap_or(0);
     for cue in &mut project.cues {
         if !cue.layout.effect.is_empty() {
-            cue.layout.motion = ass_markup::motion(&cue.layout.effect);
+            cue.layout.motion = markup::motion(&cue.layout.effect);
             if cue.layout.motion.is_none() {
                 note(
                     warnings,
@@ -162,11 +163,11 @@ fn convert_cues(
                 .into_iter()
                 .filter_map(|(character, spacing)| (spacing == "\\n").then_some(character)),
         );
-        ass_drawing::promote(cue);
-        ass_drawing::promote_masks(cue);
-        let drawings: Vec<_> = ass_drawing::spans(cue).collect();
+        drawing::promote(cue);
+        drawing::promote_masks(cue);
+        let drawings: Vec<_> = drawing::spans(cue).collect();
         for (bytes, scale, baseline) in &drawings {
-            let Some(path) = ass_drawing::Path::parse(&cue.text[bytes.clone()]) else {
+            let Some(path) = drawing::Path::parse(&cue.text[bytes.clone()]) else {
                 note(warnings, "An invalid vector drawing was omitted");
                 continue;
             };
@@ -202,7 +203,7 @@ fn convert_cues(
                 if matches!(tag, "p" | "pbo") {
                     continue;
                 }
-                let operations = ass_markup::parse_all(tag, value, 0);
+                let operations = markup::parse_all(tag, value, 0);
                 if operations.is_empty() {
                     note(
                         warnings,

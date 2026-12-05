@@ -1,9 +1,5 @@
-mod ass;
-mod ass_fonts;
-mod ass_markup;
+pub(crate) mod ass;
 pub(crate) use ass::automatic_placement;
-pub(crate) mod ass_drawing;
-pub(crate) mod ass_inline;
 mod ether;
 mod eths;
 mod native;
@@ -52,14 +48,14 @@ pub(crate) fn cue_effect(cue: &crate::model::Cue) -> String {
     cue.layout
         .motion
         .as_ref()
-        .map_or_else(|| cue.layout.effect.clone(), ass_markup::effect)
+        .map_or_else(|| cue.layout.effect.clone(), ass::markup::effect)
 }
 
 pub(crate) fn set_cue_effect(cue: &mut crate::model::Cue, effect: &str) {
     cue.layout.motion = if cue.ass_event.is_some() {
         None
     } else {
-        ass_markup::motion(effect)
+        ass::markup::motion(effect)
     };
     if cue.layout.motion.is_some() {
         cue.layout.effect.clear();
@@ -444,7 +440,7 @@ fn write_timed_text(
     }
     let mut index = 0;
     for cue in project.sorted() {
-        let plain = ass_drawing::without_drawings(cue);
+        let plain = ass::drawing::without_drawings(cue);
         if cue.shape.is_some() || plain != cue.text {
             note(&mut warnings, "The target format omits vector drawings");
             if plain.trim().is_empty() {
@@ -574,9 +570,9 @@ mod tests {
             [1]
         );
         let mut styled = reopened;
-        ass_inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
-        assert!(ass_inline::Emphasis::Bold.active(&styled.cues[0], 0));
-        assert!(!ass_inline::Emphasis::Bold.active(&styled.cues[0], 2));
+        ass::inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
+        assert!(ass::inline::Emphasis::Bold.active(&styled.cues[0], 0));
+        assert!(!ass::inline::Emphasis::Bold.active(&styled.cues[0], 2));
         let exported = ass_source(&styled).unwrap().text;
         assert!(exported.contains("YCbCr Matrix: TV.709"));
         assert!(exported.contains(r"{\b1}A{\b0}\n{\fs22\kf12}B"));

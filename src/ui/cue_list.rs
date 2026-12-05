@@ -11,7 +11,7 @@ use super::scrolling::THUMB_TARGET;
 use super::text_input::{split_on_input_click, unicode_word_selection};
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, Tab, icon};
-use crate::formats::ass_drawing;
+use crate::formats::ass::drawing as ass_drawing;
 use crate::model::Project;
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 use crate::subtitle_tracks;
@@ -143,7 +143,7 @@ impl Editor {
         let Some(cue) = self.cue() else {
             return;
         };
-        if crate::formats::ass_drawing::is_drawing(cue) {
+        if crate::formats::ass::drawing::is_drawing(cue) {
             self.inspector.show_shape(window, cx);
             cx.notify();
             return;

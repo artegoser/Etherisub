@@ -2169,9 +2169,9 @@ impl Editor {
         if key.modifiers.control || key.modifiers.platform {
             if self.inline_edit.is_some()
                 && let Some(style) = match key.key.as_str() {
-                    "b" => Some(formats::ass_inline::Emphasis::Bold),
-                    "i" => Some(formats::ass_inline::Emphasis::Italic),
-                    "u" => Some(formats::ass_inline::Emphasis::Underline),
+                    "b" => Some(formats::ass::inline::Emphasis::Bold),
+                    "i" => Some(formats::ass::inline::Emphasis::Italic),
+                    "u" => Some(formats::ass::inline::Emphasis::Underline),
                     _ => None,
                 }
             {

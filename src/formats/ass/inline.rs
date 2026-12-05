@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use super::ass::{tags_iter, values};
-use super::ass_markup;
+use super::markup;
+use super::{tags_iter, values};
 use crate::model::{
     AssOverride, Cue, Property, Value,
     formatting::{Change, FormatChange},
@@ -83,7 +83,7 @@ fn apply(
     if cue.ass_event.is_none() && cue.layout.ass_overrides.is_empty() {
         let parse = |code: &str| {
             tags_iter(code)
-                .flat_map(|(tag, value)| ass_markup::parse_all(tag, value, 0))
+                .flat_map(|(tag, value)| markup::parse_all(tag, value, 0))
                 .collect::<Vec<_>>()
         };
         let replacement = parse(&code);
@@ -91,7 +91,7 @@ fn apply(
         let mut compiled = String::new();
         let mut changes_style = |change: &Change| {
             compiled.clear();
-            ass_markup::write(change, &mut compiled);
+            markup::write(change, &mut compiled);
             tags_iter(&compiled).any(|(tag, _)| tag == "r" || affects(tag))
         };
         let formatting = &mut cue.layout.formatting;
@@ -196,7 +196,7 @@ fn formatting_at(cue: &Cue, character: usize) -> String {
         .take_while(|block| block.character <= character)
     {
         for change in &block.changes {
-            ass_markup::write(change, &mut code);
+            markup::write(change, &mut code);
         }
     }
     for block in cue

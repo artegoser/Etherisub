@@ -1,3 +1,8 @@
+pub(crate) mod drawing;
+pub(super) mod fonts;
+pub(crate) mod inline;
+pub(super) mod markup;
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
@@ -268,8 +273,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             cue.set_value(Property::Y, start, y / height, false);
         }
         cue.remember_placement();
-        super::ass_drawing::promote(cue);
-        super::ass_drawing::promote_masks(cue);
+        drawing::promote(cue);
+        drawing::promote_masks(cue);
         cue.ass_event = Some(Arc::new(AssEvent {
             line: line.to_owned(),
             format: event_fields.into_iter().map(str::to_owned).collect(),
@@ -606,7 +611,7 @@ pub(super) fn encode_mapped(
         writeln!(out, "\n[Fonts]")?;
         for font in &project.rendering.fonts {
             writeln!(out, "fontname: {}", font.name.replace(['\n', '\r'], ""))?;
-            let data = super::ass_fonts::pack_resource(&font.bytes);
+            let data = fonts::pack_resource(&font.bytes);
             for record in data.as_bytes().chunks(80) {
                 out.write_all(record)?;
                 writeln!(out)?;
@@ -854,7 +859,7 @@ fn has_position(cue: &Cue) -> bool {
 }
 
 pub(crate) fn automatic_placement(cue: &Cue) -> bool {
-    !super::ass_drawing::is_drawing(cue)
+    !drawing::is_drawing(cue)
         && cue.layout.automatic_placement.unwrap_or_else(|| {
             cue.ass_event.as_ref().is_some_and(|event| {
                 !has_position(cue)
@@ -896,7 +901,7 @@ fn encode_source_cue(
         && cue.layout.ass_overrides == base.layout.ass_overrides;
     let source_style = uses_source_style(cue);
     let automatic = automatic_placement(cue);
-    let placement_changed = !super::ass_drawing::is_drawing(cue) && automatic == has_position(base);
+    let placement_changed = !drawing::is_drawing(cue) && automatic == has_position(base);
     let animated_path = !preview && cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1);
     if source_style
         && !animated_path
@@ -1164,7 +1169,7 @@ fn encode_cue(
             let y = value(Property::OriginY) * f64::from(project.height);
             write!(effects, "\\org({x:.6},{y:.6})")?;
         }
-        if super::ass_drawing::clip_inverse(cue).is_none()
+        if drawing::clip_inverse(cue).is_none()
             && (Property::CLIP
                 .iter()
                 .any(|property| cue.tracks.contains_key(property))
@@ -1227,7 +1232,7 @@ fn encode_cue(
         let actor = cue.layout.actor.replace([',', '\n', '\r'], "");
         let effect = cue.layout.motion.as_ref().map_or_else(
             || cue.layout.effect.replace([',', '\n', '\r'], ""),
-            super::ass_markup::effect,
+            markup::effect,
         );
         let style = if cue.layout.border_style == 3 {
             "Box"
@@ -1276,7 +1281,7 @@ fn ass_body(
     };
     let code = |tag: &AssOverride| {
         if let Some(mask) = &tag.mask {
-            return super::ass_drawing::mask_code(mask);
+            return drawing::mask_code(mask);
         }
         if tags_iter(&tag.code).any(|(name, _)| omit(name)) {
             tags_iter(&tag.code)
@@ -1293,10 +1298,10 @@ fn ass_body(
             if let Change::Graphic(shape) = change {
                 push_tags(output, &code);
                 code.clear();
-                output.push_str(&super::ass_drawing::shape_text_at(shape, time));
+                output.push_str(&drawing::shape_text_at(shape, time));
                 output.push_str(r"{\p0}");
             } else {
-                super::ass_markup::write(change, &mut code);
+                markup::write(change, &mut code);
             }
         }
         push_tags(output, &code);
@@ -1309,7 +1314,7 @@ fn ass_body(
         native(&mut output, block);
     }
     if let Some(shape) = &cue.shape {
-        output.push_str(&super::ass_drawing::shape_text_at(shape, time));
+        output.push_str(&drawing::shape_text_at(shape, time));
     }
     for (index, character) in cue.text.chars().enumerate() {
         for block in std::iter::from_fn(|| formatting.next_if(|block| block.character <= index)) {

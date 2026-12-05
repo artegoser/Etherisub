@@ -1,12 +1,12 @@
 use std::fmt::Write as _;
 
-use super::ass::{self, arguments, number, tags_iter};
+use super::{self as ass, arguments, number, tags_iter};
 use crate::model::{
     Property, Value,
     formatting::{Change, Highlight, MotionEffect},
 };
 
-pub(super) fn motion(effect: &str) -> Option<MotionEffect> {
+pub(in crate::formats) fn motion(effect: &str) -> Option<MotionEffect> {
     let mut fields = effect.split(';');
     let name = fields.next()?.trim();
     let mut number_at = || number(fields.next()?);
@@ -28,7 +28,7 @@ pub(super) fn motion(effect: &str) -> Option<MotionEffect> {
     }
 }
 
-pub(super) fn effect(motion: &MotionEffect) -> String {
+pub(in crate::formats) fn effect(motion: &MotionEffect) -> String {
     match motion {
         MotionEffect::Marquee {
             step_time,
@@ -64,7 +64,7 @@ fn array<const N: usize>(value: &str) -> Option<[f64; N]> {
         .ok()
 }
 
-pub(super) fn parse(tag: &str, value: &str, depth: u8) -> Option<Change> {
+pub(in crate::formats) fn parse(tag: &str, value: &str, depth: u8) -> Option<Change> {
     use Change::*;
     let value = value.trim();
     let result = match tag {
@@ -102,7 +102,7 @@ pub(super) fn parse(tag: &str, value: &str, depth: u8) -> Option<Change> {
             if let Some(bounds) = array(value) {
                 RectangleClip { bounds, inverse }
             } else {
-                let (_, scale, path) = super::ass_drawing::vector_clip(tag, value)?;
+                let (_, scale, path) = super::drawing::vector_clip(tag, value)?;
                 let precision = scale - 1;
                 let mut path = path.into_geometry();
                 let unit = 2.0_f64.powi(-i32::from(precision));
@@ -182,7 +182,7 @@ fn property_for_tag(tag: &str) -> Option<Property> {
     ass::values(tag, "0").and_then(|values| values.first().map(|(property, _)| *property))
 }
 
-pub(super) fn parse_all(tag: &str, value: &str, depth: u8) -> Vec<Change> {
+pub(in crate::formats) fn parse_all(tag: &str, value: &str, depth: u8) -> Vec<Change> {
     if matches!(tag, "shad" | "fsc") {
         let Some(value) = number(value) else {
             return Vec::new();
@@ -234,7 +234,7 @@ fn property_tag(property: Property) -> Option<&'static str> {
     })
 }
 
-pub(super) fn write(change: &Change, out: &mut String) {
+pub(in crate::formats) fn write(change: &Change, out: &mut String) {
     use Change::*;
     let millis = |seconds: f64| (seconds * 1000.0).round();
     let _ = match change {
@@ -319,7 +319,7 @@ pub(super) fn write(change: &Change, out: &mut String) {
             let tag = if *inverse { "iclip" } else { "clip" };
             write!(out, r"\{tag}({l},{t},{r},{b})")
         }
-        Mask(mask) => write!(out, "{}", super::ass_drawing::mask_code(mask)),
+        Mask(mask) => write!(out, "{}", super::drawing::mask_code(mask)),
         Graphic(_) => return,
         Fade { enter, exit } => write!(out, r"\fad({},{})", millis(*enter), millis(*exit)),
         OpacityEnvelope { values, times } => {

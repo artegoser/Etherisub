@@ -10,7 +10,7 @@ use super::scrolling::ScrollThumb;
 use super::theme::{mix, palette, radii};
 use super::vector_preview::{Shape as VectorShape, ShapeControls, Tool};
 use super::{Editor, MONO, Open, Property, icon_button, rgb};
-use crate::formats::{ass_drawing, ass_inline::Emphasis};
+use crate::formats::ass::{drawing as ass_drawing, inline::Emphasis};
 use crate::model::vector::Kind;
 use crate::model::{Cue, Project, Track, horizontal_anchor};
 

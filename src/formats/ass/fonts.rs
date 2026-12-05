@@ -1,4 +1,4 @@
-pub(super) fn unpack_resource(data: &str) -> Vec<u8> {
+pub(in crate::formats) fn unpack_resource(data: &str) -> Vec<u8> {
     let mut word = 0_u16;
     let mut bits = 0;
     let mut output = Vec::new();
@@ -14,7 +14,7 @@ pub(super) fn unpack_resource(data: &str) -> Vec<u8> {
     output
 }
 
-pub(super) fn pack_resource(data: &[u8]) -> String {
+pub(in crate::formats) fn pack_resource(data: &[u8]) -> String {
     let mut output = String::new();
     let mut word = 0_u16;
     let mut bits = 0;

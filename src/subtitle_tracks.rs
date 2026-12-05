@@ -454,7 +454,7 @@ impl Captions {
         let empty = captions.cues.is_empty()
             || (chosen != SubtitleFormat::Ass
                 && captions.cues.iter().all(|cue| {
-                    crate::formats::ass_drawing::without_drawings(cue)
+                    crate::formats::ass::drawing::without_drawings(cue)
                         .trim()
                         .is_empty()
                 }));

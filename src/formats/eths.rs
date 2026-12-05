@@ -226,7 +226,7 @@ mod tests {
         assert!(restored.cues[0].text.is_empty());
         assert!(restored.cues[1].layout.ass_overrides.is_empty());
         assert!(
-            crate::formats::ass_drawing::clip_drawings(&restored.cues[1])
+            crate::formats::ass::drawing::clip_drawings(&restored.cues[1])
                 .next()
                 .is_some()
         );

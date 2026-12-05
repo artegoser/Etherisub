@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::ass::tags_iter;
+use super::tags_iter;
 use crate::model::{
     AssOverride, Cue,
     formatting::{Change, FormatChange},
@@ -35,7 +35,7 @@ fn parse_command(token: &str) -> Option<Command> {
     })
 }
 
-pub(super) fn compile(path: &Geometry, multiplier: f64) -> String {
+pub(in crate::formats) fn compile(path: &Geometry, multiplier: f64) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
     for segment in &path.0 {
@@ -51,11 +51,11 @@ pub(super) fn compile(path: &Geometry, multiplier: f64) -> String {
 }
 
 #[cfg(test)]
-pub(super) fn shape_text(shape: &Shape) -> String {
+pub(in crate::formats) fn shape_text(shape: &Shape) -> String {
     shape_text_at(shape, 0.0)
 }
 
-pub(super) fn shape_text_at(shape: &Shape, time: f64) -> String {
+pub(in crate::formats) fn shape_text_at(shape: &Shape, time: f64) -> String {
     let scale = u16::from(shape.precision) + 1;
     let path = compile(
         &shape.path_at(time),
@@ -72,7 +72,7 @@ pub(super) fn shape_text_at(shape: &Shape, time: f64) -> String {
     format!(r"{{\p{scale}{baseline}}}{path}")
 }
 
-pub(super) fn mask_code(mask: &Mask) -> String {
+pub(in crate::formats) fn mask_code(mask: &Mask) -> String {
     let path = compile(&mask.path, 2.0_f64.powi(i32::from(mask.precision)));
     let tag = if mask.inverse { "iclip" } else { "clip" };
     let scale = if mask.precision == 0 {
@@ -169,7 +169,7 @@ impl Path {
         (starts_path && vertices.len() >= 2).then_some(Self { commands, vertices })
     }
 
-    pub(super) fn into_geometry(self) -> Geometry {
+    pub(in crate::formats) fn into_geometry(self) -> Geometry {
         Geometry(
             self.commands
                 .into_iter()
@@ -381,7 +381,7 @@ pub fn drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
 
 /// Decode a standalone drawing into local coordinates, retaining its paint
 /// and layout overrides. A trailing override uses boundary 1, after the shape.
-pub(super) fn promote(cue: &mut Cue) {
+pub(in crate::formats) fn promote(cue: &mut Cue) {
     if cue.shape.is_some() {
         return;
     }
@@ -425,7 +425,7 @@ pub(super) fn promote(cue: &mut Cue) {
     cue.text.clear();
 }
 
-pub(super) fn promote_masks(cue: &mut Cue) {
+pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
     if !cue
         .layout
         .ass_overrides
@@ -477,7 +477,10 @@ pub(super) fn promote_masks(cue: &mut Cue) {
     cue.layout.ass_overrides = promoted;
 }
 
-pub(super) fn vector_clip<'a>(name: &str, value: &'a str) -> Option<(&'a str, u8, Path)> {
+pub(in crate::formats) fn vector_clip<'a>(
+    name: &str,
+    value: &'a str,
+) -> Option<(&'a str, u8, Path)> {
     if !matches!(name, "clip" | "iclip") {
         return None;
     }

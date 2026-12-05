@@ -11,9 +11,9 @@ use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
 use super::{Editor, MONO, button, button_label, icon, icon_button};
-use crate::formats::{
-    ass_drawing,
-    ass_inline::{self, Emphasis},
+use crate::formats::ass::{
+    drawing as ass_drawing,
+    inline::{self as ass_inline, Emphasis},
 };
 use crate::model::{Cue, Property, Value, parse_time, timecode};
 

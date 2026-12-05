@@ -1,7 +1,7 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{IMAGE_TYPE_CHARACTER, Image, Overlay, Renderer};
-use crate::formats::ass_drawing;
+use crate::formats::ass::drawing as ass_drawing;
 use crate::model::{AssOverride, Project};
 
 const MARKER_BLUE: u8 = 250;

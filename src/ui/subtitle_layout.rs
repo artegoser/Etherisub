@@ -4,7 +4,7 @@ use gpui::{Bounds, LineFragment, LineWrapperHandle, Pixels, TextSystem, point, p
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{drawing::cue_font, inline_text::ink_lines};
-use crate::formats::ass_drawing;
+use crate::formats::ass::drawing as ass_drawing;
 use crate::libass;
 use crate::model::{Cue, Project, Property};
 use crate::subtitle_tracks;

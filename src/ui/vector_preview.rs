@@ -3,7 +3,7 @@ use gpui::*;
 use super::drawing::{fill_rect, line, offset};
 use super::theme::mix;
 use super::{Editor, Property};
-use crate::formats::ass_drawing::{
+use crate::formats::ass::drawing::{
     Drawing, clip_drawings, clip_inverse, drawings_at, point_bounds, set_mask,
 };
 use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
@@ -496,7 +496,7 @@ impl Editor {
             self.choose_preview_tool(Tool::Select, window, cx);
         } else if let Some(start) = self
             .cue()
-            .filter(|cue| crate::formats::ass_drawing::is_drawing(cue))
+            .filter(|cue| crate::formats::ass::drawing::is_drawing(cue))
             .map(|cue| cue.start)
         {
             if self.clock.is_some() {

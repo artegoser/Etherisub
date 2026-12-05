@@ -224,9 +224,9 @@ impl Project {
         for cue in self
             .sorted()
             .into_iter()
-            .filter(|cue| !crate::formats::ass_drawing::is_drawing(cue))
+            .filter(|cue| !crate::formats::ass::drawing::is_drawing(cue))
         {
-            let text = crate::formats::ass_drawing::display_text(cue);
+            let text = crate::formats::ass::drawing::display_text(cue);
             let duration = cue.end - cue.start;
             let mut add = |issue| issues.entry(cue.id).or_default().push(issue);
             if text.trim().is_empty() {
