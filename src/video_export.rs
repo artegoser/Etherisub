@@ -1,4 +1,5 @@
 mod hardware;
+mod pixels;
 
 pub use hardware::Backend;
 
@@ -7,8 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use ff::format::Pixel;
-use ff::software::scaling;
 use ff::{Rational, Rescale, codec, decoder, encoder, format, frame};
 use ffmpeg_next as ff;
 
@@ -282,10 +281,7 @@ struct Pipeline {
     quality: usize,
     step: i64,
     last_pts: Option<i64>,
-    rgb_scale: Option<scaling::Context>,
-    yuv_scale: scaling::Context,
-    rgb: frame::Video,
-    yuv: frame::Video,
+    frames: pixels::Frames,
 }
 
 struct SubtitleTiming {
@@ -368,6 +364,13 @@ impl Pipeline {
             .video()?;
         encoder.set_width(width);
         encoder.set_height(height);
+        let frames = pixels::Frames::new(
+            &decoder,
+            &mut encoder,
+            width,
+            height,
+            backend.input_format(),
+        );
         encoder.set_aspect_ratio(decoder.aspect_ratio());
         encoder.set_time_base(TIME_BASE);
         let rate = source.avg_frame_rate();
@@ -413,15 +416,6 @@ impl Pipeline {
             stream.set_avg_frame_rate(rate);
         }
 
-        let yuv_scale = scaling::Context::get(
-            Pixel::BGRA,
-            width,
-            height,
-            backend.input_format(),
-            width,
-            height,
-            scaling::Flags::BILINEAR,
-        )?;
         Ok(Self {
             decoder,
             encoder,
@@ -436,10 +430,7 @@ impl Pipeline {
             quality,
             step: (1_000.0 / fps).round() as i64,
             last_pts: None,
-            rgb_scale: None,
-            yuv_scale,
-            rgb: frame::Video::empty(),
-            yuv: frame::Video::empty(),
+            frames,
         })
     }
 
@@ -473,52 +464,31 @@ impl Pipeline {
             .last_pts
             .map_or(timestamp.max(0), |last| timestamp.max(last + 1));
         let time = pts as f64 / 1_000.0;
-        let source_changed = self.rgb_scale.as_ref().is_none_or(|scaler| {
-            let input = scaler.input();
-            input.width != source.width()
-                || input.height != source.height()
-                || input.format != source.format()
-        });
-        if source_changed {
-            self.rgb_scale = Some(scaling::Context::get(
-                source.format(),
-                source.width(),
-                source.height(),
-                Pixel::BGRA,
-                self.width,
-                self.height,
-                scaling::Flags::BICUBIC,
-            )?);
-        }
-        self.rgb_scale
-            .as_mut()
-            .unwrap()
-            .run(source, &mut self.rgb)?;
-        if self.subtitle_timing.needs_render(project, time) {
+        let overlay_changed = if self.subtitle_timing.needs_render(project, time) {
             self.renderer.render(
                 &libass::snapshot(project, time),
                 time,
                 (self.width, self.height),
-            )?;
-        }
-        if let Some(overlay) = self.renderer.overlay() {
-            let stride = self.rgb.stride(0);
-            overlay.blend_onto(self.rgb.data_mut(0), stride);
-        }
-        self.yuv_scale.run(&self.rgb, &mut self.yuv)?;
-        self.yuv.set_pts(Some(pts));
-        self.yuv.set_kind(ff::picture::Type::None);
+            )?
+        } else {
+            false
+        };
+        let frame = self
+            .frames
+            .convert(source, self.renderer.overlay(), overlay_changed)?;
+        frame.set_pts(Some(pts));
+        frame.set_kind(ff::picture::Type::None);
         match self.backend {
             Backend::Cpu => {
-                self.yuv.set_quality(self.quality);
-                self.encoder.send_frame(&self.yuv)
+                frame.set_quality(self.quality);
+                self.encoder.send_frame(frame)
             }
             Backend::Vaapi => {
-                let surface = hardware::upload(&self.encoder, &self.yuv).map_err(HardwareError)?;
+                let surface = hardware::upload(&self.encoder, frame).map_err(HardwareError)?;
                 self.encoder.send_frame(&surface)
             }
             Backend::VideoToolbox | Backend::MediaFoundation | Backend::Nvenc => {
-                self.encoder.send_frame(&self.yuv)
+                self.encoder.send_frame(frame)
             }
         }
         .context("Encode video frame")
