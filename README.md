@@ -1,10 +1,13 @@
 <h1 align="center">Etherisub</h1>
 
-<p align="center">Frame-accurate subtitle editing, typesetting, and animation.</p>
+<p align="center">THE Visual subtitle editor with advanced styling and keyframe animation, shapes, and masks.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/artegoser/Etherisub/releases">Download Etherisub</a></strong>
-  · Linux, macOS, and Windows · x86-64 and ARM64
+  <strong>Linux</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-linux-x86_64.AppImage">x86-64</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-linux-aarch64.AppImage">ARM64</a>
+  &nbsp;·&nbsp;
+  <strong>macOS</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-macos-arm64.zip">Apple Silicon</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-macos-x86_64.zip">Intel</a>
+  &nbsp;·&nbsp;
+  <strong>Windows</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-windows-x64.zip">x64</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-windows-arm64.zip">ARM64</a>
 </p>
 
 ![Etherisub editing Spring with styled subtitles, a waveform, layered clips, and animation keyframes](assets/readme/editor.webp)
@@ -13,7 +16,7 @@
 
 ## Features
 
-- Edit captions over the video or on a timeline with an audio waveform.
+- Time captions frame by frame on a timeline with an audio waveform.
 - Style and animate text, vector shapes, and masks with keyframes.
 - Import and export ASS, SRT, and WebVTT. Save editable projects as `.ether`.
 - Manage embedded audio and subtitle tracks, or render subtitles into the video.
