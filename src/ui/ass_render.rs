@@ -9,6 +9,7 @@ use crate::libass::{self, has_ink};
 use crate::model::Project;
 use crate::subtitle_tracks::Font;
 
+pub(super) use crate::libass::cue_changes_over_time as changes_over_time;
 pub use crate::libass::snapshot_active as snapshot;
 
 const TEXTURE_GUARD: usize = 2;
@@ -37,17 +38,6 @@ impl Scene {
             && (self.time == other.time || !self.project.cues.iter().any(changes_over_time))
             && self.project == other.project
     }
-}
-
-pub(super) fn changes_over_time(cue: &crate::model::Cue) -> bool {
-    !cue.layout.effect.is_empty()
-        || cue.tracks.values().any(|track| track.keys.len() > 1)
-        || cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1)
-        || cue.layout.ass_overrides.iter().any(|block| {
-            [r"\move", r"\t", r"\fad", r"\k", r"\K"]
-                .iter()
-                .any(|tag| block.code.contains(tag))
-        })
 }
 
 enum Request {

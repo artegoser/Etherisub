@@ -427,6 +427,17 @@ impl Drop for Renderer {
     }
 }
 
+pub(crate) fn cue_changes_over_time(cue: &crate::model::Cue) -> bool {
+    !cue.layout.effect.is_empty()
+        || cue.tracks.values().any(|track| track.keys.len() > 1)
+        || cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1)
+        || cue.layout.ass_overrides.iter().any(|block| {
+            [r"\move", r"\t", r"\fad", r"\k", r"\K"]
+                .iter()
+                .any(|tag| block.code.contains(tag))
+        })
+}
+
 pub fn snapshot(project: &Project, time: f64) -> Project {
     let mut snapshot = snapshot_active(project, time);
     sample_paths(&mut snapshot, time);

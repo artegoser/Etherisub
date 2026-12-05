@@ -14,6 +14,7 @@ use crate::subtitle_tracks::{copy_metadata, copy_stream, origin, read_packet, wr
 
 const TIME_BASE: Rational = Rational(1, 1000);
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
+const ASS_TIME_STEP: f64 = 0.01;
 
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -110,7 +111,14 @@ pub fn render(
     let input_origin = origin(&input);
     let duration = input.duration().max(0) as f64 / 1_000_000.0;
     let fonts = crate::subtitle_tracks::fonts(&input);
-    let mut pipeline = Pipeline::new(&source_video, &mut output, input_origin, settings, &fonts)?;
+    let mut pipeline = Pipeline::new(
+        &source_video,
+        &mut output,
+        input_origin,
+        settings,
+        &fonts,
+        SubtitleTiming::new(project),
+    )?;
     let mut copied = vec![None; input.nb_streams() as usize];
     if settings.audio {
         for stream in input
@@ -180,6 +188,7 @@ struct Pipeline {
     decoder: decoder::Video,
     encoder: encoder::video::Encoder,
     renderer: libass::Renderer,
+    subtitle_timing: SubtitleTiming,
     input_base: Rational,
     output_base: Rational,
     origin: i64,
@@ -194,6 +203,57 @@ struct Pipeline {
     yuv: frame::Video,
 }
 
+struct SubtitleTiming {
+    boundaries: Vec<f64>,
+    until: f64,
+    stable_from: f64,
+    animated: bool,
+    stable_rendered: bool,
+}
+
+impl SubtitleTiming {
+    fn new(project: &Project) -> Self {
+        let mut boundaries: Vec<_> = project
+            .cues
+            .iter()
+            .flat_map(|cue| [cue.start, cue.end])
+            .collect();
+        boundaries.sort_unstable_by(f64::total_cmp);
+        Self {
+            boundaries,
+            until: f64::NEG_INFINITY,
+            stable_from: f64::NEG_INFINITY,
+            animated: false,
+            stable_rendered: false,
+        }
+    }
+
+    fn needs_render(&mut self, project: &Project, time: f64) -> bool {
+        if time >= self.until {
+            let next = self
+                .boundaries
+                .partition_point(|&boundary| boundary <= time);
+            self.until = self.boundaries.get(next).copied().unwrap_or(f64::INFINITY);
+            self.stable_from = if next == 0 {
+                f64::NEG_INFINITY
+            } else {
+                self.boundaries[next - 1] + ASS_TIME_STEP
+            };
+            self.animated = project
+                .cues
+                .iter()
+                .any(|cue| cue.contains(time) && libass::cue_changes_over_time(cue));
+            self.stable_rendered = false;
+        }
+        // ASS timestamps can be rounded to centiseconds. Sample libass around
+        // both edges even while the exact active cue set stays the same.
+        let stable = (self.stable_from..self.until - ASS_TIME_STEP).contains(&time);
+        let render = self.animated || !stable || !self.stable_rendered;
+        self.stable_rendered = stable;
+        render
+    }
+}
+
 impl Pipeline {
     fn new(
         source: &format::stream::Stream<'_>,
@@ -201,10 +261,16 @@ impl Pipeline {
         origin: i64,
         settings: Settings,
         fonts: &[crate::subtitle_tracks::Font],
+        subtitle_timing: SubtitleTiming,
     ) -> Result<Self> {
-        let decoder = codec::context::Context::from_parameters(source.parameters())?
-            .decoder()
-            .video()?;
+        let threads = std::thread::available_parallelism().map_or(2, |count| count.get().min(4));
+        let mut decoder = codec::context::Context::from_parameters(source.parameters())?;
+        decoder.set_threading(codec::threading::Config {
+            kind: codec::threading::Type::Frame,
+            count: threads,
+            ..Default::default()
+        });
+        let decoder = decoder.decoder().video()?;
         let input_height = decoder.height().max(1);
         let height = settings.height.unwrap_or(input_height).clamp(2, 4320) & !1;
         let width = ((f64::from(decoder.width()) * f64::from(height) / f64::from(input_height))
@@ -218,6 +284,11 @@ impl Pipeline {
         encoder.set_width(width);
         encoder.set_height(height);
         encoder.set_format(Pixel::YUV420P);
+        encoder.set_threading(codec::threading::Config {
+            kind: codec::threading::Type::Slice,
+            count: threads,
+            ..Default::default()
+        });
         encoder.set_aspect_ratio(decoder.aspect_ratio());
         encoder.set_time_base(TIME_BASE);
         let rate = source.avg_frame_rate();
@@ -262,6 +333,7 @@ impl Pipeline {
             decoder,
             encoder,
             renderer: libass::Renderer::new(fonts)?,
+            subtitle_timing,
             input_base: source.time_base(),
             output_base: TIME_BASE,
             origin,
@@ -332,11 +404,13 @@ impl Pipeline {
             .as_mut()
             .unwrap()
             .run(source, &mut self.rgb)?;
-        self.renderer.render(
-            &libass::snapshot(project, time),
-            time,
-            (self.width, self.height),
-        )?;
+        if self.subtitle_timing.needs_render(project, time) {
+            self.renderer.render(
+                &libass::snapshot(project, time),
+                time,
+                (self.width, self.height),
+            )?;
+        }
         if let Some(overlay) = self.renderer.overlay() {
             let stride = self.rgb.stride(0);
             overlay.blend_onto(self.rgb.data_mut(0), stride);
@@ -361,6 +435,38 @@ impl Pipeline {
                 Err(ff::Error::Other { errno }) if errno == ff::error::EAGAIN => return Ok(()),
                 Err(error) => return Err(error).context("Read encoded video packet"),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_reuses_static_overlays_and_renders_every_animated_frame() {
+        let mut project = Project::default();
+        project.add(1.0, 3.0, "Static");
+        project.add(2.0, 4.0, "Animated");
+        project.cues[1].layout.effect = "Scroll up;0;360;40".into();
+        let mut timeline = SubtitleTiming::new(&project);
+        for (time, render) in [
+            (0.0, true),
+            (0.5, false),
+            (1.0, true),
+            (1.004, true),
+            (1.5, true),
+            (1.8, false),
+            (1.997, true),
+            (2.0, true),
+            (2.5, true),
+            (3.0, true),
+            (3.5, true),
+            (4.0, true),
+            (4.5, true),
+            (4.7, false),
+        ] {
+            assert_eq!(timeline.needs_render(&project, time), render, "at {time}s");
         }
     }
 }
