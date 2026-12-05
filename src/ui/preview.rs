@@ -970,6 +970,7 @@ impl Editor {
     ) {
         let Some(cue) = self.cue() else { return };
         let property = Property::RotationZ;
+        let time = self.property_edit_time(property);
         let mut drag = RotateDrag {
             cue: cue.id,
             origin: frame.origin
@@ -981,7 +982,7 @@ impl Editor {
                 * f64::from(self.project.height)
                 / f64::from(self.project.width),
             pointer_angle: None,
-            angle: cue.sample(property, self.time),
+            angle: cue.sample(property, time),
             initial_track: cue.tracks.get(&property).cloned(),
         };
         drag.pointer_angle = drag.pointer_angle(position);
@@ -1666,11 +1667,11 @@ impl Editor {
         self.preview_drag = Some(Drag::Move(MoveDrag {
             start,
             frame,
-            x: cue.sample(Property::X, self.time),
-            y: cue.sample(Property::Y, self.time),
-            width: cue.sample(Property::Width, self.time),
+            x: cue.sample(Property::X, self.property_edit_time(Property::X)),
+            y: cue.sample(Property::Y, self.property_edit_time(Property::Y)),
+            width: cue.sample(Property::Width, self.property_edit_time(Property::Width)),
             edge,
-            wrap_center: cue.wrap_center(self.time),
+            wrap_center: cue.wrap_center(self.property_edit_time(Property::Width)),
             clipped_shape,
         }));
     }
@@ -1697,13 +1698,14 @@ impl Editor {
             cx.notify();
             return;
         }
+        let property = Property::RotationZ;
+        let rotation_time = self.property_edit_time(property);
         if let Some(Drag::Rotate(drag)) = &mut self.preview_drag {
-            let property = Property::RotationZ;
             if let Some(angle) = drag.update(point, window.modifiers().shift)
                 && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == drag.cue)
-                && (cue.sample(property, self.time) - property.clamp(angle)).abs() > 1e-6
+                && (cue.sample(property, rotation_time) - property.clamp(angle)).abs() > 1e-6
             {
-                cue.set_value(property, self.time, angle, self.auto_key);
+                cue.set_value(property, rotation_time, angle, self.auto_key);
                 self.note_change(cx);
                 self.inspector
                     .sync(self.cue(), self.time, false, window, cx);
@@ -1717,6 +1719,9 @@ impl Editor {
         let dx = f64::from(f32::from(delta.x)) / f64::from(f32::from(drag.frame.size.width));
         let dy = f64::from(f32::from(delta.y)) / f64::from(f32::from(drag.frame.size.height));
         let time = self.time;
+        let x_time = self.property_edit_time(Property::X);
+        let y_time = self.property_edit_time(Property::Y);
+        let width_time = self.property_edit_time(Property::Width);
         let auto_key = self.auto_key;
         let Some(cue) = self
             .project
@@ -1727,12 +1732,12 @@ impl Editor {
             return;
         };
         if drag.edge == 0 {
-            cue.move_property(Property::X, time, drag.x + dx, auto_key);
-            cue.move_property(Property::Y, time, drag.y + dy, auto_key);
+            cue.move_property(Property::X, x_time, drag.x + dx, auto_key);
+            cue.move_property(Property::Y, y_time, drag.y + dy, auto_key);
             if let Some(initial) = &drag.clipped_shape {
                 let shift = [
-                    cue.sample(Property::X, time) - drag.x,
-                    cue.sample(Property::Y, time) - drag.y,
+                    cue.sample(Property::X, x_time) - drag.x,
+                    cue.sample(Property::Y, y_time) - drag.y,
                 ];
                 super::vector_preview::translate_clipping(
                     cue,
@@ -1748,7 +1753,7 @@ impl Editor {
             }
         } else {
             cue.resize_wrap(
-                time,
+                width_time,
                 drag.width + 2.0 * dx * f64::from(drag.edge),
                 drag.wrap_center,
                 auto_key,

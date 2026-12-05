@@ -268,7 +268,7 @@ impl Inspector {
                     }
                     ColorEvent::Changed(color) => {
                         let [_, r, g, b] = color.to_be_bytes();
-                        let time = editor.time;
+                        let time = editor.property_edit_time(property);
                         let auto_key = editor.auto_key;
                         if editor.cue().is_some() {
                             let value = Value::Rgb([r, g, b].map(f64::from));
@@ -589,7 +589,7 @@ impl Editor {
     }
 
     fn set_shape_value(&mut self, field: Field, value: f64, cx: &mut Context<Self>) {
-        let time = self.time;
+        let time = self.path_edit_time();
         let auto_key = self.auto_key;
         let Some(cue) = self.cue_mut() else { return };
         let local = cue.local(time);
@@ -1114,6 +1114,15 @@ impl Editor {
                     .total_cmp(&(cue.start + b.at - time).abs())
             })
             .map(|(index, _)| index)
+    }
+
+    pub(super) fn path_edit_time(&self) -> f64 {
+        self.cue()
+            .and_then(|cue| {
+                let index = self.path_key_at_frame(self.time)?;
+                Some(cue.start + cue.shape.as_ref()?.keys[index].at)
+            })
+            .unwrap_or(self.time)
     }
 
     pub(super) fn toggle_path_key_at(&mut self, time: f64, cx: &mut Context<Self>) {

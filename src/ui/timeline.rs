@@ -2354,7 +2354,7 @@ impl Editor {
             self.focus.focus(window);
             self.choose_property(property, cx);
             if let Some(index) = index {
-                self.key = Some(index);
+                self.select_property_key(index, window, cx);
                 self.timeline_drag = Some(TimelineDrag::Key {
                     index,
                     range: Graph::new(
@@ -2441,13 +2441,14 @@ impl Editor {
                     .enumerate()
                     .find(|(i, _)| near(graph.point(axis, *i)))
                 {
+                    let range = graph.range;
+                    self.select_property_key(index, window, cx);
                     self.timeline_drag = Some(TimelineDrag::Key {
                         index,
-                        range: graph.range,
+                        range,
                         press: Some(at),
                         time_only: false,
                     });
-                    self.key = Some(index);
                     cx.notify();
                     return;
                 }

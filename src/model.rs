@@ -748,11 +748,12 @@ impl Cue {
 
     pub fn move_property(&mut self, property: Property, time: f64, value: f64, auto_key: bool) {
         let value = property.clamp(value);
+        let local = self.local(time);
         if !auto_key
             && self
                 .tracks
                 .get(&property)
-                .is_some_and(|track| !track.keys.is_empty())
+                .is_some_and(|track| !track.keys.is_empty() && track.key_at(local).is_none())
         {
             let current = self.value(property, time).scalar();
             self.track_mut(property).offset += value - current;
@@ -1027,14 +1028,27 @@ mod tests {
         curve.anchor_handles(0.1, 0.4);
         curve.tangents = Some([3.4, -2.0]);
         let keys = cue.tracks[&Property::X].keys.clone();
-        cue.move_property(Property::X, 0.0, 0.75, false);
+        cue.move_property(Property::X, 1.0, 0.75, false);
         assert_eq!(cue.tracks[&Property::X].keys, keys);
-        assert!((cue.sample(Property::X, 0.0) - 0.75).abs() < 0.00001);
+        assert!((cue.sample(Property::X, 1.0) - 0.75).abs() < 0.00001);
         cue.set_value(Property::X, 2.0, -0.5, true);
         assert_eq!(
             cue.tracks[&Property::X].keys[0].curve.tangents,
             Some([3.4, -2.0])
         );
+    }
+
+    #[test]
+    fn preview_move_at_an_existing_key_edits_only_that_key() {
+        let mut cue = Cue::new(1, 0.5, 4.0, "motion");
+        let property = Property::X;
+        cue.set_value(property, 0.5, 0.2, true);
+        cue.set_value(property, 2.5, 0.4, true);
+        cue.move_property(property, 2.5, 0.75, false);
+        assert_eq!(cue.sample(property, 0.5), 0.2);
+        assert_eq!(cue.sample(property, 2.5), 0.75);
+        assert_eq!(cue.tracks[&property].offset, 0.0);
+        assert_eq!(cue.tracks[&property].keys.len(), 2);
     }
 
     #[test]

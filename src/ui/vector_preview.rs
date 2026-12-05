@@ -471,6 +471,7 @@ pub(super) struct Edit {
     projection: Projection,
     handle: Handle,
     initial_pointer: [f64; 2],
+    time: f64,
 }
 
 impl Editor {
@@ -651,12 +652,18 @@ impl Editor {
         if let Some(handle) = handle
             && let Some(initial_pointer) = shape.projection.unproject(at)
         {
+            let time = if shape.drawing.clip.is_none() {
+                self.path_edit_time()
+            } else {
+                self.time
+            };
             self.vector_gesture = Some(Gesture::Edit(Box::new(Edit {
                 cue: cue.clone(),
                 projection: shape.projection,
                 drawing: shape.drawing,
                 handle,
                 initial_pointer,
+                time,
             })));
         } else {
             self.begin_caption_move(at, frame, 0);
@@ -715,7 +722,7 @@ impl Editor {
                 }
                 let mut next = edit.cue.clone();
                 edit.drawing
-                    .edit(&mut next, &points, self.time, self.auto_key);
+                    .edit(&mut next, &points, edit.time, self.auto_key);
                 if matches!(edit.handle, Handle::Vertex(_))
                     && let Some(shape) = &mut next.shape
                     && edit.drawing.clip.is_none()
@@ -731,7 +738,7 @@ impl Editor {
                 let new_bounds = point_bounds(points.iter().copied());
                 let next_shape = (edit.drawing.clip.is_none() && new_bounds != old_bounds)
                     .then(|| {
-                        drawings_at(&next, self.time)
+                        drawings_at(&next, edit.time)
                             .find(|drawing| drawing.bytes.start == edit.drawing.bytes.start)
                     })
                     .flatten();
@@ -742,27 +749,38 @@ impl Editor {
                         &next_shape,
                         edit.projection.frame,
                         script,
-                        self.time,
+                        edit.time,
                     );
-                    let original = Projection::new(
-                        &edit.cue,
-                        &edit.drawing,
-                        edit.projection.frame,
-                        script,
-                        self.time,
-                    );
-                    let offset = original.project([0.0, 0.0]) - current.project([0.0, 0.0]);
-                    for (shift, dimension, property) in [
-                        (offset.x, edit.projection.frame.size.width, Property::X),
-                        (offset.y, edit.projection.frame.size.height, Property::Y),
-                    ] {
-                        if shift.abs() > px(0.01) {
-                            next.move_property(
-                                property,
-                                self.time,
-                                next.sample(property, self.time) + f64::from(shift / dimension),
-                                self.auto_key,
-                            );
+                    let origin = edit.projection.project([0.0, 0.0]);
+                    if next
+                        .shape
+                        .as_ref()
+                        .is_some_and(|shape| shape.key_at(next.local(edit.time)).is_some())
+                    {
+                        // Keep size-dependent alignment compensation in this path key.
+                        // Applying it to position would also shift the other paths.
+                        if let Some(shift) = current.unproject(origin) {
+                            for point in &mut points {
+                                point[0] += shift[0];
+                                point[1] += shift[1];
+                            }
+                            edit.drawing
+                                .edit(&mut next, &points, edit.time, self.auto_key);
+                        }
+                    } else {
+                        let offset = origin - current.project([0.0, 0.0]);
+                        for (shift, dimension, property) in [
+                            (offset.x, edit.projection.frame.size.width, Property::X),
+                            (offset.y, edit.projection.frame.size.height, Property::Y),
+                        ] {
+                            if shift.abs() > px(0.01) {
+                                next.move_property(
+                                    property,
+                                    edit.time,
+                                    next.sample(property, edit.time) + f64::from(shift / dimension),
+                                    self.auto_key,
+                                );
+                            }
                         }
                     }
                 }

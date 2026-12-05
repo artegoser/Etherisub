@@ -680,6 +680,7 @@ impl Editor {
     }
 
     fn step_frame(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.key = None;
         if self.clock.is_some() {
             self.toggle_play(window, cx);
         }
@@ -941,7 +942,7 @@ impl Editor {
     }
 
     fn set_value(&mut self, property: Property, value: f64, cx: &mut Context<Self>) {
-        let time = self.time;
+        let time = self.property_edit_time(property);
         let auto_key = self.auto_key;
         let value = property.clamp(value);
         if let Some(cue) = self.cue_mut()
@@ -1007,6 +1008,27 @@ impl Editor {
                     .total_cmp(&(cue.start + b.at - time).abs())
             })
             .map(|(index, _)| index)
+    }
+
+    fn property_key_time(&self, property: Property, index: usize) -> Option<f64> {
+        let cue = self.cue()?;
+        Some(cue.start + cue.tracks.get(&property)?.keys.get(index)?.at)
+    }
+
+    fn property_edit_time(&self, property: Property) -> f64 {
+        self.key_at_frame(property, self.time)
+            .and_then(|index| self.property_key_time(property, index))
+            .unwrap_or(self.time)
+    }
+
+    fn select_property_key(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(time) = self.property_key_time(self.property, index) {
+            if self.clock.is_some() {
+                self.toggle_play(window, cx);
+            }
+            self.key = Some(index);
+            self.seek(time, window, cx);
+        }
     }
 
     fn show_playhead_keys(&self) -> bool {
