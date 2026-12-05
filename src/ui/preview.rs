@@ -1,6 +1,7 @@
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
+use super::ass_render::Sync;
 use super::drawing::{contains, cue_font, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
 use super::scrolling::ScrollThumb;
@@ -134,9 +135,10 @@ impl CaptionInk {
         renderer: &super::ass_render::Renderer,
         cue: Option<&(u64, SharedString)>,
         frame: Bounds<Pixels>,
+        sync: Sync,
     ) -> Option<Self> {
         let (id, text) = cue?;
-        let bands = renderer.ink_bands(frame, *id);
+        let bands = renderer.ink_bands(frame, *id, sync);
         let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
         Some(Self {
             id: *id,
@@ -448,6 +450,16 @@ impl Editor {
         self.info.as_ref().is_some_and(|info| info.video)
     }
 
+    pub(super) fn preview_sync(&self) -> Sync {
+        if !self.has_video_preview() {
+            Sync::Canvas
+        } else if self.clock.is_some() || self.scrubbing() {
+            Sync::Video
+        } else {
+            Sync::PausedVideo
+        }
+    }
+
     fn picture_at_playhead(&self) -> Option<&crate::media::PreviewFrame> {
         self.picture
             .iter()
@@ -467,13 +479,15 @@ impl Editor {
         })
     }
 
-    pub(super) fn request_ass_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn request_ass_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let time = self.preview_time().unwrap_or(self.time);
         let snapshot = super::ass_render::snapshot(self.timeline_preview_project(), time);
         let upcoming = self.upcoming_ass_scenes(time);
         let invert =
             self.inline_edit.is_some() && !self.inline_input.read(cx).selection().is_empty();
-        let busy = {
+        let sync = self.preview_sync();
+        let picture = self.picture_at_playhead().map(|frame| frame.image.clone());
+        let (busy, dropped) = {
             let mut renderer = self.ass_preview.borrow_mut();
             let pick = self.clock.is_none()
                 && !self.scrubbing()
@@ -481,8 +495,15 @@ impl Editor {
                 && self.vector_gesture.is_none();
             renderer.request(snapshot, time, self.preview_dimensions(), invert, pick);
             renderer.prefetch(upcoming, self.preview_dimensions());
-            renderer.busy()
+            let dropped =
+                picture.and_then(|image| renderer.present_video(image, time, sync, window));
+            (renderer.busy(), dropped)
         };
+        if let Some(image) = dropped
+            && !self.has_cached_picture(&image)
+        {
+            let _ = window.drop_image(image);
+        }
         if busy {
             self.ensure_task(window, cx);
         }
@@ -546,11 +567,14 @@ impl Editor {
     }
 
     fn preview_stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let preview_time = self.preview_time();
-        let ready = preview_time.is_some()
-            && (!self.has_video_preview() || self.ass_preview.borrow().video_ready());
-        let time = preview_time.unwrap_or(self.time);
-        let project = self.timeline_preview_project();
+        let sync = self.preview_sync();
+        let presentation = self.ass_preview.borrow();
+        let video = presentation.presented_video();
+        let picture = video.map(|video| video.image.clone());
+        let ready = sync == Sync::Canvas || picture.is_some();
+        let time = video.map_or(self.time, |video| video.time);
+        let project =
+            video.map_or_else(|| self.timeline_preview_project(), |video| video.project());
         let mut captions: Vec<_> = project
             .cues
             .iter()
@@ -574,8 +598,12 @@ impl Editor {
         let corners = radii(cx);
         let height = self.project.height;
         let ratio = self.preview_ratio();
-        let picture = self.picture_at_playhead().map(|frame| frame.image.clone());
-        let selected = if self.clock.is_none() {
+        let displayed_at_playhead = sync == Sync::Canvas
+            || self
+                .picture_at_playhead()
+                .zip(video)
+                .is_some_and(|(frame, shown)| frame.timing.contains(shown.time));
+        let selected = if self.clock.is_none() && !self.scrubbing() && displayed_at_playhead {
             self.selected
         } else {
             None
@@ -603,7 +631,8 @@ impl Editor {
         if edit_id.is_some() {
             let raster = fit(area.get(), ratio);
             let frame = camera.frame(raster);
-            *ink.borrow_mut() = CaptionInk::measure(&renderer.borrow(), ink_cue.as_ref(), frame);
+            *ink.borrow_mut() =
+                CaptionInk::measure(&renderer.borrow(), ink_cue.as_ref(), frame, sync);
             frame_bounds.set(frame);
         }
         let sampling_color = self.color_sample.is_some();
@@ -626,7 +655,11 @@ impl Editor {
         } else {
             self.split_target(window.mouse_position(), window)
         };
-        let rotate_handle = if ready { self.rotate_handle(cx) } else { None };
+        let rotate_handle = if ready && selected.is_some() {
+            self.rotate_handle(cx)
+        } else {
+            None
+        };
 
         div()
             .h_full()
@@ -679,13 +712,14 @@ impl Editor {
                             .map(|caption| shape(caption, frame, height, window))
                             .collect();
                         let renderer = renderer.borrow();
-                        let overlay = renderer.overlay(frame);
+                        let overlay = renderer.overlay(frame, sync);
                         let inverted = if show_selection {
-                            renderer.inverted_image()
+                            renderer.inverted_image(sync)
                         } else {
                             None
                         };
-                        let measurement = CaptionInk::measure(&renderer, ink_cue.as_ref(), frame);
+                        let measurement =
+                            CaptionInk::measure(&renderer, ink_cue.as_ref(), frame, sync);
                         let controls = text
                             .iter()
                             .find(|caption| Some(caption.id) == selected)
@@ -1366,7 +1400,7 @@ impl Editor {
         }
 
         let renderer = self.ass_preview.borrow();
-        let picked = renderer.pick(frame, position);
+        let picked = renderer.pick(frame, position, self.preview_sync());
         let cue = self
             .project
             .cues
@@ -1384,7 +1418,12 @@ impl Editor {
                     cue.id,
                 )
             })?;
-        let ink = CaptionInk::measure(&renderer, Some(&(cue.id, cue.text.clone().into())), frame);
+        let ink = CaptionInk::measure(
+            &renderer,
+            Some(&(cue.id, cue.text.clone().into())),
+            frame,
+            self.preview_sync(),
+        );
         let (layout, _) = self.caption_layout(cue, ink.as_ref(), window);
         let (byte, caret, height) = layout.split_hit(position)?;
         self.project.split_point(cue, byte).ok()?;
@@ -1556,7 +1595,9 @@ impl Editor {
             return;
         }
         let picked = if self.preview_tool == Tool::Select {
-            self.ass_preview.borrow().pick(frame, event.position)
+            self.ass_preview
+                .borrow()
+                .pick(frame, event.position, self.preview_sync())
         } else {
             None
         };
@@ -1633,7 +1674,8 @@ impl Editor {
     }
 
     fn video_color_at(&self, position: Point<Pixels>) -> Option<u32> {
-        let picture = &self.picture_at_playhead()?.image;
+        let presentation = self.ass_preview.borrow();
+        let picture = &presentation.presented_video()?.image;
         let frame = self.preview_bounds.get();
         if !frame.contains(&position) {
             return None;

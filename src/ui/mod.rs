@@ -1384,7 +1384,7 @@ impl Editor {
         if self
             .ass_preview
             .borrow_mut()
-            .poll(window, self.has_video_preview())
+            .poll(window, self.preview_sync())
         {
             cx.notify();
         }
@@ -1402,7 +1402,19 @@ impl Editor {
     }
 
     fn clear_picture(&mut self, window: &mut Window) {
+        if let Some(image) = self.ass_preview.borrow_mut().clear_video(window)
+            && !self.has_cached_picture(&image)
+        {
+            let _ = window.drop_image(image);
+        }
         self.replace_pictures(None, Vec::new(), window);
+    }
+
+    fn has_cached_picture(&self, image: &RenderImage) -> bool {
+        self.picture
+            .iter()
+            .chain(&self.upcoming_pictures)
+            .any(|frame| frame.image.id == image.id)
     }
 
     fn replace_pictures(
@@ -1414,11 +1426,12 @@ impl Editor {
         let old_current = std::mem::replace(&mut self.picture, current);
         let old_upcoming = std::mem::replace(&mut self.upcoming_pictures, upcoming);
         for frame in old_current.into_iter().chain(old_upcoming) {
-            if !self
-                .picture
-                .iter()
-                .chain(&self.upcoming_pictures)
-                .any(|new| new.image.id == frame.image.id)
+            if !self.has_cached_picture(&frame.image)
+                && !self
+                    .ass_preview
+                    .borrow()
+                    .presented_video()
+                    .is_some_and(|video| video.image.id == frame.image.id)
             {
                 let _ = window.drop_image(frame.image);
             }

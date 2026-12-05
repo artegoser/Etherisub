@@ -14,6 +14,26 @@ pub use crate::libass::snapshot_active as snapshot;
 
 const TEXTURE_GUARD: usize = 2;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sync {
+    Canvas,
+    Video,
+    PausedVideo,
+}
+
+impl Sync {
+    fn accepts(self, rendered: &Scene, requested: &Scene) -> bool {
+        match self {
+            Self::Canvas => rendered.same_cues(requested),
+            Self::Video => rendered.same_overlay(requested),
+            Self::PausedVideo => {
+                rendered.same_overlay(requested)
+                    || (rendered.time == requested.time && rendered.same_cues(requested))
+            }
+        }
+    }
+}
+
 #[derive(PartialEq)]
 struct Scene {
     time: f64,
@@ -45,12 +65,26 @@ enum Request {
     Render(u64, Vec<Arc<Scene>>),
 }
 
+#[derive(Clone)]
 struct Frame {
     epoch: u64,
     scene: Arc<Scene>,
     raster: Option<Arc<Raster>>,
     inverted: Option<Arc<RenderImage>>,
     available: bool,
+}
+
+pub(super) struct VideoPresentation {
+    pub image: Arc<RenderImage>,
+    pub time: f64,
+    scene: Arc<Scene>,
+    subtitles: Option<Frame>,
+}
+
+impl VideoPresentation {
+    pub fn project(&self) -> &Project {
+        &self.scene.project
+    }
 }
 
 struct Raster {
@@ -121,6 +155,7 @@ pub struct Renderer {
     frame: Option<Frame>,
     prefetch: Vec<Arc<Scene>>,
     prefetched: Vec<Frame>,
+    video: Option<VideoPresentation>,
 }
 
 impl Renderer {
@@ -153,6 +188,7 @@ impl Renderer {
             frame: None,
             prefetch: Vec::new(),
             prefetched: Vec::new(),
+            video: None,
         }
     }
 
@@ -243,7 +279,7 @@ impl Renderer {
         self.running
     }
 
-    pub fn poll(&mut self, window: &mut Window, exact: bool) -> bool {
+    pub fn poll(&mut self, window: &mut Window, sync: Sync) -> bool {
         let mut changed = false;
         let mut received = false;
         loop {
@@ -257,14 +293,13 @@ impl Renderer {
             };
             received = true;
             self.running = !last;
-            if self.matches_current_scene(&frame)
-                && (!exact
-                    || self
-                        .latest
-                        .as_ref()
-                        .is_some_and(|latest| frame.scene.same_overlay(latest)))
+            if frame.epoch == self.epoch
+                && self
+                    .latest
+                    .as_ref()
+                    .is_some_and(|latest| sync.accepts(&frame.scene, latest))
             {
-                changed |= (exact && !self.video_ready())
+                changed |= (sync != Sync::Canvas && !self.video_ready(sync))
                     || self.frame.as_ref().is_none_or(|old| {
                         !old.scene.same_cues(&frame.scene)
                             || old.available != frame.available
@@ -308,9 +343,99 @@ impl Renderer {
         changed
     }
 
-    pub fn video_ready(&self) -> bool {
+    pub fn video_ready(&self, sync: Sync) -> bool {
         self.latest.as_ref().is_some_and(|latest| {
-            latest.project.cues.is_empty() || self.cached_for(latest, false).is_some()
+            latest.project.cues.is_empty() || self.current_frame(latest, sync).is_some()
+        })
+    }
+
+    fn ready_video(
+        &self,
+        image: Arc<RenderImage>,
+        time: f64,
+        sync: Sync,
+    ) -> Option<VideoPresentation> {
+        let latest = self.latest.as_ref()?;
+        let subtitles = if latest.project.cues.is_empty() {
+            None
+        } else {
+            Some(self.current_frame(latest, sync)?.clone())
+        };
+        // A paused edit can display an intermediate raster at the same time.
+        // Use the scene that produced it for the selection and other geometry.
+        let scene = subtitles.as_ref().map_or_else(
+            || latest.clone(),
+            |frame| {
+                if frame.scene.same_overlay(latest) {
+                    latest.clone()
+                } else {
+                    frame.scene.clone()
+                }
+            },
+        );
+        Some(VideoPresentation {
+            image,
+            time,
+            scene,
+            subtitles,
+        })
+    }
+
+    pub fn present_video(
+        &mut self,
+        image: Arc<RenderImage>,
+        time: f64,
+        sync: Sync,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let old = self.replace_ready_video(image, time, sync)?;
+        self.release_presentation(old, window)
+    }
+
+    fn replace_ready_video(
+        &mut self,
+        image: Arc<RenderImage>,
+        time: f64,
+        sync: Sync,
+    ) -> Option<VideoPresentation> {
+        let ready = self.ready_video(image, time, sync)?;
+        self.video.replace(ready)
+    }
+
+    pub fn presented_video(&self) -> Option<&VideoPresentation> {
+        self.video.as_ref()
+    }
+
+    pub fn clear_video(&mut self, window: &mut Window) -> Option<Arc<RenderImage>> {
+        let old = self.video.take()?;
+        self.release_presentation(old, window)
+    }
+
+    fn release_presentation(
+        &self,
+        old: VideoPresentation,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        if let Some(frame) = old.subtitles {
+            self.release_frame(frame, window);
+        }
+        self.video
+            .as_ref()
+            .is_none_or(|current| current.image.id != old.image.id)
+            .then_some(old.image)
+    }
+
+    fn current_frame(&self, latest: &Scene, sync: Sync) -> Option<&Frame> {
+        self.cached_for(latest, false).or_else(|| {
+            self.frame
+                .as_ref()
+                .into_iter()
+                .chain(
+                    self.video
+                        .iter()
+                        .filter_map(|video| video.subtitles.as_ref()),
+                )
+                .find(|frame| frame.epoch == self.epoch && sync.accepts(&frame.scene, latest))
         })
     }
 
@@ -321,23 +446,33 @@ impl Renderer {
             .map(|raster| &raster.image)
             .chain(frame.inverted.iter())
         {
-            if !self.frame.iter().chain(&self.prefetched).any(|frame| {
-                frame
-                    .raster
-                    .as_ref()
-                    .is_some_and(|raster| raster.image.id == image.id)
-                    || frame
-                        .inverted
+            if !self
+                .frame
+                .iter()
+                .chain(&self.prefetched)
+                .chain(
+                    self.video
+                        .iter()
+                        .filter_map(|video| video.subtitles.as_ref()),
+                )
+                .any(|frame| {
+                    frame
+                        .raster
                         .as_ref()
-                        .is_some_and(|next| next.id == image.id)
-            }) {
+                        .is_some_and(|raster| raster.image.id == image.id)
+                        || frame
+                            .inverted
+                            .as_ref()
+                            .is_some_and(|next| next.id == image.id)
+                })
+            {
                 let _ = window.drop_image(image.clone());
             }
         }
     }
 
-    pub fn overlay(&self, frame: Bounds<Pixels>) -> Option<Option<PreviewOverlay>> {
-        Some(self.display_raster()?.map(|raster| {
+    pub fn overlay(&self, frame: Bounds<Pixels>, sync: Sync) -> Option<Option<PreviewOverlay>> {
+        Some(self.display_raster(sync)?.map(|raster| {
             let bounds = display_bounds(frame, raster.dimensions, raster.bounds);
             let dx = frame.size.width * TEXTURE_GUARD as f32 / raster.dimensions.0 as f32;
             let dy = frame.size.height * TEXTURE_GUARD as f32 / raster.dimensions.1 as f32;
@@ -351,20 +486,20 @@ impl Renderer {
         }))
     }
 
-    fn matches_current_scene(&self, rendered: &Frame) -> bool {
-        rendered.epoch == self.epoch
-            && self
-                .latest
-                .as_ref()
-                .is_some_and(|latest| rendered.scene.same_cues(latest))
-    }
-
-    fn display_raster(&self) -> Option<Option<&Raster>> {
+    fn display_raster(&self, sync: Sync) -> Option<Option<&Raster>> {
+        if sync != Sync::Canvas {
+            let video = self.video.as_ref()?;
+            return match video.subtitles.as_ref() {
+                Some(frame) if frame.available => Some(frame.raster.as_deref()),
+                Some(_) => None,
+                None => Some(None),
+            };
+        }
         let latest = self.latest.as_ref()?;
         if latest.project.cues.is_empty() {
             return Some(None);
         }
-        let matched = self.cached_for(latest, false);
+        let matched = self.current_frame(latest, sync);
         if matched.is_none() && self.running && self.frame.is_none() {
             return Some(None);
         }
@@ -381,24 +516,23 @@ impl Renderer {
         )
     }
 
-    pub fn inverted_image(&self) -> Option<Arc<RenderImage>> {
-        let frame = self.frame.as_ref()?;
-        self.raster(frame)?;
-        frame.inverted.clone()
+    pub fn inverted_image(&self, sync: Sync) -> Option<Arc<RenderImage>> {
+        self.geometry_frame(sync)?.inverted.clone()
     }
 
-    fn raster<'a>(&self, frame: &'a Frame) -> Option<&'a Raster> {
-        frame
-            .raster
-            .as_deref()
-            .filter(|_| self.matches_current_scene(frame))
+    fn geometry_frame(&self, sync: Sync) -> Option<&Frame> {
+        if sync == Sync::Canvas {
+            self.current_frame(self.latest.as_ref()?, sync)
+        } else {
+            self.video.as_ref()?.subtitles.as_ref()
+        }
     }
 
-    pub fn ink_bands(&self, frame: Bounds<Pixels>, cue_id: u64) -> Vec<Bounds<Pixels>> {
-        let Some(rendered) = &self.frame else {
+    pub fn ink_bands(&self, frame: Bounds<Pixels>, cue_id: u64, sync: Sync) -> Vec<Bounds<Pixels>> {
+        let Some(rendered) = self.geometry_frame(sync) else {
             return Vec::new();
         };
-        let Some(raster) = self.raster(rendered) else {
+        let Some(raster) = rendered.raster.as_deref() else {
             return Vec::new();
         };
         let ink = match rendered.scene.project.cues.as_slice() {
@@ -424,8 +558,8 @@ impl Renderer {
             .collect()
     }
 
-    pub fn pick(&self, frame: Bounds<Pixels>, position: Point<Pixels>) -> Option<u64> {
-        let raster = self.raster(self.frame.as_ref()?)?;
+    pub fn pick(&self, frame: Bounds<Pixels>, position: Point<Pixels>, sync: Sync) -> Option<u64> {
+        let raster = self.geometry_frame(sync)?.raster.as_deref()?;
         let (width, height) = raster.dimensions;
         let from = position - frame.origin;
         let x = (from.x / frame.size.width * width as f32).floor() as i32;
@@ -662,15 +796,105 @@ mod tests {
         renderer.frame = Some(frame(scene(1.0, "Previous caption", "")));
         let upcoming = scene(2.0, "Next caption", "");
         renderer.latest = Some(upcoming.clone());
-        assert!(!renderer.video_ready());
+        assert!(!renderer.video_ready(Sync::Video));
         renderer.prefetched = vec![frame(upcoming)];
-        assert!(renderer.video_ready());
+        assert!(renderer.video_ready(Sync::Video));
         renderer.latest = Some(scene(2.04, "Next caption", ""));
-        assert!(renderer.video_ready());
+        assert!(renderer.video_ready(Sync::Video));
 
         renderer.prefetched = vec![frame(scene(2.0, "Next caption", "Scroll up;0;360;40"))];
         renderer.latest = Some(scene(2.04, "Next caption", "Scroll up;0;360;40"));
-        assert!(!renderer.video_ready());
+        assert!(!renderer.video_ready(Sync::Video));
+    }
+
+    #[test]
+    fn preview_switches_video_and_subtitles_together_and_measures_the_displayed_caption() {
+        let scene = |time, text| {
+            let mut project = Project::default();
+            project.add(0.0, 3.0, text);
+            Arc::new(Scene {
+                time,
+                project,
+                dimensions: (640, 360),
+                invert: false,
+                pick: false,
+            })
+        };
+        let rendered = |scene, ink| Frame {
+            epoch: 0,
+            scene,
+            raster: Some(Arc::new(Raster {
+                dimensions: (640, 360),
+                bounds: [0, 0, 1, 1],
+                image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(1, 1),
+                )])),
+                ink: vec![ink],
+                hits: None,
+            })),
+            inverted: None,
+            available: true,
+        };
+        let mut renderer = Renderer::new();
+        let old = scene(1.0, "Caption");
+        let id = old.project.cues[0].id;
+        renderer.frame = Some(rendered(old, [100, 260, 210, 280]));
+        let edited = scene(1.0, "Edited caption");
+        renderer.latest = Some(edited.clone());
+        let image = || {
+            Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]))
+        };
+        let first = image();
+        let next = image();
+
+        renderer.replace_ready_video(first.clone(), 1.0, Sync::PausedVideo);
+        assert_eq!(
+            renderer.presented_video().unwrap().project().cues[0].text,
+            "Caption"
+        );
+        let bounds = |y, height| {
+            Bounds::new(
+                point(gpui::px(100.0), gpui::px(y)),
+                size(gpui::px(110.0), gpui::px(height)),
+            )
+        };
+        let canvas = Bounds::new(
+            point(gpui::px(0.0), gpui::px(0.0)),
+            size(gpui::px(640.0), gpui::px(360.0)),
+        );
+        assert_eq!(
+            renderer.ink_bands(canvas, id, Sync::PausedVideo),
+            [bounds(260.0, 20.0)]
+        );
+        renderer.prefetched = vec![rendered(edited.clone(), [100, 240, 210, 280])];
+        renderer.replace_ready_video(first.clone(), 1.0, Sync::PausedVideo);
+        assert_eq!(
+            renderer.ink_bands(canvas, id, Sync::PausedVideo),
+            [bounds(240.0, 40.0)]
+        );
+
+        let pending = scene(2.0, "Another caption");
+        renderer.latest = Some(pending.clone());
+        renderer.replace_ready_video(next.clone(), 2.0, Sync::Video);
+        let visible = renderer.presented_video().unwrap();
+        assert_eq!(visible.image.id, first.id);
+        assert_eq!(visible.project().cues[0].text, "Edited caption");
+        assert_eq!(
+            renderer.ink_bands(canvas, id, Sync::Video),
+            [bounds(240.0, 40.0)]
+        );
+
+        renderer.prefetched = vec![rendered(pending, [100, 200, 210, 230])];
+        renderer.replace_ready_video(next.clone(), 2.0, Sync::Video);
+        let visible = renderer.presented_video().unwrap();
+        assert_eq!(visible.image.id, next.id);
+        assert_eq!(visible.project().cues[0].text, "Another caption");
+        assert_eq!(
+            renderer.ink_bands(canvas, id, Sync::PausedVideo),
+            [bounds(200.0, 30.0)]
+        );
     }
 
     #[test]
@@ -725,15 +949,13 @@ mod tests {
         renderer.latest = Some(scene(Some(2)));
         assert!(
             renderer
-                .display_raster()
+                .display_raster(Sync::Canvas)
                 .is_some_and(|raster| raster.is_some())
         );
-        assert!(renderer.raster(renderer.frame.as_ref().unwrap()).is_none());
-        assert!(!renderer.matches_current_scene(&gap));
+        assert!(renderer.geometry_frame(Sync::Canvas).is_none());
 
         renderer.latest = Some(gap.scene.clone());
-        assert!(matches!(renderer.display_raster(), Some(None)));
-        assert!(renderer.matches_current_scene(&gap));
+        assert!(matches!(renderer.display_raster(Sync::Canvas), Some(None)));
     }
 
     #[test]
