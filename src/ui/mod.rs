@@ -2041,6 +2041,10 @@ impl Editor {
     fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let playing = self.clock.is_some();
+        let duration = self.duration();
+        let clock_width = px(timecode(duration, '.', 3).len() as f32 * 7.5);
+        let frame_digits = self.project.frame(duration).max(99_999).ilog10() + 1;
+        let frame_width = px((frame_digits + 2) as f32 * 7.0);
         let width = self
             .info
             .as_ref()
@@ -2111,6 +2115,9 @@ impl Editor {
             )
             .child(
                 div()
+                    .w(clock_width)
+                    .flex_none()
+                    .truncate()
                     .font_family(MONO)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.playhead))
@@ -2118,6 +2125,9 @@ impl Editor {
             )
             .child(
                 div()
+                    .w(frame_width)
+                    .flex_none()
+                    .truncate()
                     .font_family(MONO)
                     .text_color(rgb(p.muted))
                     .text_size(px(11.0))

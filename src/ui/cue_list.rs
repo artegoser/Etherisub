@@ -55,7 +55,7 @@ impl CueRows {
 pub(super) struct CueFollow {
     disabled: bool,
     detached: bool,
-    revealed: Option<(u64, usize)>,
+    revealed: Option<(u64, usize, Pixels)>,
     animation: Option<(Instant, Pixels, Pixels)>,
 }
 
@@ -104,8 +104,9 @@ impl Editor {
         let handle = self.cue_list_scroll.0.borrow().base_handle.clone();
         let now = Instant::now();
         let height = handle.bounds().size.height;
+        let selected = selected.map(|(id, index)| (id, index, height));
         if selected != follow.revealed
-            && let Some((_, index)) = selected
+            && let Some((_, index, _)) = selected
         {
             if height <= px(0.0) {
                 window.request_animation_frame();
@@ -113,16 +114,8 @@ impl Editor {
             }
             follow.revealed = selected;
             let start = -handle.offset().y;
-            let top = px(CUE_ROW_HEIGHT) * index;
-            let bottom = top + px(CUE_ROW_HEIGHT);
-            let target = if top < start {
-                top
-            } else if bottom > start + height {
-                bottom - height
-            } else {
-                start
-            }
-            .clamp(px(0.0), handle.max_offset().height);
+            let center = px(CUE_ROW_HEIGHT) * (index as f32 + 0.5);
+            let target = (center - height / 2.0).clamp(px(0.0), handle.max_offset().height);
             follow.animation = (target != start).then_some((now, start, target));
         }
         if let Some((started, from, target)) = follow.animation {
