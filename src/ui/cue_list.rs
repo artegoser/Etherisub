@@ -10,6 +10,7 @@ use super::scrolling::THUMB_TARGET;
 use super::text_input::unicode_word_selection;
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, Tab, icon};
+use crate::formats::ass_drawing;
 use crate::model::Project;
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 use crate::subtitle_tracks;
@@ -20,6 +21,7 @@ pub(super) const KEY_CONTEXT: &str = "CueRowEditor";
 struct CueRow {
     id: u64,
     duration: f64,
+    readable_chars: usize,
     speaker: SharedString,
     layer: i32,
     search_text: SharedString,
@@ -358,6 +360,7 @@ impl Editor {
                             let CueRow {
                                 id,
                                 duration,
+                                readable_chars,
                                 speaker,
                                 text,
                                 issues,
@@ -435,7 +438,13 @@ impl Editor {
                                         .text_color(rgb(p.muted))
                                         .child(speaker.clone()),
                                 )
-                                .child(reading_speed_cell(id, text, *duration, p, corner))
+                                .child(reading_speed_cell(
+                                    id,
+                                    *readable_chars,
+                                    *duration,
+                                    p,
+                                    corner,
+                                ))
                                 .child(div().flex_1().min_w_0().map(|cell| {
                                     if let Some((_, input)) = edit {
                                         cell.child(cue_edit_field(input.clone(), text_editor, p))
@@ -502,9 +511,16 @@ fn build_cue_rows(
                 let label = if other_cues.len() == 1 { "cue" } else { "cues" };
                 details.push_str(&format!("On-screen text overlaps {label} {ids}"));
             }
+            let text = ass_drawing::display_text(cue);
+            let readable_chars = if ass_drawing::is_drawing(cue) {
+                0
+            } else {
+                character_count(&text)
+            };
             CueRow {
                 id: cue.id,
                 duration: cue.end - cue.start,
+                readable_chars,
                 speaker: cue.layout.actor.clone().into(),
                 layer: cue.layer,
                 search_text: if cue.shape.is_none() {
@@ -512,9 +528,7 @@ fn build_cue_rows(
                 } else {
                     "".into()
                 },
-                text: crate::formats::ass_drawing::display_text(cue)
-                    .replace('\n', " ")
-                    .into(),
+                text: text.replace('\n', " ").into(),
                 issues: (!details.is_empty()).then(|| details.into()),
             }
         })
@@ -614,12 +628,21 @@ fn cue_edit_field(
 
 fn reading_speed_cell(
     id: u64,
-    text: &str,
+    count: usize,
     duration: f64,
     p: Palette,
     radius: Pixels,
 ) -> Stateful<Div> {
-    let count = character_count(text);
+    let cell = div()
+        .id(("reading-speed", id))
+        .w(px(47.0))
+        .flex_none()
+        .text_center()
+        .font_family(MONO)
+        .text_size(px(11.0));
+    if count == 0 {
+        return cell.text_color(rgb(p.muted)).child("—");
+    }
     let cps = count as f64 / duration;
     let (foreground, background) = if cps > READING_LIMIT {
         (p.danger, p.danger_bg())
@@ -628,11 +651,9 @@ fn reading_speed_cell(
     } else {
         (p.muted, 0)
     };
-    div().id(("reading-speed", id))
-        .w(px(47.0)).flex_none().text_center()
-        .font_family(MONO).text_size(px(11.0)).text_color(rgb(foreground))
+    cell.text_color(rgb(foreground))
         .when(background != 0, |cell| cell.bg(rgb(background)).rounded(radius))
-        .child(if count == 0 { "—".into() } else { format!("{cps:.1}") })
+        .child(format!("{cps:.1}"))
         .tooltip(move |_, cx| {
             let timing = count as f64 / READING_TARGET;
             cx.new(|_| gpui_component::tooltip::Tooltip::new(if cps > READING_TARGET {
