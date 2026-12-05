@@ -984,28 +984,7 @@ impl Editor {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(section_title("Subtitle text", p))
-                        .child(
-                            button(
-                                "fit-subtitle-lines",
-                                "Fit lines",
-                                false,
-                                cx.listener(|editor, _, window, cx| {
-                                    editor.fit_subtitle_lines(window, cx)
-                                }),
-                                cx,
-                            )
-                            .disabled(
-                                cue.text.trim().is_empty()
-                                    || ass_drawing::spans(cue).next().is_some(),
-                            ),
-                        ),
-                )
+                .child(section_title("Subtitle text", p))
                 .child(
                     super::text_input::unicode_word_selection(
                         div(),
