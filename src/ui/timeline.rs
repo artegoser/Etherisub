@@ -747,8 +747,8 @@ impl<'a> Graph<'a> {
     }
 }
 
-fn vector_color(p: Palette, selected: bool) -> u32 {
-    mix(p.panel, 0x9b58bb, if selected { 52 } else { 35 })
+fn vector_color(p: Palette) -> u32 {
+    mix(p.panel, 0x9b58bb, 35)
 }
 
 fn cue_rect(
@@ -762,19 +762,19 @@ fn cue_rect(
     let p = palette(cx);
     let bounds = snap_bounds(window, bounds);
     let radius = radii(cx).control / 2.0;
-    if clip.vector {
-        window.paint_quad(fill(bounds, rgb(vector_color(p, selected))).corner_radii(radius));
+    if clip.vector && !selected {
+        window.paint_quad(fill(bounds, rgb(vector_color(p))).corner_radii(radius));
     } else {
         window.paint_quad(quad(
             bounds,
             radius,
-            rgb(if selected {
-                p.selected_hover()
-            } else {
-                p.cue()
-            }),
+            rgb(if selected { p.accent } else { p.cue() }),
             px(1.0),
-            rgb(if selected { p.accent } else { p.cue_outline() }),
+            rgb(if selected {
+                p.on_accent
+            } else {
+                p.cue_outline()
+            }),
             BorderStyle::Solid,
         ));
     }
@@ -789,16 +789,17 @@ fn cue_rect(
                     window,
                     offset(center, 0.0, -3.0),
                     offset(center, 0.0, 3.0),
-                    p.text,
+                    p.on_accent,
                     1.0,
                 );
             }
         }
         let at = point(bounds.left() + px(10.0), bounds.center().y);
-        let color = if selected { p.text } else { p.muted };
+        let label_color = if selected { p.on_accent } else { p.text };
         if clip.vector {
-            diamond(window, at, 4.0, p.text);
+            diamond(window, at, 4.0, label_color);
         } else {
+            let color = if selected { p.on_accent } else { p.muted };
             pixel_line(
                 window,
                 offset(at, -3.0, -3.0),
@@ -826,8 +827,8 @@ fn cue_rect(
                 point(bounds.left() + px(20.0), bounds.center().y - px(7.5)),
                 text,
                 10.5,
-                p.text,
-                false,
+                label_color,
+                selected,
             );
         }
     });
@@ -1677,7 +1678,7 @@ impl Editor {
                                                         axis.y(6.0 + row * lane),
                                                         px((lane - 9.0).max(3.0)),
                                                         rgb(if vector {
-                                                            vector_color(p, false)
+                                                            vector_color(p)
                                                         } else {
                                                             p.cue_outline()
                                                         }),
