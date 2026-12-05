@@ -67,6 +67,26 @@ impl Project {
             .any(|cue| cue.id != id && cue.layer == layer && cue.start < end && start < cue.end)
     }
 
+    pub fn cue_layer_swap(&self, id: u64, layer: i32, start: f64, end: f64) -> Option<u64> {
+        let source = self.cues.iter().find(|cue| cue.id == id)?.layer;
+        if source == layer {
+            return None;
+        }
+        let mut collisions = self
+            .cues
+            .iter()
+            .filter(|cue| cue.layer == layer && cue.start < end && start < cue.end);
+        let other = collisions.next()?;
+        (collisions.next().is_none()
+            && !self.cues.iter().any(|cue| {
+                cue.id != id
+                    && cue.layer == source
+                    && cue.start < other.end
+                    && other.start < cue.end
+            }))
+        .then_some(other.id)
+    }
+
     pub fn place_cue(&mut self, id: u64, layer: i32, start: f64, end: f64) -> Result<bool> {
         ensure!(
             start.is_finite() && end.is_finite() && start >= 0.0 && end > start,
@@ -79,20 +99,24 @@ impl Project {
         if (cue.layer, cue.start, cue.end) == (layer, start, end) {
             return Ok(false);
         }
+        let swap = self.cue_layer_swap(id, layer, start, end);
         ensure!(
-            self.can_place_cue(id, layer, start, end),
+            swap.is_some() || self.can_place_cue(id, layer, start, end),
             "{} already has a clip at that time",
             self.layer_label(layer)
         );
-        let changing_layer = cue.layer != layer;
-        if changing_layer {
-            self.layers.entry(cue.layer).or_default();
+        let source = cue.layer;
+        if source != layer {
+            self.layers.entry(source).or_default();
             self.layers.entry(layer).or_default();
+        }
+        if let Some(other) = self.cues.iter_mut().find(|cue| Some(cue.id) == swap) {
+            other.layer = source;
         }
         let cue = &mut self.cues[index];
         (cue.layer, cue.start, cue.end) = (layer, start, end);
-        if changing_layer {
-            self.use_native_layer_order(|cue| cue.id == id);
+        if source != layer {
+            self.use_native_layer_order(|cue| cue.id == id || Some(cue.id) == swap);
         }
         Ok(true)
     }
@@ -231,10 +255,49 @@ mod tests {
         let first = project.add_layer_cue(1.0, 3.0, "One", 0);
         let second = project.add_layer_cue(2.0, 4.0, "Two", 0);
         assert_eq!(project.layer_ids(), [1, 0]);
-        assert!(project.place_cue(second, 0, 2.0, 4.0).is_err());
         assert!(project.place_cue(second, 0, 3.0, 5.0).unwrap());
         assert!(project.place_cue(first, 0, 1.0, 3.01).is_err());
         assert_eq!((project.cues[0].end, project.cues[1].start), (3.0, 3.0));
+    }
+
+    #[test]
+    fn cross_layer_placement_swaps_only_the_colliding_clips() {
+        let mut project = Project::default();
+        project.layers.insert(0, "Bottom".into());
+        project.layers.insert(1, "Top".into());
+        let first = project.add_layer_cue(1.0, 3.0, "One", 0);
+        let second = project.add_layer_cue(2.0, 4.0, "Two", 1);
+        project.add_layer_cue(5.0, 7.0, "Later", 1);
+        project.cues[1].source_layer = Some(0);
+        assert_eq!(project.cue_layer_swap(first, 1, 1.0, 3.0), Some(second));
+        assert!(project.place_cue(first, 1, 1.0, 3.0).unwrap());
+        assert_eq!(
+            project
+                .cues
+                .iter()
+                .map(|cue| (cue.render_layer(), cue.start, cue.end))
+                .collect::<Vec<_>>(),
+            [(1, 1.0, 3.0), (0, 2.0, 4.0), (1, 5.0, 7.0)]
+        );
+        assert_eq!(project.layer_label(0), "Bottom");
+        assert_eq!(project.layer_label(1), "Top");
+    }
+
+    #[test]
+    fn swap_rejects_source_or_destination_collisions_without_mutating() {
+        let mut project = Project::default();
+        let first = project.add_layer_cue(1.0, 3.0, "One", 0);
+        project.add_layer_cue(2.0, 4.0, "Two", 1);
+        project.add_layer_cue(3.0, 5.0, "Blocks displaced cue", 0);
+        let original = project.clone();
+        assert!(project.place_cue(first, 1, 1.0, 3.0).is_err());
+        assert_eq!(project, original);
+
+        project.cues.pop();
+        project.add_layer_cue(4.0, 5.0, "Second destination clip", 1);
+        let original = project.clone();
+        assert!(project.place_cue(first, 1, 3.0, 5.0).is_err());
+        assert_eq!(project, original);
     }
 
     #[test]

@@ -29,6 +29,7 @@ const LAYER_NAME_SIZE: f32 = 11.0;
 const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
 const CUE_RANGE_HOLD: Duration = Duration::from_millis(200);
 const CLIP_SNAP_DISTANCE: f64 = 14.0;
+const DETAIL_PIXELS_PER_SECOND: f64 = 10.0;
 
 pub(super) fn gutter_controls() -> Div {
     div()
@@ -243,8 +244,8 @@ impl Axis {
         )
     }
 
-    pub(super) fn dense_cues(self, count: usize) -> bool {
-        count as f64 * 12.0 > self.width()
+    pub(super) fn shows_cue_overview(self) -> bool {
+        self.width() / self.view.span < DETAIL_PIXELS_PER_SECOND
     }
 }
 
@@ -496,6 +497,7 @@ pub(super) struct ClipPlacement {
     end: f64,
     layer: i32,
     allowed: bool,
+    swap_cue: Option<u64>,
     new_layer: Option<NewLayer>,
     snap: Option<f64>,
 }
@@ -522,6 +524,16 @@ impl ClipPlacement {
                 (next_start, end + (next_start - start))
             }
         };
+        if edge == 0
+            && let Some(other) = project.cue_layer_swap(id, self.layer, self.start, self.end)
+        {
+            if project.cue_layer_swap(id, self.layer, start, end) == Some(other) {
+                (self.start, self.end) = (start, end);
+            }
+            self.allowed = true;
+            self.swap_cue = Some(other);
+            return;
+        }
         // Imported cues can end between project frames. A real pointer move
         // can reach their edges before it advances by a whole frame.
         if snap && raw_delta.abs() > 1e-8 {
@@ -1221,9 +1233,8 @@ impl Editor {
                 },
             )
             .top_0()
-            .bottom_0()
+            .bottom(px(SCROLLBAR))
             .right_0()
-            .h_full()
             .w(px(SCROLLBAR));
         [time.into_any_element(), tracks.into_any_element()]
     }
@@ -1419,7 +1430,7 @@ impl Editor {
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let layers = self.project.layer_ids();
-        let visible = clips(&self.project, &layers, self.view);
+        let mut visible = clips(&self.project, &layers, self.view);
         let cue_lanes = layers.len();
         self.cue_lanes.set(cue_lanes);
         let names: Vec<_> = layers
@@ -1432,6 +1443,7 @@ impl Editor {
         let (clip_draft, new_layer) = match self.timeline_drag {
             Some(TimelineDrag::Clip {
                 id,
+                layer,
                 draft: Some(draft),
                 ..
             }) => {
@@ -1440,6 +1452,12 @@ impl Editor {
                     Some(NewLayer::Below) => Some(cue_lanes),
                     None => layers.iter().position(|&layer| layer == draft.layer),
                 };
+                if let Some(other) = draft.swap_cue
+                    && let Some(clip) = visible.iter_mut().find(|clip| clip.id == other)
+                    && let Some(source) = layers.iter().position(|&id| id == layer)
+                {
+                    clip.lane = source;
+                }
                 let clip = row
                     .zip(self.project.cues.iter().find(|cue| cue.id == id))
                     .map(|(row, cue)| {
@@ -1511,6 +1529,9 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .relative()
+            .flex()
+            .flex_col()
+            .pb(px(SCROLLBAR))
             .overflow_hidden()
             .bg(rgb(p.base))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::timeline_down))
@@ -1518,6 +1539,9 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if !contains(this.timeline_viewport.get(), event.position) {
+                        return;
+                    }
                     let axis = this.timeline_axis();
                     if event.position.x < axis.start_x() {
                         if let Some(layer) = this.layer_at(axis, event.position.y) {
@@ -1778,7 +1802,7 @@ impl Editor {
                                         let unselected = normal
                                             .clone()
                                             .filter(|clip| Some(clip.id) != selected_id);
-                                        if axis.dense_cues(normal.clone().count()) {
+                                        if axis.shows_cue_overview() {
                                             for (index, &row) in rows
                                                 .iter()
                                                 .enumerate()
@@ -2019,7 +2043,9 @@ impl Editor {
                         }
                     },
                 )
-                .size_full(),
+                .w_full()
+                .flex_1()
+                .min_h_0(),
             )
             .children(self.track_scrollbars(cx))
     }
@@ -2259,6 +2285,9 @@ impl Editor {
     ) {
         let axis = self.timeline_axis();
         let at = event.position;
+        if !contains(self.timeline_viewport.get(), at) {
+            return;
+        }
         if event.button == MouseButton::Left
             && (event.modifiers.control || event.modifiers.platform)
             && at.x >= axis.start_x()
@@ -2561,6 +2590,7 @@ impl Editor {
                     start,
                     end,
                     allowed: false,
+                    swap_cue: None,
                     new_layer,
                     snap: None,
                 };
@@ -2749,6 +2779,7 @@ mod tests {
             end,
             layer: 0,
             allowed: true,
+            swap_cue: None,
             new_layer: None,
             snap: None,
         };
@@ -2788,6 +2819,7 @@ mod tests {
             end,
             layer: 0,
             allowed: true,
+            swap_cue: None,
             new_layer: None,
             snap: None,
         };
@@ -2813,6 +2845,21 @@ mod tests {
         view.zoom(0.5, pointer_time);
         view.follow_playhead(12.0);
         assert_eq!((pointer_time - view.start) / view.span, 0.3);
+    }
+
+    #[test]
+    fn clip_overview_changes_with_zoom_and_stays_stable_during_follow() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(200.0)));
+        let mut view = View {
+            start: 1080.0,
+            span: 300.0,
+        };
+        assert!(Axis::new(view, bounds).shows_cue_overview());
+        view.follow_playhead(1430.0);
+        assert!(view.start > 1080.0);
+        assert!(Axis::new(view, bounds).shows_cue_overview());
+        view.zoom(0.25, 1430.0);
+        assert!(!Axis::new(view, bounds).shows_cue_overview());
     }
 
     #[test]

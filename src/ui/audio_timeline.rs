@@ -295,7 +295,7 @@ impl Editor {
                                 }
                                 let unselected =
                                     clips.iter().filter(|clip| Some(clip.0) != selected);
-                                if axis.dense_cues(clips.len()) {
+                                if axis.shows_cue_overview() {
                                     let signal = signal_bounds(axis);
                                     paint_cue_overview(
                                         axis,
