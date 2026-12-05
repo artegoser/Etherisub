@@ -1,241 +1,47 @@
-mod catalog;
-mod content;
-
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use self::catalog::Catalog;
-use self::content::Part;
-use super::ass::EVENT_FIELDS;
-use super::project_cues::AssBinding;
-use crate::model::track_tools::CueStyle;
-use crate::model::{AssEvent, Cue, Layout, Placement, Project, Property, Track, timecode};
+use crate::model::{Cue, Project, formatting::RenderSettings, track_tools::CueStyle};
 
 const MAGIC: &[u8; 4] = b"ETHS";
-const VERSION: u16 = 3;
+const VERSION: u16 = 1;
 
-// The CBOR payload uses named maps. Optional additions use defaults, while
-// incompatible changes to existing fields require a new version.
+/// The subtitle document uses the same editable cues and visual resources as
+/// the project. Its envelope contains only the data of the subtitle track.
 #[derive(Serialize, Deserialize)]
-struct Subtitles {
+struct Subtitles<Cues> {
     canvas: [u32; 2],
     fps: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    catalog: Option<Catalog>,
-    cues: Vec<Subtitle>,
+    cues: Cues,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layers: BTreeMap<i32, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     speakers: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    shared_styles: BTreeMap<String, CueStyle>,
+    styles: BTreeMap<String, CueStyle>,
+    #[serde(default, skip_serializing_if = "RenderSettings::is_default")]
+    rendering: Arc<RenderSettings>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Subtitle {
-    id: u64,
-    interval: [f64; 2],
-    #[serde(default)]
-    layer: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_layer: Option<i32>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    author: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    effect: String,
-    content: Vec<Part>,
-    #[serde(default)]
-    appearance: Appearance,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reset_placement: Option<Placement>,
-    #[serde(default, rename = "style", skip_serializing)]
-    legacy_style: Option<LegacyStyleBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ass_style: Option<AssBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    automatic_placement: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shared_style: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-struct Appearance {
-    font: String,
-    emphasis: [bool; 4],
-    alignment: u8,
-    wrapping: u8,
-    border_style: u8,
-    inverse_clip: bool,
-    tracks: BTreeMap<Property, Track>,
-}
-
-#[derive(Deserialize)]
-struct LegacyStyleBinding {
-    name: String,
-    #[serde(default)]
-    margins: [i32; 3],
-    reference: Option<Appearance>,
-    #[serde(default)]
-    attributes: Vec<(String, String)>,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        let layout = Layout::default();
-        Self {
-            font: String::new(),
-            emphasis: [false; 4],
-            alignment: layout.alignment,
-            wrapping: layout.wrap,
-            border_style: layout.border_style,
-            inverse_clip: layout.inverse_clip,
-            tracks: BTreeMap::new(),
-        }
-    }
-}
-
-impl Appearance {
-    fn from_cue(cue: &Cue) -> Self {
-        Self {
-            font: cue.font.clone(),
-            emphasis: [cue.bold, cue.italic, cue.underline, cue.strike],
-            alignment: cue.layout.alignment,
-            wrapping: cue.layout.wrap,
-            border_style: cue.layout.border_style,
-            inverse_clip: cue.layout.inverse_clip,
-            tracks: cue.tracks.clone(),
-        }
-    }
-
-    fn apply(self, cue: &mut Cue) {
-        cue.font = self.font;
-        [cue.bold, cue.italic, cue.underline, cue.strike] = self.emphasis;
-        cue.layout.alignment = self.alignment;
-        cue.layout.wrap = self.wrapping;
-        cue.layout.border_style = self.border_style;
-        cue.layout.inverse_clip = self.inverse_clip;
-        cue.tracks = self.tracks;
-    }
-}
-
-impl Subtitle {
-    fn from_cue(cue: &Cue) -> Self {
-        let appearance = Appearance::from_cue(cue);
-        Self {
-            id: cue.id,
-            interval: [cue.start, cue.end],
-            layer: cue.layer,
-            source_layer: cue.source_layer,
-            author: cue.layout.actor.clone(),
-            effect: cue.layout.effect.clone(),
-            content: content::from_cue(cue),
-            appearance,
-            reset_placement: cue.original_placement.clone(),
-            legacy_style: None,
-            ass_style: AssBinding::from_cue(cue),
-            automatic_placement: cue.layout.automatic_placement,
-            shared_style: cue.style.clone(),
-        }
-    }
-
-    fn into_cue(self) -> Cue {
-        let [start, end] = self.interval;
-        let mut cue = Cue::new(self.id, start, end, "");
-        cue.layer = self.layer;
-        cue.source_layer = self.source_layer;
-        cue.layout.actor = self.author;
-        cue.style = self.shared_style;
-        cue.layout.effect = self.effect;
-        cue.layout.automatic_placement = self.automatic_placement;
-        cue.original_placement = self.reset_placement;
-        self.appearance.apply(&mut cue);
-        let body = content::to_cue(&self.content, &mut cue);
-        super::ass_drawing::promote(&mut cue);
-        super::ass_drawing::promote_masks(&mut cue);
-        if let Some(style) = self.ass_style {
-            style.restore(&mut cue, body);
-        } else if let Some(style) = self.legacy_style {
-            style.compile(&mut cue, body);
-        } else if self
-            .content
-            .iter()
-            .any(|part| matches!(part, Part::SoftBreak | Part::HardSpace))
-        {
-            // Spacing escapes are useful even for cues with no style binding.
-            LegacyStyleBinding {
-                name: "Default".into(),
-                margins: [0; 3],
-                reference: None,
-                attributes: Vec::new(),
-            }
-            .compile(&mut cue, body);
-        }
-        cue
-    }
-}
-
-impl LegacyStyleBinding {
-    fn compile(self, cue: &mut Cue, body: String) {
-        let mut baseline = cue.clone();
-        if let Some(reference) = self.reference {
-            reference.apply(&mut baseline);
-        }
-        let mut format: Vec<_> = EVENT_FIELDS[..EVENT_FIELDS.len() - 1]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        let mut values = vec![
-            cue.render_layer().to_string(),
-            timecode(cue.start, '.', 2),
-            timecode(
-                cue.end.max((cue.start * 100.0).round() / 100.0 + 0.01),
-                '.',
-                2,
-            ),
-            self.name,
-            cue.layout.actor.replace([',', '\n', '\r'], ""),
-            self.margins[0].to_string(),
-            self.margins[1].to_string(),
-            self.margins[2].to_string(),
-            cue.layout.effect.replace([',', '\n', '\r'], ""),
-        ];
-        for (name, value) in self.attributes {
-            if !EVENT_FIELDS.contains(&name.as_str()) && !name.contains([',', '\n', '\r']) {
-                format.push(name);
-                values.push(value.replace([',', '\n', '\r'], ""));
-            }
-        }
-        format.push("Text".into());
-        values.push(body);
-        let line = format!("Dialogue: {}", values.join(","));
-        cue.ass_event = Some(Arc::new(AssEvent {
-            line,
-            format,
-            values,
-            baseline: Box::new(baseline),
-            edits: Default::default(),
-        }));
-    }
-}
-
-pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<()> {
+pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
+    let (project, warnings) = super::native::project(project);
     let subtitles = Subtitles {
         canvas: [project.width, project.height],
         fps: project.fps,
-        catalog: project.ass.as_deref().map(Catalog::from_document),
-        cues: project.cues.iter().map(Subtitle::from_cue).collect(),
+        cues: &project.cues,
         layers: project.layers.clone(),
         speakers: project.speakers.clone(),
-        shared_styles: project.styles.clone(),
+        styles: project.styles.clone(),
+        rendering: project.rendering.clone(),
     };
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
-    ciborium::into_writer(&subtitles, out).context("Encode ETHS subtitles")
+    ciborium::into_writer(&subtitles, out).context("Encode Etherisub subtitles")?;
+    Ok(warnings)
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
@@ -246,35 +52,20 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         .split_first_chunk::<2>()
         .context("Truncated ETHS header")?;
     let version = u16::from_le_bytes(*version);
-    ensure!(
-        version != 1,
-        "ETHS version 1 uses the previous encoding. Convert it to .ether with an earlier version of Etherisub to migrate it."
-    );
-    ensure!(
-        matches!(version, 2 | VERSION),
-        "Unsupported ETHS version {version}"
-    );
-    let subtitles: Subtitles =
-        ciborium::from_reader(&mut payload).context("Decode ETHS subtitles")?;
+    ensure!(version == VERSION, "Unsupported ETHS version {version}");
+    let subtitles: Subtitles<Vec<Cue>> =
+        ciborium::from_reader(&mut payload).context("Decode Etherisub subtitles")?;
     ensure!(payload.is_empty(), "Trailing data in ETHS file");
     let [width, height] = subtitles.canvas;
-    let cues: Vec<_> = subtitles.cues.into_iter().map(Subtitle::into_cue).collect();
-    let events: HashMap<_, _> = cues
-        .iter()
-        .filter_map(|cue| Some((cue.id, &cue.ass_event.as_ref()?.format)))
-        .collect();
-    let ass = subtitles.catalog.map(|catalog| {
-        Arc::new(catalog.compile(|id| events.get(&id).map(|fields| (*fields).clone())))
-    });
     let project = Project {
         width,
         height,
         fps: subtitles.fps,
-        cues,
+        cues: subtitles.cues,
         layers: subtitles.layers,
         speakers: subtitles.speakers,
-        styles: subtitles.shared_styles,
-        ass,
+        styles: subtitles.styles,
+        rendering: subtitles.rendering,
         ..Project::default()
     };
     project.validate()?;
@@ -284,7 +75,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Value;
+    use crate::model::{Property, Value};
 
     #[test]
     fn native_track_round_trip_keeps_animation_and_excludes_project_media() {
@@ -305,7 +96,7 @@ mod tests {
         cue.remember_placement();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        assert_eq!(&bytes[..6], b"ETHS\x03\x00");
+        assert_eq!(&bytes[..6], b"ETHS\x01\x00");
         assert!(
             !bytes
                 .windows(media.len())
@@ -326,12 +117,7 @@ mod tests {
         );
         bytes[4] = 4;
         assert!(read(&bytes).unwrap_err().to_string().contains("version 4"));
-        assert!(
-            read(b"ETHS\x01\x00")
-                .unwrap_err()
-                .to_string()
-                .contains("migrate")
-        );
+        assert!(read(b"ETHS\x01\x00").is_err());
     }
 
     #[test]
@@ -438,14 +224,16 @@ mod tests {
         let restored = read(&bytes).unwrap();
         assert_eq!(restored.cues[0].shape, project.cues[0].shape);
         assert!(restored.cues[0].text.is_empty());
-        assert_eq!(
-            restored.cues[1].layout.ass_overrides,
-            project.cues[1].layout.ass_overrides
+        assert!(restored.cues[1].layout.ass_overrides.is_empty());
+        assert!(
+            crate::formats::ass_drawing::clip_drawings(&restored.cues[1])
+                .next()
+                .is_some()
         );
+        assert!(restored.styles.contains_key("Styled"));
         let exported = crate::formats::ass_source(&restored).unwrap().text;
         for value in [
             "Style: Styled,",
-            "Editorial note",
             "\\fs+2",
             "\\kf30",
             "\\nMore\\htext",
@@ -453,7 +241,6 @@ mod tests {
         ] {
             assert!(exported.contains(value), "{value} missing in {exported}");
         }
-        assert_eq!(project.cues[0].tracks, restored.cues[0].tracks);
         let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
             return;
         };

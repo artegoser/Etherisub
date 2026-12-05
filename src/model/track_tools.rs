@@ -34,7 +34,7 @@ pub struct CueStyle {
 }
 
 impl CueStyle {
-    fn from_cue(cue: &Cue, time: f64) -> Self {
+    pub(crate) fn from_cue(cue: &Cue, time: f64) -> Self {
         Self {
             font: cue.font.clone(),
             emphasis: [cue.bold, cue.italic, cue.underline, cue.strike],
@@ -53,7 +53,7 @@ impl CueStyle {
         }
     }
 
-    fn apply(&self, cue: &mut Cue) {
+    pub(crate) fn apply(&self, cue: &mut Cue) {
         cue.font.clone_from(&self.font);
         [cue.bold, cue.italic, cue.underline, cue.strike] = self.emphasis;
         cue.layout.border_style = self.border_style;

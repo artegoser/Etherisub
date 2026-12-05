@@ -17,6 +17,7 @@ const CHECKPOINT: &str = "project.json";
 
 #[derive(Serialize, Deserialize)]
 struct Draft {
+    #[serde(serialize_with = "crate::formats::serialize_project")]
     project: Project,
     source: Option<PathBuf>,
 }

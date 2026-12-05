@@ -2,7 +2,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::ass::tags_iter;
-use crate::model::{AssOverride, Cue};
+use crate::model::{
+    AssOverride, Cue,
+    formatting::{Change, FormatChange},
+};
 
 pub use crate::model::vector::point_bounds;
 use crate::model::vector::{Command, Geometry, Mask, Segment, Shape};
@@ -47,6 +50,7 @@ pub(super) fn compile(path: &Geometry, multiplier: f64) -> String {
     text
 }
 
+#[cfg(test)]
 pub(super) fn shape_text(shape: &Shape) -> String {
     shape_text_at(shape, 0.0)
 }
@@ -227,10 +231,26 @@ pub struct Drawing {
     pub path: Path,
     pub clip: Option<usize>,
     native: bool,
+    formatting: Option<(usize, usize)>,
 }
 
 impl Drawing {
     pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]], time: f64, auto_key: bool) {
+        if let Some((block, change)) = self.formatting {
+            let local = cue.local(time);
+            let mut points = points.iter().copied();
+            let map = |original| points.next().unwrap_or(original);
+            match &mut cue.layout.formatting[block].changes[change] {
+                Change::Mask(mask) => mask.path.map_points(map),
+                Change::Graphic(shape) => {
+                    let mut path = shape.path_at(local).into_owned();
+                    path.map_points(map);
+                    shape.edit_path(local, path, auto_key);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.native {
             let mut points = points.iter().copied();
             if let Some(block) = self.clip {
@@ -315,9 +335,36 @@ pub fn drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
         path: Path::from_geometry(&shape.path_at(cue.local(time))),
         clip: None,
         native: true,
+        formatting: None,
     });
     native
         .into_iter()
+        .chain(
+            cue.layout
+                .formatting
+                .iter()
+                .enumerate()
+                .flat_map(move |(block, markup)| {
+                    markup
+                        .changes
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(index, change)| {
+                            let Change::Graphic(shape) = change else {
+                                return None;
+                            };
+                            Some(Drawing {
+                                bytes: 0..0,
+                                scale: 1,
+                                baseline: shape.baseline,
+                                path: Path::from_geometry(&shape.path_at(cue.local(time))),
+                                clip: None,
+                                native: true,
+                                formatting: Some((block, index)),
+                            })
+                        })
+                }),
+        )
         .chain(spans(cue).filter_map(|(bytes, scale, baseline)| {
             let path = Path::parse(&cue.text[bytes.clone()])?;
             Some(Drawing {
@@ -327,6 +374,7 @@ pub fn drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
                 path,
                 clip: None,
                 native: false,
+                formatting: None,
             })
         }))
 }
@@ -375,24 +423,6 @@ pub(super) fn promote(cue: &mut Cue) {
         .ass_overrides
         .retain(|tag| tag.mask.is_some() || !tag.code.is_empty());
     cue.text.clear();
-}
-
-pub(super) fn promote_project_cue(cue: &mut Cue) {
-    promote(cue);
-    promote_masks(cue);
-    if let Some(event) = &mut cue.ass_event
-        && (cue.shape.is_some() && event.baseline.shape.is_none()
-            || event
-                .baseline
-                .layout
-                .ass_overrides
-                .iter()
-                .any(|tag| tag.code.contains("clip")))
-    {
-        let baseline = &mut std::sync::Arc::make_mut(event).baseline;
-        promote(baseline);
-        promote_masks(baseline);
-    }
 }
 
 pub(super) fn promote_masks(cue: &mut Cue) {
@@ -447,7 +477,7 @@ pub(super) fn promote_masks(cue: &mut Cue) {
     cue.layout.ass_overrides = promoted;
 }
 
-fn vector_clip<'a>(name: &str, value: &'a str) -> Option<(&'a str, u8, Path)> {
+pub(super) fn vector_clip<'a>(name: &str, value: &'a str) -> Option<(&'a str, u8, Path)> {
     if !matches!(name, "clip" | "iclip") {
         return None;
     }
@@ -463,43 +493,82 @@ fn vector_clip<'a>(name: &str, value: &'a str) -> Option<(&'a str, u8, Path)> {
 }
 
 pub fn clip_drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
-    cue.layout
-        .ass_overrides
+    let formatting = cue
+        .layout
+        .formatting
         .iter()
         .enumerate()
-        .flat_map(|(block, tag)| {
-            let native = tag.mask.as_ref().map(|mask| Drawing {
-                bytes: 0..0,
-                scale: 1,
-                baseline: 0.0,
-                path: Path::from_geometry(&mask.path),
-                clip: Some(block),
-                native: true,
-            });
-            native
-                .into_iter()
-                .chain(tags_iter(&tag.code).filter_map(move |(name, value)| {
-                    let (source, scale, path) = vector_clip(name, value)?;
-                    let bytes = source.as_ptr() as usize - tag.code.as_ptr() as usize;
+        .flat_map(|(block, markup)| {
+            markup
+                .changes
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, change)| {
+                    let Change::Mask(mask) = change else {
+                        return None;
+                    };
                     Some(Drawing {
-                        bytes: bytes..bytes + source.len(),
-                        scale,
+                        bytes: 0..0,
+                        scale: 1,
                         baseline: 0.0,
-                        path,
+                        path: Path::from_geometry(&mask.path),
                         clip: Some(block),
-                        native: false,
+                        native: true,
+                        formatting: Some((block, index)),
                     })
-                }))
-        })
+                })
+        });
+    formatting.chain(
+        cue.layout
+            .ass_overrides
+            .iter()
+            .enumerate()
+            .flat_map(|(block, tag)| {
+                let native = tag.mask.as_ref().map(|mask| Drawing {
+                    bytes: 0..0,
+                    scale: 1,
+                    baseline: 0.0,
+                    path: Path::from_geometry(&mask.path),
+                    clip: Some(block),
+                    native: true,
+                    formatting: None,
+                });
+                native
+                    .into_iter()
+                    .chain(tags_iter(&tag.code).filter_map(move |(name, value)| {
+                        let (source, scale, path) = vector_clip(name, value)?;
+                        let bytes = source.as_ptr() as usize - tag.code.as_ptr() as usize;
+                        Some(Drawing {
+                            bytes: bytes..bytes + source.len(),
+                            scale,
+                            baseline: 0.0,
+                            path,
+                            clip: Some(block),
+                            native: false,
+                            formatting: None,
+                        })
+                    }))
+            }),
+    )
 }
 
 pub fn clip_inverse(cue: &Cue) -> Option<bool> {
-    cue.layout.ass_overrides.iter().find_map(|tag| {
-        tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
-            tags_iter(&tag.code)
-                .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
+    cue.layout
+        .formatting
+        .iter()
+        .flat_map(|block| &block.changes)
+        .find_map(|change| match change {
+            Change::Mask(mask) => Some(mask.inverse),
+            _ => None,
         })
-    })
+        .or_else(|| {
+            cue.layout.ass_overrides.iter().find_map(|tag| {
+                tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
+                    tags_iter(&tag.code)
+                        .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
+                })
+            })
+        })
 }
 
 pub fn set_mask(cue: &mut Cue, path: Geometry) {
@@ -509,21 +578,48 @@ pub fn set_mask(cue: &mut Cue, path: Geometry) {
     for property in crate::model::Property::CLIP {
         cue.tracks.remove(property);
     }
-    cue.layout.ass_overrides.insert(
-        0,
-        AssOverride {
-            character: 0,
-            code: String::new(),
-            mask: Some(Mask {
-                path,
-                inverse,
-                precision: 0,
-            }),
-        },
-    );
+    let mask = Mask {
+        path,
+        inverse,
+        precision: 0,
+    };
+    if cue.ass_event.is_some() {
+        cue.layout.ass_overrides.insert(
+            0,
+            AssOverride {
+                character: 0,
+                code: String::new(),
+                mask: Some(mask),
+            },
+        );
+    } else {
+        cue.layout.formatting.insert(
+            0,
+            FormatChange {
+                character: 0,
+                changes: vec![Change::Mask(mask)],
+            },
+        );
+    }
 }
 
 pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
+    for block in &mut cue.layout.formatting {
+        block.changes.retain_mut(|change| {
+            let Change::Mask(mask) = change else {
+                return true;
+            };
+            if let Some(inverse) = inverse {
+                mask.inverse = inverse;
+                true
+            } else {
+                false
+            }
+        });
+    }
+    cue.layout
+        .formatting
+        .retain(|block| !block.changes.is_empty());
     for tag in &mut cue.layout.ass_overrides {
         if let Some(mask) = &mut tag.mask {
             if let Some(inverse) = inverse {

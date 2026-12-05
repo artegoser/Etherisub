@@ -182,6 +182,8 @@ pub(super) struct InlineEdit {
     pub id: u64,
     initial: String,
     overrides: Vec<crate::model::AssOverride>,
+    formatting: Vec<crate::model::formatting::FormatChange>,
+    soft_breaks: std::collections::BTreeSet<usize>,
     created: bool,
 }
 
@@ -1565,6 +1567,8 @@ impl Editor {
             id,
             initial: initial.clone(),
             overrides: cue.layout.ass_overrides.clone(),
+            formatting: cue.layout.formatting.clone(),
+            soft_breaks: cue.layout.soft_breaks.clone(),
             created,
         });
         self.inline_input.update(cx, |input, cx| {
@@ -1607,6 +1611,8 @@ impl Editor {
         {
             cue.text = edit.initial;
             cue.layout.ass_overrides = edit.overrides;
+            cue.layout.formatting = edit.formatting;
+            cue.layout.soft_breaks = edit.soft_breaks;
         }
         self.finish_history();
         self.inspector.sync(self.cue(), self.time, true, window, cx);

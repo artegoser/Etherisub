@@ -6,6 +6,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cue_tools;
+pub(crate) mod formatting;
 mod frame_grid;
 pub(crate) use frame_grid::FrameGrid;
 mod layers;
@@ -479,7 +480,7 @@ pub struct Cue {
     pub style: Option<String>,
     #[serde(default)]
     pub tracks: std::collections::BTreeMap<Property, Track>,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub ass_event: Option<Arc<AssEvent>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) original_placement: Option<Placement>,
@@ -502,40 +503,37 @@ pub struct Layout {
     pub wrap: u8,
     pub border_style: u8,
     pub actor: String,
+    #[serde(skip)]
     pub effect: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<formatting::MotionEffect>,
     pub inverse_clip: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margins: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formatting: Vec<formatting::FormatChange>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub soft_breaks: BTreeSet<usize>,
+    #[serde(skip)]
     pub ass_overrides: Vec<AssOverride>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AssOverride {
     pub character: usize,
     pub code: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<vector::Mask>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AssEvent {
     pub line: String,
     pub format: Vec<String>,
     pub values: Vec<String>,
     pub baseline: Box<Cue>,
-    #[serde(skip)]
-    pub(crate) edits: AssEdits,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct AssEdits {
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub fields: BTreeSet<AssField>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub tracks: BTreeSet<Property>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 pub(crate) enum AssField {
     Font,
     Bold,
@@ -546,12 +544,6 @@ pub(crate) enum AssField {
     Wrap,
     BorderStyle,
     InverseClip,
-}
-
-impl AssEdits {
-    pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.tracks.is_empty()
-    }
 }
 
 impl AssField {
@@ -574,57 +566,37 @@ impl AssEvent {
         tracks: &std::collections::BTreeMap<Property, Track>,
         property: Property,
     ) -> bool {
-        self.edits.tracks.contains(&property)
-            || tracks.get(&property) != self.baseline.tracks.get(&property)
+        tracks.get(&property) != self.baseline.tracks.get(&property)
     }
 
     pub(crate) fn field_changed(&self, cue: &Cue, field: AssField) -> bool {
         use AssField::*;
         let base = &self.baseline;
-        self.edits.fields.contains(&field)
-            || match field {
-                Font => cue.font != base.font,
-                Bold => cue.bold != base.bold,
-                Italic => cue.italic != base.italic,
-                Underline => cue.underline != base.underline,
-                Strike => cue.strike != base.strike,
-                Alignment => cue.layout.alignment != base.layout.alignment,
-                Wrap => cue.layout.wrap != base.layout.wrap,
-                BorderStyle => cue.layout.border_style != base.layout.border_style,
-                InverseClip => cue.layout.inverse_clip != base.layout.inverse_clip,
-            }
-    }
-
-    pub(crate) fn edits(&self, cue: &Cue) -> AssEdits {
-        AssEdits {
-            fields: AssField::ALL
-                .into_iter()
-                .filter(|&field| self.field_changed(cue, field))
-                .collect(),
-            tracks: cue
-                .tracks
-                .keys()
-                .chain(self.baseline.tracks.keys())
-                .chain(&self.edits.tracks)
-                .copied()
-                .filter(|&property| self.track_changed(&cue.tracks, property))
-                .collect(),
+        match field {
+            Font => cue.font != base.font,
+            Bold => cue.bold != base.bold,
+            Italic => cue.italic != base.italic,
+            Underline => cue.underline != base.underline,
+            Strike => cue.strike != base.strike,
+            Alignment => cue.layout.alignment != base.layout.alignment,
+            Wrap => cue.layout.wrap != base.layout.wrap,
+            BorderStyle => cue.layout.border_style != base.layout.border_style,
+            InverseClip => cue.layout.inverse_clip != base.layout.inverse_clip,
         }
     }
 
     pub(crate) fn uses_native_track(&self, property: Property, track: &Track) -> bool {
-        !self.edits.tracks.contains(&property) && self.baseline.tracks.get(&property) == Some(track)
+        self.baseline.tracks.get(&property) == Some(track)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssLine {
     Source(String),
     Dialogue(u64),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssDocument {
     pub lines: Vec<AssLine>,
 }
@@ -638,7 +610,11 @@ impl Default for Layout {
             border_style: 1,
             actor: String::new(),
             effect: String::new(),
+            motion: None,
             inverse_clip: false,
+            margins: None,
+            formatting: Vec::new(),
+            soft_breaks: BTreeSet::new(),
             ass_overrides: Vec::new(),
         }
     }
@@ -694,15 +670,37 @@ impl Cue {
         let start = self.text[..bytes.start].chars().count();
         let old_len = self.text[bytes.clone()].chars().count();
         let new_len = text.chars().count();
-        for tag in &mut self.layout.ass_overrides {
-            if tag.character > start {
-                tag.character = if tag.character >= start + old_len {
-                    tag.character - old_len + new_len
+        let move_boundary = |character: usize| {
+            if character > start {
+                if character >= start + old_len {
+                    character - old_len + new_len
                 } else {
-                    start + (tag.character - start).min(new_len)
-                };
+                    start + (character - start).min(new_len)
+                }
+            } else {
+                character
             }
+        };
+        for tag in &mut self.layout.ass_overrides {
+            tag.character = move_boundary(tag.character);
         }
+        for block in &mut self.layout.formatting {
+            block.character = move_boundary(block.character);
+        }
+        self.layout.soft_breaks = self
+            .layout
+            .soft_breaks
+            .iter()
+            .filter_map(|&character| {
+                if character < start {
+                    Some(character)
+                } else if character >= start + old_len {
+                    Some(character - old_len + new_len)
+                } else {
+                    None
+                }
+            })
+            .collect();
         self.text.replace_range(bytes, text);
     }
 
@@ -889,7 +887,6 @@ pub struct Project {
     pub media: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playhead: Option<f64>,
-    #[serde(with = "crate::formats::project_cues")]
     pub cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layers: std::collections::BTreeMap<i32, String>,
@@ -897,8 +894,13 @@ pub struct Project {
     pub speakers: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub styles: std::collections::BTreeMap<String, track_tools::CueStyle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub ass: Option<Arc<AssDocument>>,
+    #[serde(
+        default,
+        skip_serializing_if = "formatting::RenderSettings::is_default"
+    )]
+    pub rendering: Arc<formatting::RenderSettings>,
 }
 
 impl Default for Project {
@@ -916,6 +918,7 @@ impl Default for Project {
             speakers: Default::default(),
             styles: Default::default(),
             ass: None,
+            rendering: Default::default(),
         }
     }
 }

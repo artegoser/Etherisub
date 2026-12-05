@@ -1,10 +1,12 @@
 mod ass;
-pub(crate) mod project_cues;
+mod ass_fonts;
+mod ass_markup;
 pub(crate) use ass::automatic_placement;
 pub(crate) mod ass_drawing;
 pub(crate) mod ass_inline;
 mod ether;
 mod eths;
+mod native;
 
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -44,6 +46,26 @@ impl Format {
 pub fn write_preview(project: &Project, out: &mut impl Write) -> Result<()> {
     ass::encode(project, out, true)?;
     Ok(())
+}
+
+pub(crate) fn cue_effect(cue: &crate::model::Cue) -> String {
+    cue.layout
+        .motion
+        .as_ref()
+        .map_or_else(|| cue.layout.effect.clone(), ass_markup::effect)
+}
+
+pub(crate) fn set_cue_effect(cue: &mut crate::model::Cue, effect: &str) {
+    cue.layout.motion = if cue.ass_event.is_some() {
+        None
+    } else {
+        ass_markup::motion(effect)
+    };
+    if cue.layout.motion.is_some() {
+        cue.layout.effect.clear();
+    } else {
+        cue.layout.effect = effect.to_owned();
+    }
 }
 
 pub(crate) struct AssSource {
@@ -167,9 +189,26 @@ impl AssSource {
     }
 }
 
+fn is_project_json(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
+pub(crate) fn serialize_project<S: serde::Serializer>(
+    project: &Project,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(native::project(project).0.as_ref(), serializer)
+}
+
 pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {
     let format = Format::from_path(path)?;
     let bytes = fs::read(path).with_context(|| format!("Read {}", path.display()))?;
+    if is_project_json(path) {
+        let project: Project = serde_json::from_slice(&bytes).context("Decode JSON project")?;
+        project.validate()?;
+        return Ok((project, Vec::new()));
+    }
     decode_bytes(format, &bytes).with_context(|| format!("Parse {}", path.display()))
 }
 
@@ -191,14 +230,12 @@ pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
     let warnings;
     {
         let mut out = BufWriter::new(file.as_file_mut());
-        warnings = if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
+        warnings = if is_project_json(path) {
             project.validate()?;
-            serde_json::to_writer_pretty(&mut out, project)?;
+            let (project, warnings) = native::project(project);
+            serde_json::to_writer_pretty(&mut out, project.as_ref())?;
             writeln!(out)?;
-            Vec::new()
+            warnings
         } else {
             encode(project, format, &mut out)?
         };
@@ -228,14 +265,8 @@ pub(crate) fn encode(
 ) -> Result<Vec<&'static str>> {
     project.validate()?;
     match format {
-        Format::Project => {
-            ether::write(project, out)?;
-            Ok(Vec::new())
-        }
-        Format::Eths => {
-            eths::write(project, out)?;
-            Ok(Vec::new())
-        }
+        Format::Project => ether::write(project, out),
+        Format::Eths => eths::write(project, out),
         Format::Ass => ass::encode(project, out, false),
         Format::Srt | Format::Vtt => write_timed_text(project, format, out),
     }
@@ -420,7 +451,10 @@ fn write_timed_text(
                 continue;
             }
         }
-        if !cue.layout.ass_overrides.is_empty() {
+        if !cue.layout.ass_overrides.is_empty()
+            || !cue.layout.formatting.is_empty()
+            || cue.layout.motion.is_some()
+        {
             note(
                 &mut warnings,
                 "The target format omits ASS inline overrides",
@@ -508,7 +542,7 @@ mod tests {
     use crate::model::{Property, Value};
 
     #[test]
-    fn ass_document_round_trip_keeps_raw_sections_and_tags() {
+    fn imported_render_resources_use_native_project_fields() {
         let input = concat!(
             "[Script Info]\nScriptType: v4.00+\nTitle: Preserve me\n",
             "PlayResX: 640\nPlayResY: 360\nYCbCr Matrix: TV.709\n",
@@ -522,29 +556,35 @@ mod tests {
         let mut native = Vec::new();
         encode(&source, Format::Project, &mut native).unwrap();
         let (reopened, _) = decode_bytes(Format::Project, &native).unwrap();
-        let canonical = input.replace(
-            "Dialogue: 1,0:00:00.00,0:00:05.00",
-            "Dialogue: 1,00:00:00.00,00:00:05.00",
-        );
-        assert_eq!(ass_source(&reopened).unwrap().text, canonical);
-        let mut styled = reopened.clone();
-        ass_inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
-        let styled = ass_source(&styled).unwrap().text;
-        assert!(styled.contains("{\\b1}A{\\b0}\\n{\\fs22\\kf12}B"));
-        let mut retimed = reopened;
-        retimed.cues[0].end = 6.0;
+        assert_eq!(reopened.rendering.title, "Preserve me");
+        assert_eq!(reopened.rendering.fonts[0].name, "sample.ttf");
         assert_eq!(
-            ass_source(&retimed).unwrap().text,
-            canonical.replacen(
-                "Dialogue: 1,00:00:00.00,00:00:05.00",
-                "Dialogue: 1,00:00:00.00,00:00:06.00",
-                1,
-            )
+            reopened.rendering.color_matrix,
+            Some(crate::model::formatting::ColorMatrix::Bt709Limited)
         );
+        assert!(reopened.ass.is_none());
+        assert!(reopened.cues[0].layout.ass_overrides.is_empty());
+        assert_eq!(
+            reopened.cues[0]
+                .layout
+                .soft_breaks
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        let mut styled = reopened;
+        ass_inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
+        assert!(ass_inline::Emphasis::Bold.active(&styled.cues[0], 0));
+        assert!(!ass_inline::Emphasis::Bold.active(&styled.cues[0], 2));
+        let exported = ass_source(&styled).unwrap().text;
+        assert!(exported.contains("YCbCr Matrix: TV.709"));
+        assert!(exported.contains(r"{\b1}A{\b0}\n{\fs22\kf12}B"));
+        assert!(!exported.contains("[Custom Section]"));
     }
 
     #[test]
-    fn saved_projects_store_current_cues_and_render_the_same_ass() -> Result<()> {
+    fn both_formats_store_the_same_native_cues_without_source_records() -> Result<()> {
         let input = concat!(
             "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\n",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
@@ -558,42 +598,47 @@ mod tests {
         cue.set_value(Property::X, 2.0, 0.6, true);
         cue.set_value(Property::Size, 1.0, 35.0, false);
         cue.bold = true;
-        let expected = ass_source(&project)?.text;
-
         let mut binary = Vec::new();
         encode(&project, Format::Project, &mut binary)?;
-        let json = serde_json::to_vec(&project)?;
         let mut subtitles = Vec::new();
         encode(&project, Format::Eths, &mut subtitles)?;
-        for bytes in [&binary, &json, &subtitles] {
+        for bytes in [&binary, &subtitles] {
             for old in [
                 b"ass_event".as_slice(),
-                b"baseline",
+                b"ass_overrides",
+                b"ass_style",
                 b"Obsolete caption",
                 b"Dialogue: ",
+                b"[Events]",
             ] {
                 assert!(!bytes.windows(old.len()).any(|window| window == old));
             }
         }
-
-        for bytes in [&binary, &json] {
-            let (reopened, _) = decode_bytes(Format::Project, bytes)?;
-            assert_eq!(reopened.cues[0].text, project.cues[0].text);
-            assert_eq!(reopened.cues[0].tracks, project.cues[0].tracks);
-            assert_eq!(ass_source(&reopened)?.text, expected);
-        }
-        let (reopened, _) = decode_bytes(Format::Eths, &subtitles)?;
-        assert_eq!(reopened.cues[0].tracks, project.cues[0].tracks);
-        let restored = ass_source(&reopened)?.text;
+        let (reopened, _) = decode_bytes(Format::Project, &binary)?;
+        let (standalone, _) = decode_bytes(Format::Eths, &subtitles)?;
+        assert_eq!(reopened.cues, standalone.cues);
+        assert_eq!(reopened.cues[0].text, project.cues[0].text);
         assert_eq!(
-            restored
-                .lines()
-                .filter(|line| line.starts_with("Dialogue: "))
-                .collect::<Vec<_>>(),
-            expected
-                .lines()
-                .filter(|line| line.starts_with("Dialogue: "))
-                .collect::<Vec<_>>(),
+            reopened.cues[0].tracks.get(&Property::X),
+            project.cues[0].tracks.get(&Property::X)
+        );
+        assert_eq!(reopened.cues[0].sample(Property::Size, 1.0), 35.0);
+        assert!(ass_source(&reopened)?.text.contains(r"{\i1}second\hline"));
+        Ok(())
+    }
+
+    #[test]
+    fn imported_hex_opacity_keeps_its_value_without_the_optional_marker() -> Result<()> {
+        let (project, _) = decode(
+            Format::Ass,
+            "[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\alpha&50&}Text\n",
+        )?;
+        let mut encoded = Vec::new();
+        encode(&project, Format::Project, &mut encoded)?;
+        let (project, _) = decode_bytes(Format::Project, &encoded)?;
+        assert_eq!(
+            project.cues[0].sample(Property::Opacity, 0.0),
+            1.0 - 80.0 / 255.0
         );
         Ok(())
     }
@@ -689,9 +734,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_project_opens_and_saves_as_binary_with_its_media_path() -> Result<()> {
+    fn native_project_and_json_keep_the_media_reference() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("legacy.ether");
+        let path = directory.path().join("native.ether");
         let json_path = path.with_extension("json");
         let mut project = Project {
             media: Some("video.mkv".into()),
@@ -702,22 +747,24 @@ mod tests {
         let json = fs::read(&json_path)?;
         assert_eq!(serde_json::from_slice::<Project>(&json)?, project);
 
-        fs::write(&path, [b"\xef\xbb\xbf".as_slice(), &json].concat())?;
-        let (opened, _) = read(&path)?;
-        assert_eq!(opened, project);
-        write(&opened, &path)?;
-
+        assert_eq!(read(&json_path)?.0, project);
+        fs::write(&path, &json)?;
+        assert!(read(&path).is_err());
+        write(&project, &path)?;
         let mut bytes = fs::read(&path)?;
-        assert!(bytes.starts_with(b"ETHR\x02\x00"));
+        assert!(bytes.starts_with(b"ETHP\x01\x00"));
         assert_eq!(read(&path)?.0, project);
+        let mut obsolete = bytes.clone();
+        obsolete[..4].copy_from_slice(b"ETHR");
+        assert!(decode_bytes(Format::Project, &obsolete).is_err());
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
-        bytes[4] = 3;
+        bytes[4] = 2;
         assert!(
             decode_bytes(Format::Project, &bytes)
                 .unwrap_err()
                 .to_string()
-                .contains("Unsupported Etherisub project format version 3")
+                .contains("format version 2")
         );
         Ok(())
     }

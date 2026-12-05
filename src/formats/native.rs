@@ -1,0 +1,325 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::{ass, ass_drawing, ass_markup, note};
+use crate::model::{
+    AssEvent, AssField, AssLine, Cue, Project, Property,
+    formatting::{Change, ColorMatrix, FontResource, FormatChange},
+    track_tools::CueStyle,
+    vector::Shape,
+};
+
+pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>) {
+    if project.ass.is_none()
+        && project.cues.iter().all(|cue| {
+            cue.ass_event.is_none()
+                && cue.layout.ass_overrides.is_empty()
+                && cue.layout.effect.is_empty()
+        })
+    {
+        return (Cow::Borrowed(project), Vec::new());
+    }
+
+    let mut project = project.clone();
+    let mut warnings = Vec::new();
+    let mut styles = BTreeMap::new();
+    if let Some(document) = project.ass.take() {
+        let render = Arc::make_mut(&mut project.rendering);
+        render.scale_outline_and_shadow.get_or_insert(false);
+        let mut section = "";
+        let mut columns = Vec::new();
+        let mut reference = [None, None];
+        let mut lines = document
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                AssLine::Source(text) => Some(text.trim()),
+                AssLine::Dialogue(_) => None,
+            })
+            .peekable();
+        while let Some(line) = lines.next() {
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line;
+                columns.clear();
+                continue;
+            }
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            match (section, key) {
+                ("[Script Info]", "Title") => render.title = value.to_owned(),
+                ("[Script Info]", "LayoutResX") => reference[0] = value.parse().ok(),
+                ("[Script Info]", "LayoutResY") => reference[1] = value.parse().ok(),
+                ("[Script Info]", "WrapStyle") => render.wrapping = value.parse().ok(),
+                ("[Script Info]", "ScaledBorderAndShadow") => {
+                    render.scale_outline_and_shadow = Some(value.eq_ignore_ascii_case("yes"));
+                }
+                ("[Script Info]", "YCbCr Matrix") => render.color_matrix = color_matrix(value),
+                ("[V4+ Styles]" | "[V4 Styles]" | "[V4++ Styles]", "Format") => {
+                    columns = value.split(',').map(str::trim).collect();
+                }
+                ("[V4+ Styles]" | "[V4 Styles]" | "[V4++ Styles]", "Style") => {
+                    let row = ass::style_row(&columns, value);
+                    if let Some(&name) = row.get("Name") {
+                        let mut reference = Cue::new(0, 0.0, 1.0, "");
+                        ass::apply_style(&mut reference, &row);
+                        let margins = ass::margins(&row, |_| None);
+                        styles.insert(
+                            name,
+                            (margins, row.get("Encoding").and_then(|v| v.parse().ok())),
+                        );
+                        project
+                            .styles
+                            .entry(name.to_owned())
+                            .or_insert_with(|| CueStyle::from_cue(&reference, 0.0));
+                    }
+                }
+                ("[Fonts]", "fontname") => {
+                    let mut data = String::new();
+                    while let Some(next) = lines.next_if(|next| {
+                        !next.is_empty()
+                            && next.bytes().all(|b| (33..=96).contains(&b))
+                            && !(next.starts_with('[') && next.ends_with(']'))
+                            && !next.starts_with("fontname:")
+                    }) {
+                        data.push_str(next);
+                    }
+                    let bytes = super::ass_fonts::unpack_resource(&data);
+                    if !bytes.is_empty() {
+                        render.fonts.push(FontResource {
+                            name: value.to_owned(),
+                            bytes,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let [Some(width), Some(height)] = reference {
+            render.reference_size = Some([width, height]);
+        }
+        // The names are borrowed from the input document.
+        convert_cues(&mut project, &styles, &mut warnings);
+    } else {
+        convert_cues(&mut project, &styles, &mut warnings);
+    }
+    (Cow::Owned(project), warnings)
+}
+
+fn convert_cues(
+    project: &mut Project,
+    styles: &BTreeMap<&str, ([f64; 3], Option<u16>)>,
+    warnings: &mut Vec<&'static str>,
+) {
+    let wrap = project.rendering.wrapping.unwrap_or(0);
+    for cue in &mut project.cues {
+        if !cue.layout.effect.is_empty() {
+            cue.layout.motion = ass_markup::motion(&cue.layout.effect);
+            if cue.layout.motion.is_none() {
+                note(
+                    warnings,
+                    "A source-only event effect has no native equivalent",
+                );
+            }
+            cue.layout.effect.clear();
+        }
+        let automatic = ass::automatic_placement(cue);
+        if let Some(event) = &cue.ass_event {
+            let saved = styles.get(event_field(event, "Style").trim());
+            let margins = ["MarginL", "MarginR", "MarginV"].map(|field| {
+                ass::number(event_field(event, field))
+                    .filter(|&v| v != 0.0)
+                    .unwrap_or_else(|| {
+                        let index = match field {
+                            "MarginL" => 0,
+                            "MarginR" => 1,
+                            _ => 2,
+                        };
+                        saved.map_or(10.0, |(margins, _)| margins[index])
+                    })
+            });
+            cue.layout.margins = Some(margins);
+            if let Some(encoding) = saved.and_then(|(_, encoding)| *encoding) {
+                cue.layout.formatting.push(FormatChange {
+                    character: 0,
+                    changes: vec![Change::Encoding(encoding)],
+                });
+            }
+            if !event.field_changed(cue, AssField::Wrap)
+                && !cue.layout.ass_overrides.iter().any(|block| {
+                    block.character == 0 && ass::tags_iter(&block.code).any(|(tag, _)| tag == "q")
+                })
+            {
+                cue.layout.wrap = wrap;
+            }
+            cue.layout.automatic_placement = Some(automatic);
+        }
+
+        cue.layout.soft_breaks.extend(
+            ass::source_spacing(cue)
+                .into_iter()
+                .filter_map(|(character, spacing)| (spacing == "\\n").then_some(character)),
+        );
+        ass_drawing::promote(cue);
+        ass_drawing::promote_masks(cue);
+        let drawings: Vec<_> = ass_drawing::spans(cue).collect();
+        for (bytes, scale, baseline) in &drawings {
+            let Some(path) = ass_drawing::Path::parse(&cue.text[bytes.clone()]) else {
+                note(warnings, "An invalid vector drawing was omitted");
+                continue;
+            };
+            let precision = scale - 1;
+            let unit = 2.0_f64.powi(-i32::from(precision));
+            let mut path = path.into_geometry();
+            path.map_points(|point| point.map(|coordinate| coordinate * unit));
+            cue.layout.formatting.push(FormatChange {
+                character: cue.text[..bytes.start].chars().count(),
+                changes: vec![Change::Graphic(Shape {
+                    kind: path.kind(),
+                    path,
+                    baseline: baseline * unit,
+                    precision,
+                    keys: Default::default(),
+                })],
+            });
+        }
+        let source = cue.ass_event.take();
+        let edited: BTreeSet<_> = source.as_ref().map_or_else(BTreeSet::new, |event| {
+            cue.tracks
+                .keys()
+                .chain(event.baseline.tracks.keys())
+                .copied()
+                .filter(|&property| event.track_changed(&cue.tracks, property))
+                .collect()
+        });
+        let mut dedicated = BTreeSet::new();
+        for block in std::mem::take(&mut cue.layout.ass_overrides) {
+            let mut changes = Vec::new();
+            let leading = block.character == 0 && source.is_some();
+            for (tag, value) in ass::tags_iter(&block.code) {
+                if matches!(tag, "p" | "pbo") {
+                    continue;
+                }
+                let operations = ass_markup::parse_all(tag, value, 0);
+                if operations.is_empty() {
+                    note(
+                        warnings,
+                        "Some source-only formatting has no native equivalent",
+                    );
+                }
+                changes.extend(operations.into_iter().filter_map(|change| match change {
+                    Change::Property { property, .. }
+                        if leading && cue.tracks.contains_key(&property) =>
+                    {
+                        None
+                    }
+                    Change::Position(_)
+                    | Change::Motion { .. }
+                    | Change::Origin(_)
+                    | Change::RectangleClip { .. }
+                    | Change::Alignment(_)
+                    | Change::Wrapping(_)
+                        if leading =>
+                    {
+                        None
+                    }
+                    Change::Font(_)
+                    | Change::FontWeight(400 | 700)
+                    | Change::Italic(_)
+                    | Change::Underline(_)
+                    | Change::Strikethrough(_)
+                        if leading =>
+                    {
+                        None
+                    }
+                    effect @ Change::Fade { .. } if leading => {
+                        if !edited.contains(&Property::Opacity)
+                            && cue
+                                .tracks
+                                .get(&Property::Opacity)
+                                .is_some_and(|track| track.keys.len() > 1)
+                        {
+                            cue.tracks.remove(&Property::Opacity);
+                        }
+                        Some(effect)
+                    }
+                    Change::Transition {
+                        interval,
+                        exponent,
+                        mut target,
+                    } if leading => {
+                        target.retain(|change| {
+                            if let Change::Property { property, .. } = change {
+                                if edited.contains(property) {
+                                    return false;
+                                }
+                                dedicated.insert(*property);
+                            }
+                            true
+                        });
+                        (!target.is_empty()).then_some(Change::Transition {
+                            interval,
+                            exponent,
+                            target,
+                        })
+                    }
+                    Change::Mask(_) if Property::CLIP.iter().any(|p| edited.contains(p)) => None,
+                    other => Some(other),
+                }));
+            }
+            if let Some(mask) = block.mask {
+                changes.push(Change::Mask(mask));
+            }
+            if !changes.is_empty() {
+                cue.layout.formatting.push(FormatChange {
+                    character: block.character,
+                    changes,
+                });
+            }
+        }
+        for property in dedicated {
+            let value = cue.value(property, cue.start);
+            if let Some(track) = cue.tracks.get_mut(&property) {
+                track.value = value;
+                track.offset = 0.0;
+                track.keys.clear();
+            }
+        }
+        cue.layout.formatting.sort_by_key(|format| {
+            (
+                format.character,
+                matches!(format.changes.as_slice(), [Change::Graphic(_)]),
+            )
+        });
+        for (bytes, _, _) in drawings.into_iter().rev() {
+            cue.replace_text_span(bytes, "");
+        }
+    }
+}
+
+fn event_field<'a>(event: &'a AssEvent, key: &str) -> &'a str {
+    event
+        .format
+        .iter()
+        .zip(&event.values)
+        .find_map(|(column, value)| (column == key).then_some(value.as_str()))
+        .unwrap_or_default()
+}
+
+pub(super) fn color_matrix(value: &str) -> Option<ColorMatrix> {
+    use ColorMatrix::*;
+    Some(match value {
+        "None" => Identity,
+        "TV.601" => Bt601Limited,
+        "PC.601" => Bt601Full,
+        "TV.709" => Bt709Limited,
+        "PC.709" => Bt709Full,
+        "TV.240M" => Smpte240mLimited,
+        "PC.240M" => Smpte240mFull,
+        "TV.FCC" => FccLimited,
+        "PC.FCC" => FccFull,
+        _ => return None,
+    })
+}

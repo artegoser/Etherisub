@@ -982,6 +982,7 @@ pub(super) fn translate_clipping(
         cue.layout
             .ass_overrides
             .clone_from(&initial.layout.ass_overrides);
+        cue.layout.formatting.clone_from(&initial.layout.formatting);
         if delta != [0.0, 0.0] {
             for mask in masks.into_iter().rev() {
                 let scale = 2.0_f64.powi(i32::from(mask.scale) - 1);

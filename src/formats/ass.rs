@@ -6,7 +6,9 @@ use anyhow::{Context, Result, ensure};
 
 use super::note;
 use crate::model::{
-    AssDocument, AssEvent, AssField, AssLine, AssOverride, Cue, Project, Property, Value, timecode,
+    AssDocument, AssEvent, AssField, AssLine, AssOverride, Cue, Project, Property, Value,
+    formatting::{Change, ColorMatrix, RenderSettings},
+    timecode,
 };
 
 pub(super) const EVENT_FIELDS: [&str; 10] = [
@@ -47,11 +49,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                 style_fields = value.split(',').map(str::trim).collect()
             }
             ("[V4+ Styles]" | "[V4 Styles]", "Style") => {
-                let row: HashMap<_, _> = style_fields
-                    .iter()
-                    .copied()
-                    .zip(value.split(',').map(str::trim))
-                    .collect();
+                let row = style_row(&style_fields, value);
                 if let Some(name) = row.get("Name") {
                     styles.insert(*name, row);
                 }
@@ -67,6 +65,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
     );
     let width = f64::from(project.width);
     let height = f64::from(project.height);
+    let empty_style = HashMap::new();
     for (line, event, event_fields) in events {
         let event_values: Vec<_> = event.splitn(event_fields.len(), ',').collect();
         let row: HashMap<_, _> = event_fields
@@ -86,94 +85,31 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
         project.add(start, end, "");
         let cue = project.cues.last_mut().unwrap();
         let style = row.get("Style").and_then(|name| styles.get(name.trim()));
-        let style_value = |key| style.and_then(|style| style.get(key)).copied();
-        let margin = |key| {
-            row.get(key)
-                .and_then(|v| number(v))
-                .filter(|v| *v != 0.0)
-                .or_else(|| style_value(key).and_then(number))
-                .unwrap_or(10.0)
+        let style = style.unwrap_or(&empty_style);
+        let style_value = |key| style.get(key).copied();
+        let [left, right, vertical] = margins(style, |key| row.get(key).copied());
+        let margin = |key| match key {
+            "MarginL" => left,
+            "MarginR" => right,
+            _ => vertical,
         };
         cue.layer = row
             .get("Layer")
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0);
-        cue.font = style_value("Fontname").unwrap_or_default().to_owned();
-        cue.bold = style_value("Bold")
-            .and_then(number)
-            .is_some_and(|v| v != 0.0);
-        cue.italic = style_value("Italic")
-            .and_then(number)
-            .is_some_and(|v| v != 0.0);
-        for (key, property) in [("Fontsize", Property::Size), ("Outline", Property::Outline)] {
-            if let Some(value) = style_value(key).and_then(number) {
-                cue.set_value(property, start, value, false);
-            }
-        }
-        cue.underline = style_value("Underline")
-            .and_then(number)
-            .is_some_and(|v| v != 0.0);
-        cue.strike = style_value("StrikeOut")
-            .and_then(number)
-            .is_some_and(|v| v != 0.0);
-        cue.layout.border_style = style_value("BorderStyle")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_default();
+        apply_style(cue, style);
         cue.layout.actor = row.get("Name").unwrap_or(&"").trim().to_owned();
         cue.layout.effect = row.get("Effect").unwrap_or(&"").trim().to_owned();
-        for (name, property, factor) in [
-            ("ScaleX", Property::ScaleX, 0.01),
-            ("ScaleY", Property::ScaleY, 0.01),
-            ("Spacing", Property::Spacing, 1.0),
-            ("Angle", Property::RotationZ, 1.0),
-            ("Shadow", Property::ShadowX, 1.0),
-            ("Shadow", Property::ShadowY, 1.0),
-        ] {
-            if let Some(value) = style_value(name).and_then(number) {
-                cue.set_value(property, start, value * factor, false);
-            }
-        }
-        for (name, channel, opacity) in [
-            ("PrimaryColour", Property::FillColor, Property::FillOpacity),
-            (
-                "SecondaryColour",
-                Property::SecondaryColor,
-                Property::SecondaryOpacity,
-            ),
-            (
-                "OutlineColour",
-                Property::StrokeColor,
-                Property::StrokeOpacity,
-            ),
-            ("BackColour", Property::ShadowColor, Property::ShadowOpacity),
-        ] {
-            if let Some(value) = style_value(name)
-                .or_else(|| {
-                    (name == "OutlineColour")
-                        .then(|| style_value("TertiaryColour"))
-                        .flatten()
-                })
-                .and_then(color)
-            {
-                cue.set(channel, start, Value::Rgb(components(value)), false);
-                cue.set_value(
-                    opacity,
-                    start,
-                    1.0 - f64::from((value >> 24) as u8) / 255.0,
-                    false,
-                );
-            }
-        }
         cue.set_value(
             Property::Width,
             start,
-            (width - margin("MarginL") - margin("MarginR")) / width,
+            (width - left - right) / width,
             false,
         );
         let mut alignment = style_value("Alignment")
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(2);
-        if style.is_some_and(|style| style.contains_key("TertiaryColour")) {
+        if style.contains_key("TertiaryColour") {
             alignment = match alignment {
                 5..=7 => alignment + 2,
                 9..=11 => alignment - 5,
@@ -314,20 +250,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             .iter()
             .flat_map(|tag| tags_iter(&tag.code))
             .find(|(name, _)| matches!(*name, "an" | "a"))
-            .and_then(|(name, value)| {
-                let value: u8 = value.trim().parse().ok()?;
-                if name == "an" {
-                    (1..=9).contains(&value).then_some(value)
-                } else {
-                    match value {
-                        1..=3 => Some(value),
-                        4 | 5 | 8 => Some(7),
-                        6 | 7 => Some(value + 2),
-                        9..=11 => Some(value - 5),
-                        _ => None,
-                    }
-                }
-            })
+            .and_then(|(tag, value)| self::alignment(tag, value))
             .unwrap_or(alignment.clamp(1, 9));
         cue.layout.alignment = alignment;
         if !positioned {
@@ -352,11 +275,114 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             format: event_fields.into_iter().map(str::to_owned).collect(),
             values: event_values.into_iter().map(str::to_owned).collect(),
             baseline: Box::new(cue.clone()),
-            edits: Default::default(),
         }));
     }
     project.ass = Some(Arc::new(AssDocument { lines }));
     Ok((project, warnings))
+}
+
+pub(super) fn style_row<'a>(fields: &[&'a str], line: &'a str) -> HashMap<&'a str, &'a str> {
+    fields
+        .iter()
+        .copied()
+        .zip(line.split(',').map(str::trim))
+        .collect()
+}
+
+pub(super) fn margins<'a>(
+    style: &HashMap<&str, &str>,
+    field: impl Fn(&str) -> Option<&'a str>,
+) -> [f64; 3] {
+    ["MarginL", "MarginR", "MarginV"].map(|key| {
+        field(key)
+            .and_then(number)
+            .filter(|v| *v != 0.0)
+            .or_else(|| style.get(key).copied().and_then(number))
+            .unwrap_or(10.0)
+    })
+}
+
+pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
+    let style_value = |key| style.get(key).copied();
+    let start = cue.start;
+    cue.font = style_value("Fontname").unwrap_or_default().to_owned();
+    cue.bold = style_value("Bold")
+        .and_then(number)
+        .is_some_and(|v| v != 0.0);
+    cue.italic = style_value("Italic")
+        .and_then(number)
+        .is_some_and(|v| v != 0.0);
+    for (key, property) in [("Fontsize", Property::Size), ("Outline", Property::Outline)] {
+        if let Some(value) = style_value(key).and_then(number) {
+            cue.set_value(property, start, value, false);
+        }
+    }
+    cue.underline = style_value("Underline")
+        .and_then(number)
+        .is_some_and(|v| v != 0.0);
+    cue.strike = style_value("StrikeOut")
+        .and_then(number)
+        .is_some_and(|v| v != 0.0);
+    cue.layout.border_style = style_value("BorderStyle")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    for (name, property, factor) in [
+        ("ScaleX", Property::ScaleX, 0.01),
+        ("ScaleY", Property::ScaleY, 0.01),
+        ("Spacing", Property::Spacing, 1.0),
+        ("Angle", Property::RotationZ, 1.0),
+        ("Shadow", Property::ShadowX, 1.0),
+        ("Shadow", Property::ShadowY, 1.0),
+    ] {
+        if let Some(value) = style_value(name).and_then(number) {
+            cue.set_value(property, start, value * factor, false);
+        }
+    }
+    for (name, channel, opacity) in [
+        ("PrimaryColour", Property::FillColor, Property::FillOpacity),
+        (
+            "SecondaryColour",
+            Property::SecondaryColor,
+            Property::SecondaryOpacity,
+        ),
+        (
+            "OutlineColour",
+            Property::StrokeColor,
+            Property::StrokeOpacity,
+        ),
+        ("BackColour", Property::ShadowColor, Property::ShadowOpacity),
+    ] {
+        if let Some(value) = style_value(name)
+            .or_else(|| {
+                (name == "OutlineColour")
+                    .then(|| style_value("TertiaryColour"))
+                    .flatten()
+            })
+            .and_then(color)
+        {
+            cue.set(channel, start, Value::Rgb(components(value)), false);
+            cue.set_value(
+                opacity,
+                start,
+                1.0 - f64::from((value >> 24) as u8) / 255.0,
+                false,
+            );
+        }
+    }
+}
+
+pub(super) fn alignment(tag: &str, value: &str) -> Option<u8> {
+    let value: u8 = value.trim().parse().ok()?;
+    if tag == "an" {
+        return (1..=9).contains(&value).then_some(value);
+    }
+    match value {
+        1..=3 => Some(value),
+        4 | 5 | 8 => Some(7),
+        6 | 7 => Some(value + 2),
+        9..=11 => Some(value - 5),
+        _ => None,
+    }
 }
 
 fn plain_text(text: &str) -> String {
@@ -365,7 +391,7 @@ fn plain_text(text: &str) -> String {
         .replace("\\h", "\u{a0}")
 }
 
-fn number(text: &str) -> Option<f64> {
+pub(super) fn number(text: &str) -> Option<f64> {
     text.trim()
         .parse::<f64>()
         .ok()
@@ -374,7 +400,8 @@ fn number(text: &str) -> Option<f64> {
 
 pub(super) fn color(code: &str) -> Option<u32> {
     let code = code.trim().trim_end_matches('&');
-    if let Some(hex) = code.strip_prefix("&H").or_else(|| code.strip_prefix("&h")) {
+    if let Some(hex) = code.strip_prefix('&') {
+        let hex = hex.strip_prefix(['H', 'h']).unwrap_or(hex);
         u32::from_str_radix(hex, 16).ok()
     } else {
         code.parse::<i64>().ok().map(|value| value as u32)
@@ -385,7 +412,7 @@ fn components(bgr: u32) -> [f64; 3] {
     [bgr as u8, (bgr >> 8) as u8, (bgr >> 16) as u8].map(f64::from)
 }
 
-fn arguments(value: &str) -> impl Iterator<Item = &str> {
+pub(super) fn arguments(value: &str) -> impl Iterator<Item = &str> {
     value
         .trim()
         .trim_start_matches('(')
@@ -556,20 +583,110 @@ pub(super) fn encode_mapped(
     }
     writeln!(
         out,
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}\nWrapStyle: 1\nScaledBorderAndShadow: yes\n",
-        project.width, project.height
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}",
+        project.width, project.height,
     )?;
+    write_render_settings(out, &project.rendering)?;
     write_editor_styles(out, ["Default", "Box"])?;
+    for (name, style) in &project.styles {
+        if !matches!(name.as_str(), "Default" | "Box") {
+            write_native_style(out, name, style)?;
+        }
+    }
     writeln!(
         out,
-        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+        "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     )?;
-    for cue in project.sorted() {
+    for cue in &project.cues {
         record_cue(out, &mut groups, cue.id, |out| {
             encode_cue(project, cue, out, preview, &mut warnings)
         })?;
     }
+    if !project.rendering.fonts.is_empty() {
+        writeln!(out, "\n[Fonts]")?;
+        for font in &project.rendering.fonts {
+            writeln!(out, "fontname: {}", font.name.replace(['\n', '\r'], ""))?;
+            let data = super::ass_fonts::pack_resource(&font.bytes);
+            for record in data.as_bytes().chunks(80) {
+                out.write_all(record)?;
+                writeln!(out)?;
+            }
+        }
+    }
     Ok(warnings)
+}
+
+fn write_render_settings(out: &mut impl Write, render: &RenderSettings) -> Result<()> {
+    use ColorMatrix::*;
+    if !render.title.is_empty() {
+        writeln!(out, "Title: {}", render.title.replace(['\n', '\r'], ""))?;
+    }
+    if let Some([width, height]) = render.reference_size {
+        writeln!(out, "LayoutResX: {width}\nLayoutResY: {height}")?;
+    }
+    if let Some(matrix) = render.color_matrix {
+        let value = match matrix {
+            Identity => "None",
+            Bt601Limited => "TV.601",
+            Bt601Full => "PC.601",
+            Bt709Limited => "TV.709",
+            Bt709Full => "PC.709",
+            Smpte240mLimited => "TV.240M",
+            Smpte240mFull => "PC.240M",
+            FccLimited => "TV.FCC",
+            FccFull => "PC.FCC",
+        };
+        writeln!(out, "YCbCr Matrix: {value}")?;
+    }
+    writeln!(
+        out,
+        "WrapStyle: {}\nScaledBorderAndShadow: {}\n",
+        render.wrapping.unwrap_or(1),
+        if render.scale_outline_and_shadow.unwrap_or(true) {
+            "yes"
+        } else {
+            "no"
+        },
+    )?;
+    Ok(())
+}
+
+fn write_native_style(
+    out: &mut impl Write,
+    name: &str,
+    style: &crate::model::track_tools::CueStyle,
+) -> Result<()> {
+    let mut cue = Cue::new(0, 0.0, 1.0, "");
+    style.apply(&mut cue);
+    let color = |property, opacity| {
+        let [r, g, b] = cue.color(property, 0.0);
+        let alpha = ((1.0 - cue.sample(opacity, 0.0)) * 255.0).round() as u8;
+        format!("&H{alpha:02X}{b:02X}{g:02X}{r:02X}")
+    };
+    writeln!(
+        out,
+        "Style: {},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},0,0,0,1",
+        name.replace([',', '\n', '\r'], ""),
+        cue.font.replace([',', '\n', '\r'], ""),
+        cue.sample(Property::Size, 0.0),
+        color(Property::FillColor, Property::FillOpacity),
+        color(Property::SecondaryColor, Property::SecondaryOpacity),
+        color(Property::StrokeColor, Property::StrokeOpacity),
+        color(Property::ShadowColor, Property::ShadowOpacity),
+        -i32::from(cue.bold),
+        -i32::from(cue.italic),
+        -i32::from(cue.underline),
+        -i32::from(cue.strike),
+        cue.sample(Property::ScaleX, 0.0) * 100.0,
+        cue.sample(Property::ScaleY, 0.0) * 100.0,
+        cue.sample(Property::Spacing, 0.0),
+        cue.sample(Property::RotationZ, 0.0),
+        cue.layout.border_style,
+        cue.sample(Property::Outline, 0.0),
+        cue.sample(Property::ShadowX, 0.0),
+        cue.layout.alignment,
+    )?;
+    Ok(())
 }
 
 struct EventWriter<'a, W> {
@@ -718,8 +835,7 @@ fn encode_document(
 
 pub(crate) fn uses_source_style(cue: &Cue) -> bool {
     cue.ass_event.as_ref().is_some_and(|event| {
-        event.edits.is_empty()
-            && cue.tracks == event.baseline.tracks
+        cue.tracks == event.baseline.tracks
             && AssField::ALL
                 .into_iter()
                 .all(|field| !event.field_changed(cue, field))
@@ -782,8 +898,7 @@ fn encode_source_cue(
     let automatic = automatic_placement(cue);
     let placement_changed = !super::ass_drawing::is_drawing(cue) && automatic == has_position(base);
     let animated_path = !preview && cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1);
-    if !event.line.is_empty()
-        && source_style
+    if source_style
         && !animated_path
         && !placement_changed
         && body_unchanged
@@ -1047,7 +1162,7 @@ fn encode_cue(
         {
             let x = value(Property::OriginX) * f64::from(project.width);
             let y = value(Property::OriginY) * f64::from(project.height);
-            write!(effects, "\\org({x:.2},{y:.2})")?;
+            write!(effects, "\\org({x:.6},{y:.6})")?;
         }
         if super::ass_drawing::clip_inverse(cue).is_none()
             && (Property::CLIP
@@ -1078,14 +1193,26 @@ fn encode_cue(
                 b * height
             )?;
         }
-        let margin =
-            ((1.0 - value(Property::Width)) * f64::from(project.width) * 0.5).round() as u32;
+        let canvas = f64::from(project.width);
+        let margin = ((1.0 - value(Property::Width)) * canvas * 0.5).round();
+        let [left, right, vertical] =
+            cue.layout
+                .margins
+                .map_or([margin, margin, 0.0], |[left, right, vertical]| {
+                    if ((canvas - left - right) / canvas - value(Property::Width)).abs()
+                        <= 0.5 / canvas
+                    {
+                        [left, right, vertical]
+                    } else {
+                        [margin, margin, vertical]
+                    }
+                });
         let x = value(Property::X) * f64::from(project.width);
         let y = value(Property::Y) * f64::from(project.height);
         let position = if automatic {
             String::new()
         } else {
-            format!("\\pos({x:.2},{y:.2})")
+            format!("\\pos({x:.6},{y:.6})")
         };
         let size = value(Property::Size);
         let border = value(Property::Outline);
@@ -1098,7 +1225,10 @@ fn encode_cue(
             format!("\\fn{font}")
         };
         let actor = cue.layout.actor.replace([',', '\n', '\r'], "");
-        let effect = cue.layout.effect.replace([',', '\n', '\r'], "");
+        let effect = cue.layout.motion.as_ref().map_or_else(
+            || cue.layout.effect.replace([',', '\n', '\r'], ""),
+            super::ass_markup::effect,
+        );
         let style = if cue.layout.border_style == 3 {
             "Box"
         } else {
@@ -1106,7 +1236,7 @@ fn encode_cue(
         };
         writeln!(
             out,
-            "Dialogue: {},{from},{to},{style},{actor},{margin},{margin},0,{effect},{{\\an{}{position}\\q{}{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}}}{text}",
+            "Dialogue: {},{from},{to},{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{\\an{}{position}\\q{}{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}}}{text}",
             cue.render_layer(),
             cue.layout.alignment,
             cue.layout.wrap,
@@ -1127,10 +1257,6 @@ fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str, time: f
     })
 }
 
-pub(super) fn current_body(cue: &Cue, spacing: impl Fn(usize) -> Option<&'static str>) -> String {
-    ass_body(cue, |_| false, "", 0.0, spacing)
-}
-
 fn ass_body(
     cue: &Cue,
     omit: impl Fn(&str) -> bool,
@@ -1140,6 +1266,7 @@ fn ass_body(
 ) -> String {
     let mut output = String::new();
     let mut tags = cue.layout.ass_overrides.iter().peekable();
+    let mut formatting = cue.layout.formatting.iter().peekable();
     let push_tags = |output: &mut String, code: &str| {
         if !code.is_empty() {
             output.push('{');
@@ -1160,14 +1287,34 @@ fn ass_body(
             tag.code.clone()
         }
     };
+    let native = |output: &mut String, block: &crate::model::formatting::FormatChange| {
+        let mut code = String::new();
+        for change in &block.changes {
+            if let Change::Graphic(shape) = change {
+                push_tags(output, &code);
+                code.clear();
+                output.push_str(&super::ass_drawing::shape_text_at(shape, time));
+                output.push_str(r"{\p0}");
+            } else {
+                super::ass_markup::write(change, &mut code);
+            }
+        }
+        push_tags(output, &code);
+    };
     while let Some(tag) = tags.next_if(|tag| tag.character == 0) {
         push_tags(&mut output, &code(tag));
     }
     push_tags(&mut output, after_leading);
+    for block in std::iter::from_fn(|| formatting.next_if(|block| block.character == 0)) {
+        native(&mut output, block);
+    }
     if let Some(shape) = &cue.shape {
         output.push_str(&super::ass_drawing::shape_text_at(shape, time));
     }
     for (index, character) in cue.text.chars().enumerate() {
+        for block in std::iter::from_fn(|| formatting.next_if(|block| block.character <= index)) {
+            native(&mut output, block);
+        }
         while let Some(tag) = tags.next_if(|tag| tag.character <= index) {
             push_tags(&mut output, &code(tag));
         }
@@ -1178,12 +1325,17 @@ fn ass_body(
         match character {
             '{' => output.push('｛'),
             '}' => output.push('｝'),
+            '\n' if cue.layout.soft_breaks.contains(&index) => output.push_str("\\n"),
             '\n' => output.push_str("\\N"),
+            '\u{a0}' => output.push_str("\\h"),
             _ => output.push(character),
         }
     }
     for tag in tags {
         push_tags(&mut output, &code(tag));
+    }
+    for block in formatting {
+        native(&mut output, block);
     }
     output
 }
@@ -1264,13 +1416,14 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,20,30,40,,{\an7\move(50,60,110,120)\k
         let original_alignment = cue.layout.alignment;
         cue.center_in_frame(0.0, false);
         assert_eq!(cue.sample(Property::X, 0.0), 0.5);
-        let mut reopened: Project =
-            serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+        let mut saved = Vec::new();
+        super::super::ether::write(&project, &mut saved).unwrap();
+        let mut reopened = super::super::ether::read(&saved).unwrap();
         let cue = &mut reopened.cues[0];
         cue.reset_placement();
         assert_eq!(cue.tracks, original);
         assert_eq!(cue.layout.alignment, original_alignment);
-        assert!(!cue.layout.ass_overrides.is_empty());
+        assert!(!cue.layout.formatting.is_empty());
     }
 
     #[test]

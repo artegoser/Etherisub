@@ -82,6 +82,7 @@ impl History {
                 !project.cues.is_empty()
                     || !project.layers.is_empty()
                     || project.ass.is_some()
+                    || !project.rendering.is_default()
                     || !project.speakers.is_empty()
                     || !project.styles.is_empty()
             },
@@ -89,6 +90,7 @@ impl History {
                 saved.cues != project.cues
                     || saved.layers != project.layers
                     || saved.ass != project.ass
+                    || saved.rendering != project.rendering
                     || saved.speakers != project.speakers
                     || saved.styles != project.styles
             },

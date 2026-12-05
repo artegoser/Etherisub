@@ -114,6 +114,8 @@ impl<'a> CueRender<'a> {
                 height: project.height,
                 fps: project.fps,
                 ass: project.ass.clone(),
+                rendering: project.rendering.clone(),
+                styles: project.styles.clone(),
                 ..Project::default()
             },
             dimensions,
@@ -146,7 +148,9 @@ impl<'a> CueRender<'a> {
             active.retain(|previous| previous.end - cue.start >= 1e-8);
             for previous in &active {
                 let duration = previous.end.min(cue.end) - cue.start;
-                let fractions = if is_animated(previous) || is_animated(cue) {
+                let fractions = if libass::cue_changes_over_time(previous)
+                    || libass::cue_changes_over_time(cue)
+                {
                     &[0.1, 0.5, 0.9][..]
                 } else {
                     &[0.5][..]
@@ -180,16 +184,6 @@ impl<'a> CueRender<'a> {
                 .sample_at(&[first, second], time)
                 .is_some_and(|combined| !combined.has_ink_outside(&a, &b))
     }
-}
-
-fn is_animated(cue: &Cue) -> bool {
-    !cue.layout.effect.is_empty()
-        || cue.tracks.values().any(|track| track.keys.len() > 1)
-        || cue.layout.ass_overrides.iter().any(|tag| {
-            [r"\move(", r"\t(", r"\fad(", r"\fade("]
-                .iter()
-                .any(|animation| tag.code.contains(animation))
-        })
 }
 
 #[cfg(test)]

@@ -114,6 +114,19 @@ impl Project {
         for tag in &mut right.layout.ass_overrides {
             tag.character = tag.character.saturating_sub(right_start);
         }
+        left.layout
+            .formatting
+            .retain(|block| block.character <= left_end);
+        for block in &mut right.layout.formatting {
+            block.character = block.character.saturating_sub(right_start);
+        }
+        left.layout.soft_breaks.retain(|&at| at < left_end);
+        right.layout.soft_breaks = right
+            .layout
+            .soft_breaks
+            .into_iter()
+            .filter_map(|at| at.checked_sub(right_start))
+            .collect();
         for (&property, track) in &cue.tracks {
             let (a, b) = split_track(track, time - cue.start, property)?;
             left.tracks.insert(property, a);

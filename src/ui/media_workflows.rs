@@ -289,6 +289,7 @@ impl Editor {
         self.project.cues.clear();
         self.project.layers.clear();
         self.project.ass = None;
+        self.project.rendering = Default::default();
         self.path = None;
         self.embedded = None;
         self.deselect(cx);

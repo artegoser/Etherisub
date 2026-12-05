@@ -405,7 +405,7 @@ impl Inspector {
                 Field::Text => cue.text.clone(),
                 Field::Start => timecode(cue.start, '.', 3),
                 Field::End => timecode(cue.end, '.', 3),
-                Field::Effect => cue.layout.effect.clone(),
+                Field::Effect => crate::formats::cue_effect(cue),
                 _ => unreachable!("number field used as text"),
             };
             if input.read(cx).value().as_str() != value {
@@ -670,9 +670,9 @@ impl Editor {
             }
             Field::Effect => {
                 if let Some(cue) = self.cue_mut()
-                    && cue.layout.effect != value.trim()
+                    && crate::formats::cue_effect(cue) != value.trim()
                 {
-                    cue.layout.effect = value.trim().to_owned();
+                    crate::formats::set_cue_effect(cue, value.trim());
                     self.note_change(cx);
                 }
                 false
