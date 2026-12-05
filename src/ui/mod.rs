@@ -281,7 +281,7 @@ struct Editor {
     wheel_scroll: scrolling::WheelScroll,
     cue_list_scroll: UniformListScrollHandle,
     cue_list_thumb: scrolling::ScrollThumb,
-    cue_list_rows: RefCell<Option<Rc<[cue_list::CueRow]>>>,
+    cue_list_rows: cue_list::CueRows,
     cue_list_follow: cue_list::CueFollow,
     cue_list_edit: Option<cue_list::CueListEdit>,
     cue_tools: cue_tools::CueTools,
@@ -410,7 +410,7 @@ impl Editor {
             wheel_scroll: Default::default(),
             cue_list_scroll: UniformListScrollHandle::new(),
             cue_list_thumb: Default::default(),
-            cue_list_rows: RefCell::default(),
+            cue_list_rows: Default::default(),
             cue_list_follow: Default::default(),
             cue_list_edit: None,
             cue_tools: cue_tools::CueTools::new(window, cx),
@@ -529,7 +529,7 @@ impl Editor {
         if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
             self.leave_mask_edit();
         }
-        self.cue_list_rows.get_mut().take();
+        self.cue_list_rows.invalidate();
         self.dirty = true;
         if self.preview_drag.is_none()
             && self.vector_gesture.is_none()
@@ -574,7 +574,7 @@ impl Editor {
             self.leave_mask_edit();
         }
         self.selected_layer = self.cue().map(|cue| cue.layer);
-        self.cue_list_rows.get_mut().take();
+        self.cue_list_rows.invalidate();
         self.dirty = self.history.dirty(&self.project);
         if media_changed {
             if let Some(media) = self.project.media.clone() {
@@ -1230,6 +1230,7 @@ impl Editor {
                         if self.project.ass.is_none() {
                             self.project.width = info.width;
                             self.project.height = info.height;
+                            self.cue_list_rows.invalidate();
                         }
                         self.project.fps = info.fps;
                         self.history.update_media_info(&self.project);
@@ -1415,7 +1416,7 @@ impl Editor {
         self.timeline_drag = None;
         self.timeline_motion = Default::default();
         self.timeline_y = px(0.0);
-        self.cue_list_rows.get_mut().take();
+        self.cue_list_rows.clear();
         self.cue_tools.reset(window, cx);
         self.path = path.filter(|_| !importing);
         self.embedded = None;

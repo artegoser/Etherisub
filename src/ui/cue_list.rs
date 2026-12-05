@@ -1,21 +1,23 @@
-use std::time::Instant;
+use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
     Sizable,
     input::{Enter, Escape, Input, InputEvent, InputState},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::scrolling::THUMB_TARGET;
 use super::text_input::unicode_word_selection;
 use super::theme::{Palette, palette, radii};
-use super::{Editor, MONO};
+use super::{Editor, MONO, Tab, icon};
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
+use crate::model::{Cue, Project, Property};
 
 const CUE_ROW_HEIGHT: f32 = 31.0;
 pub(super) const KEY_CONTEXT: &str = "CueRowEditor";
 
-pub(super) struct CueRow {
+struct CueRow {
     id: u64,
     duration: f64,
     speaker: SharedString,
@@ -23,6 +25,31 @@ pub(super) struct CueRow {
     search_text: SharedString,
     text: SharedString,
     issues: Option<SharedString>,
+}
+
+#[derive(Default)]
+pub(super) struct CueRows {
+    rows: Rc<[CueRow]>,
+    revision: u64,
+    published: Option<u64>,
+    task: Option<Task<()>>,
+    review_pending: bool,
+}
+
+impl CueRows {
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
+    }
+
+    pub fn clear(&mut self) {
+        self.invalidate();
+        self.rows = Rc::default();
+        self.review_pending = false;
+    }
+
+    fn ready(&self) -> bool {
+        self.published == Some(self.revision)
+    }
 }
 
 #[derive(Default)]
@@ -168,35 +195,62 @@ impl Editor {
         }
     }
 
-    pub(super) fn cue_list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
+    fn request_cue_rows(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.cue_list_rows.ready() || self.cue_list_rows.task.is_some() {
+            return;
+        }
+        let revision = self.cue_list_rows.revision;
+        let project = self.project.clone();
+        let fonts = cx.text_system().clone();
+        let task = cx.background_spawn(async move { build_cue_rows(&project, &fonts) });
+        self.cue_list_rows.task = Some(cx.spawn_in(window, async move |editor, cx| {
+            let rows = task.await;
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                let cache = &mut editor.cue_list_rows;
+                cache.task = None;
+                if cache.revision == revision {
+                    cache.rows = rows.into();
+                    cache.published = Some(revision);
+                    editor.select_first_issue(window, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn start_cue_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cue_list_rows.review_pending = true;
+        if self.cue_list_rows.ready() {
+            self.select_first_issue(window, cx);
+        } else {
+            self.request_cue_rows(window, cx);
+        }
+    }
+
+    fn select_first_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.cue_list_rows.review_pending)
+            || self.tab != Tab::Cues
+            || !self.cue_tools.issues_only
+        {
+            return;
+        }
+        let mut issues = self
             .cue_list_rows
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                let mut issues = self.project.cue_issues();
-                self.project
-                    .sorted()
-                    .into_iter()
-                    .map(|cue| CueRow {
-                        id: cue.id,
-                        duration: cue.end - cue.start,
-                        speaker: cue.layout.actor.clone().into(),
-                        layer: cue.layer,
-                        search_text: if cue.shape.is_none() {
-                            cue.text.clone().into()
-                        } else {
-                            "".into()
-                        },
-                        text: crate::formats::ass_drawing::display_text(cue)
-                            .replace('\n', " ")
-                            .into(),
-                        issues: issues
-                            .remove(&cue.id)
-                            .map(|issues| issues.join(" · ").into()),
-                    })
-                    .collect()
-            })
-            .clone();
+            .rows
+            .iter()
+            .filter(|row| row.issues.is_some());
+        let first = issues.next().map(|row| row.id);
+        let count = usize::from(first.is_some()) + issues.count();
+        if let Some(id) = first {
+            self.select(id, true, window, cx);
+        }
+        self.status(format!("{count} cues to review"), cx);
+    }
+
+    pub(super) fn cue_list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.request_cue_rows(window, cx);
+        let rows = self.cue_list_rows.rows.clone();
+        let checking = !self.cue_list_rows.ready() && !self.project.cues.is_empty();
         let find = self.cue_tools.find.read(cx).value();
         let indexes: std::rc::Rc<[usize]> = rows
             .iter()
@@ -254,7 +308,7 @@ impl Editor {
             .child(div().w(speaker_width).flex_none().child("Speaker"))
             .child(div().w(px(47.0)).flex_none().text_center().child("CPS"))
             .child(div().flex_1().child("Subtitle"))
-            .child(div().w(px(42.0)).flex_none().child("Issues"));
+            .child(div().w(px(42.0)).flex_none().text_center().child("Issues"));
         div()
             .flex_1()
             .min_h_0()
@@ -271,15 +325,20 @@ impl Editor {
             .child(self.cue_tools_bar(cx))
             .child(columns)
             .when(indexes.is_empty(), |element| {
-                element.child(div().p(px(13.0)).text_color(rgb(p.muted)).child(
-                    if rows.is_empty() {
-                        "No subtitle cues"
-                    } else if self.cue_tools.issues_only {
-                        "No matching issues"
-                    } else {
-                        "No matching cues"
-                    },
-                ))
+                element.child(
+                    div()
+                        .p(px(13.0))
+                        .text_color(rgb(p.muted))
+                        .child(if checking {
+                            "Checking subtitles…"
+                        } else if rows.is_empty() {
+                            "No subtitle cues"
+                        } else if self.cue_tools.issues_only {
+                            "No matching issues"
+                        } else {
+                            "No matching cues"
+                        }),
+                )
             })
             .when(!indexes.is_empty(), |element| {
                 let editor = cx.entity().downgrade();
@@ -383,27 +442,7 @@ impl Editor {
                                         cell.truncate().child(text.clone())
                                     }
                                 }))
-                                .child(div().w(px(42.0)).flex_none().when_some(
-                                    issues.clone(),
-                                    |cell, details| {
-                                        cell.child(
-                                            div()
-                                                .id(("cue-issue", id))
-                                                .text_xs()
-                                                .text_color(rgb(p.playhead))
-                                                .child("Review")
-                                                .tooltip(move |_, cx| {
-                                                    let details = details.clone();
-                                                    cx.new(|_| {
-                                                        gpui_component::tooltip::Tooltip::new(
-                                                            details,
-                                                        )
-                                                    })
-                                                    .into()
-                                                }),
-                                        )
-                                    },
-                                ))
+                                .child(issue_cell(id, issues.clone(), p))
                         })
                         .collect()
                 })
@@ -433,6 +472,85 @@ impl Editor {
                 )
             })
     }
+}
+
+fn build_cue_rows(project: &Project, fonts: &Arc<TextSystem>) -> Vec<CueRow> {
+    let mut issues = project.cue_issues(|cue, text| long_line(cue, text, project.width, fonts));
+    project
+        .sorted()
+        .into_iter()
+        .map(|cue| CueRow {
+            id: cue.id,
+            duration: cue.end - cue.start,
+            speaker: cue.layout.actor.clone().into(),
+            layer: cue.layer,
+            search_text: if cue.shape.is_none() {
+                cue.text.clone().into()
+            } else {
+                "".into()
+            },
+            text: crate::formats::ass_drawing::display_text(cue)
+                .replace('\n', " ")
+                .into(),
+            issues: issues
+                .remove(&cue.id)
+                .map(|issues| issues.join("\n").into()),
+        })
+        .collect()
+}
+
+fn long_line(cue: &Cue, text: &str, script_width: u32, fonts: &Arc<TextSystem>) -> bool {
+    let too_long = |line: &str| line.trim().graphemes(true).nth(42).is_some();
+    let mut candidates = text.lines().filter(|line| too_long(line));
+    let Some(first) = candidates.next() else {
+        return false;
+    };
+    if cue.layout.wrap == 2 {
+        return true;
+    }
+
+    let time = cue.start;
+    let width = f64::from(script_width) * cue.sample(Property::Width, time);
+    let font_size =
+        (cue.sample(Property::Size, time) * cue.sample(Property::ScaleX, time)).max(1.0);
+    let mut wrapper = fonts.line_wrapper(super::drawing::cue_font(cue), px(font_size as f32));
+    std::iter::once(first).chain(candidates).any(|line| {
+        // ASS can leave an oversized word intact when it cannot break at a space.
+        if line.unicode_words().any(too_long) {
+            return true;
+        }
+        let fragments = [LineFragment::text(line)];
+        let mut start = 0;
+        wrapper
+            .wrap_line(&fragments, px(width as f32))
+            .map(|boundary| boundary.ix)
+            .chain(std::iter::once(line.len()))
+            .any(|end| too_long(&line[std::mem::replace(&mut start, end)..end]))
+    })
+}
+
+fn issue_cell(id: u64, issues: Option<SharedString>, p: Palette) -> Div {
+    div()
+        .w(px(42.0))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .when_some(issues, |cell, details| {
+            cell.child(
+                div()
+                    .id(("cue-issue", id))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .child(icon("alert-triangle").xsmall().text_color(rgb(p.playhead)))
+                    .tooltip(move |_, cx| {
+                        let details = details.clone();
+                        cx.new(|_| gpui_component::tooltip::Tooltip::new(details))
+                            .into()
+                    }),
+            )
+        })
 }
 
 fn cue_edit_field(

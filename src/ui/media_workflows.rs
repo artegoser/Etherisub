@@ -157,7 +157,7 @@ impl Editor {
                         editor.timeline_y = px(0.0);
                         editor.project = project;
                         editor.ass_preview.borrow_mut().reset(window);
-                        editor.cue_list_rows.get_mut().take();
+                        editor.cue_list_rows.clear();
                         editor.embedded = Some(Embedded {
                             path: source,
                             index: track.index,
@@ -285,7 +285,7 @@ impl Editor {
         self.embedded = None;
         self.deselect(cx);
         self.cue_tools.reset(window, cx);
-        self.cue_list_rows.get_mut().take();
+        self.cue_list_rows.clear();
         self.timeline_y = px(0.0);
         self.history.reset(&self.project, true);
         self.dirty = false;

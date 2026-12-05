@@ -1,6 +1,23 @@
 use gpui::*;
 
 use super::FONT;
+use crate::model::Cue;
+
+pub(super) fn cue_font(cue: &Cue) -> Font {
+    let family: SharedString = if cue.font.is_empty() {
+        "sans-serif".into()
+    } else {
+        cue.font.clone().into()
+    };
+    let mut font = font(family);
+    if cue.bold {
+        font.weight = FontWeight::BOLD;
+    }
+    if cue.italic {
+        font.style = FontStyle::Italic;
+    }
+    font
+}
 
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Cue, Project, Property, Track, Value, cue_tools};
 
@@ -217,10 +216,17 @@ impl Project {
         count
     }
 
-    pub fn cue_issues(&self) -> BTreeMap<u64, Vec<&'static str>> {
+    pub fn cue_issues(
+        &self,
+        mut has_long_line: impl FnMut(&Cue, &str) -> bool,
+    ) -> BTreeMap<u64, Vec<&'static str>> {
         let mut issues = BTreeMap::<_, Vec<_>>::new();
         let mut latest_end = None::<&Cue>;
-        for cue in self.sorted().into_iter().filter(|cue| cue.shape.is_none()) {
+        for cue in self
+            .sorted()
+            .into_iter()
+            .filter(|cue| !crate::formats::ass_drawing::is_drawing(cue))
+        {
             let text = crate::formats::ass_drawing::display_text(cue);
             let duration = cue.end - cue.start;
             let mut add = |issue| issues.entry(cue.id).or_default().push(issue);
@@ -234,8 +240,8 @@ impl Project {
             if cue_tools::character_count(&text) as f64 / duration > cue_tools::READING_TARGET {
                 add("High reading speed");
             }
-            if text.lines().any(|line| line.graphemes(true).count() > 42) {
-                add("Line longer than 42 characters");
+            if has_long_line(cue, &text) {
+                add("Estimated subtitle line exceeds 42 characters");
             }
             if let Some(previous) = latest_end.filter(|previous| previous.end - cue.start >= 1e-8) {
                 issues

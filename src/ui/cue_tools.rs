@@ -126,18 +126,7 @@ impl Editor {
         self.cue_tools
             .find
             .update(cx, |input, cx| input.set_value("", window, cx));
-        let issues = self.project.cue_issues();
-        if let Some(id) = self
-            .project
-            .sorted()
-            .into_iter()
-            .find(|cue| issues.contains_key(&cue.id))
-            .map(|cue| cue.id)
-        {
-            self.select(id, true, window, cx);
-        }
-        let count = issues.len();
-        self.status(format!("{count} cues to review"), cx);
+        self.start_cue_review(window, cx);
     }
 
     pub(super) fn click_cue_row(

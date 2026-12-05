@@ -44,6 +44,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("icons/chevron-right.svg", "chevron-right"),
     tabler!("icons/check.svg", "check"),
     tabler!("adjustments"),
+    tabler!("alert-triangle"),
     tabler!("align-center"),
     tabler!("align-left"),
     tabler!("align-right"),

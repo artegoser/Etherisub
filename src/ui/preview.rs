@@ -1,7 +1,7 @@
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
-use super::drawing::{contains, fill_rect, line, offset, rect, text_run};
+use super::drawing::{contains, cue_font, fill_rect, line, offset, rect, text_run};
 use super::inline_text::TextLayout;
 use super::scrolling::ScrollThumb;
 use super::theme::{mix, palette, radii};
@@ -157,22 +157,10 @@ impl Caption {
                 a: opacity * cue.sample(alpha, time) as f32,
             })
         };
-        let family: SharedString = if cue.font.is_empty() {
-            "sans-serif".into()
-        } else {
-            cue.font.clone().into()
-        };
-        let mut font = font(family);
-        if cue.bold {
-            font.weight = FontWeight::BOLD;
-        }
-        if cue.italic {
-            font.style = FontStyle::Italic;
-        }
         Self {
             id: cue.id,
             text: cue.text.clone().into(),
-            font,
+            font: cue_font(cue),
             x: cue.sample(Property::X, time),
             y: cue.sample(Property::Y, time),
             width: cue.sample(Property::Width, time),
@@ -1071,7 +1059,7 @@ impl Editor {
             self.focus.focus(window);
         }
         if cancel || edit.created {
-            self.cue_list_rows.get_mut().take();
+            self.cue_list_rows.invalidate();
         }
         if edit.created
             && (cancel
