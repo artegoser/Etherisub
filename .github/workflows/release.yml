@@ -4,12 +4,17 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      draft_release_id:
+        description: Draft release ID to publish after all packages pass
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-packages-${{ github.event.release.id || github.ref }}
+  group: release-packages-${{ github.event.release.id || inputs.draft_release_id || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -100,7 +105,7 @@ jobs:
 
   publish:
     name: Attach packages and update the release
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || inputs.draft_release_id != ''
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -118,8 +123,22 @@ jobs:
           merge-multiple: true
 
       - name: Upload packages and write release notes
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_ID: ${{ github.event.release.id || inputs.draft_release_id }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: bash scripts/publish-release.sh release-assets
+          PUBLISH_DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          if [[ "$PUBLISH_DRAFT" == true ]]; then
+            [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+            RELEASE_TAG="$(gh api "$release" | jq -er --arg sha "$GITHUB_SHA" '
+              select(.draft and .target_commitish == $sha) | .tag_name
+            ')"
+            export RELEASE_TAG
+          fi
+          bash scripts/publish-release.sh release-assets
+          if [[ "$PUBLISH_DRAFT" == true ]]; then
+            gh api "$release" --method PATCH -F draft=false --silent
+          fi

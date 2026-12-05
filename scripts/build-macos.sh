@@ -50,6 +50,7 @@ if otool -L "$macos/etherisub" "$macos"/lib/*.dylib | awk '/^[[:space:]]+\// && 
 fi
 
 app_version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+bundle_version="${app_version%%[-+]*}"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,8 +60,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>etherisub</string>
     <key>CFBundleIdentifier</key><string>io.github.artegoser.Etherisub</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>$app_version</string>
-    <key>CFBundleShortVersionString</key><string>$app_version</string>
+    <key>CFBundleVersion</key><string>$bundle_version</string>
+    <key>CFBundleShortVersionString</key><string>$bundle_version</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
