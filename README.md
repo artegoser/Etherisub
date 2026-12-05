@@ -12,8 +12,6 @@
 
 ![Etherisub editing Spring with styled subtitles, a waveform, layered clips, and animation keyframes](assets/readme/editor.webp)
 
-<sub>Footage from <a href="https://studio.blender.org/projects/spring/">Spring © Blender Foundation</a> under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Demo captions and graphics added in Etherisub.</sub>
-
 ## Features
 
 - Time captions frame by frame on a timeline with an audio waveform.
@@ -48,3 +46,7 @@ The captions, keyframes, and capture time are defined in the [demo fixture](scri
 ## License
 
 Etherisub is licensed under the [GNU Affero General Public License v3.0](LICENSE). Toolbar icons are from [Tabler Icons](assets/tabler/LICENSE).
+
+## Notes
+
+<sub>Footage from <a href="https://studio.blender.org/projects/spring/">Spring © Blender Foundation</a> under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Demo captions and graphics added in Etherisub.</sub>
