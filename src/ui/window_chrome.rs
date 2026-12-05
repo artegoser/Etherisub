@@ -529,6 +529,14 @@ impl Editor {
                                 .item(
                                     menu_item(
                                         &project,
+                                        "Subtitle settings…",
+                                        Editor::open_subtitle_settings,
+                                    )
+                                    .icon(icon("adjustments")),
+                                )
+                                .item(
+                                    menu_item(
+                                        &project,
                                         "Edit ASS source…",
                                         Editor::open_ass_source,
                                     )

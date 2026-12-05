@@ -201,6 +201,7 @@ pub(super) struct MoveDrag {
     edge: i32,
     wrap_center: f64,
     clipped_shape: Option<Cue>,
+    position_effect: Option<(usize, usize, crate::model::formatting::Change)>,
 }
 
 pub(super) struct RotateDrag {
@@ -261,7 +262,9 @@ struct SplitTarget {
 }
 
 impl Caption {
-    fn new(cue: &Cue, time: f64) -> Self {
+    fn new(cue: &Cue, time: f64, project: &crate::model::Project) -> Self {
+        let canvas = [f64::from(project.width), f64::from(project.height)];
+        let [x, y] = cue.canvas_position(time, canvas);
         let opacity = cue.sample(Property::Opacity, time) as f32;
         let color = |property, alpha| {
             let [r, g, b] = cue.color(property, time);
@@ -276,8 +279,8 @@ impl Caption {
             id: cue.id,
             text: cue.text.clone().into(),
             font: cue_font(cue),
-            x: cue.sample(Property::X, time),
-            y: cue.sample(Property::Y, time),
+            x: x / canvas[0],
+            y: y / canvas[1],
             width: cue.sample(Property::Width, time),
             size: cue.sample(Property::Size, time),
             stroke: cue.sample(Property::Outline, time),
@@ -285,8 +288,12 @@ impl Caption {
             border: color(Property::StrokeColor, Property::StrokeOpacity),
             underline: cue.underline,
             strike: cue.strike,
-            alignment: cue.layout.alignment,
-            wrap: cue.layout.wrap,
+            alignment: cue.canvas_alignment(),
+            wrap: if cue.layout.wrap_from_project {
+                project.rendering.wrapping.unwrap_or(1)
+            } else {
+                cue.layout.wrap
+            },
         }
     }
 }
@@ -684,7 +691,7 @@ impl Editor {
         let captions: Vec<_> = captions
             .into_iter()
             .filter(|cue| !ass_drawing::is_drawing(cue))
-            .map(|cue| Caption::new(cue, time))
+            .map(|cue| Caption::new(cue, time, &self.project))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
         let area = self.preview_area.clone();
@@ -1106,12 +1113,17 @@ impl Editor {
         let Some(cue) = self.cue() else { return };
         let property = Property::RotationZ;
         let time = self.property_edit_time(property);
+        let canvas = [
+            f64::from(self.project.width),
+            f64::from(self.project.height),
+        ];
+        let [x, y] = cue.canvas_origin(self.time, canvas);
         let mut drag = RotateDrag {
             cue: cue.id,
             origin: frame.origin
                 + point(
-                    frame.size.width * cue.sample(Property::OriginX, self.time) as f32,
-                    frame.size.height * cue.sample(Property::OriginY, self.time) as f32,
+                    frame.size.width * (x / canvas[0]) as f32,
+                    frame.size.height * (y / canvas[1]) as f32,
                 ),
             aspect: f64::from(frame.size.width / frame.size.height)
                 * f64::from(self.project.height)
@@ -1460,7 +1472,7 @@ impl Editor {
         window: &Window,
     ) -> (TextLayout, Bounds<Pixels>) {
         let frame = self.preview_bounds.get();
-        let mut caption = Caption::new(cue, self.time);
+        let mut caption = Caption::new(cue, self.time, &self.project);
         let wrap = ink
             .filter(|_| caption.wrap != 2)
             .map(|_| frame.size.width * caption.width as f32);
@@ -1653,10 +1665,23 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(property) = self.color_sample {
+        if self.color_sample.is_some() {
             if let Some(color) = self.video_color_at(event.position) {
-                self.color_sample = None;
-                self.inspector.use_color_sample(property, color, window, cx);
+                let [_, r, g, b] = color.to_be_bytes();
+                let [r, g, b] = crate::libass::color::convert(
+                    [r, g, b],
+                    self.info.as_ref().and_then(|info| info.color_matrix),
+                    self.project.rendering.color_matrix,
+                );
+                let color = u32::from_be_bytes([0, r, g, b]);
+                match self.color_sample.take().unwrap() {
+                    super::formatting::ColorSample::Property(property) => {
+                        self.inspector.use_color_sample(property, color, window, cx)
+                    }
+                    super::formatting::ColorSample::Effect(address) => {
+                        address.set_color(color, self, cx)
+                    }
+                }
                 cx.notify();
             }
             cx.stop_propagation();
@@ -1714,7 +1739,7 @@ impl Editor {
             .filter(|cue| cue.contains(self.time))
             .filter(|cue| !ass_drawing::is_drawing(cue))
             .filter_map(|cue| {
-                let caption = Caption::new(cue, self.time);
+                let caption = Caption::new(cue, self.time, &self.project);
                 let shape = shape(caption.clone(), frame, self.project.height, window);
                 let ink = self.inline_ink.borrow();
                 let ink = ink
@@ -1802,6 +1827,28 @@ impl Editor {
         edge: i32,
     ) {
         let Some(cue) = self.cue() else { return };
+        let position_effect = if edge == 0 {
+            cue.layout
+                .formatting
+                .iter()
+                .enumerate()
+                .find_map(|(block, markup)| {
+                    markup
+                        .changes
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, change)| {
+                            matches!(
+                                change,
+                                crate::model::formatting::Change::Position(_)
+                                    | crate::model::formatting::Change::Motion { .. }
+                            )
+                            .then(|| (block, index, change.clone()))
+                        })
+                })
+        } else {
+            None
+        };
         let clipped_shape = (edge == 0
             && ass_drawing::is_drawing(cue)
             && (ass_drawing::clip_inverse(cue).is_some()
@@ -1819,6 +1866,7 @@ impl Editor {
             edge,
             wrap_center: cue.wrap_center(self.property_edit_time(Property::Width)),
             clipped_shape,
+            position_effect,
         }));
     }
 
@@ -1881,13 +1929,23 @@ impl Editor {
             if crate::formats::automatic_placement(cue) {
                 cue.layout.automatic_placement = Some(false);
             }
-            cue.move_property(Property::X, x_time, drag.x + dx, auto_key);
-            cue.move_property(Property::Y, y_time, drag.y + dy, auto_key);
+            let canvas = [
+                f64::from(self.project.width),
+                f64::from(self.project.height),
+            ];
+            if drag.position_effect.is_none() {
+                cue.move_property(Property::X, x_time, drag.x + dx, auto_key);
+                cue.move_property(Property::Y, y_time, drag.y + dy, auto_key);
+            }
             if let Some(initial) = &drag.clipped_shape {
-                let shift = [
-                    cue.sample(Property::X, x_time) - drag.x,
-                    cue.sample(Property::Y, y_time) - drag.y,
-                ];
+                let shift = if drag.position_effect.is_some() {
+                    [dx, dy]
+                } else {
+                    [
+                        cue.sample(Property::X, x_time) - drag.x,
+                        cue.sample(Property::Y, y_time) - drag.y,
+                    ]
+                };
                 super::vector_preview::translate_clipping(
                     cue,
                     initial,
@@ -1899,6 +1957,16 @@ impl Editor {
                     time,
                     auto_key,
                 );
+            }
+            if let Some((block, index, initial)) = &drag.position_effect
+                && let Some(change) = cue
+                    .layout
+                    .formatting
+                    .get_mut(*block)
+                    .and_then(|block| block.changes.get_mut(*index))
+            {
+                *change = initial.clone();
+                change.translate_position([dx * canvas[0], dy * canvas[1]]);
             }
         } else {
             cue.resize_wrap(

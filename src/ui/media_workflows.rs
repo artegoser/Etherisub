@@ -129,7 +129,8 @@ impl Editor {
         cx.notify();
         let path = source.clone();
         let task = cx.background_spawn(async move {
-            let (mut project, warnings) = subtitle_tracks::extract(&path, track.index)?;
+            let (project, warnings) = subtitle_tracks::extract(&path, track.index)?;
+            let (mut project, warnings) = crate::formats::for_editing(project, warnings);
             project.separate_layer_overlaps();
             Ok::<_, anyhow::Error>((project, warnings))
         });

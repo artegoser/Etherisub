@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 use super::{
     Property, Value,
@@ -63,7 +64,47 @@ pub enum Change {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+impl Change {
+    pub fn position_at(&self, local: f64, duration: f64) -> Option<[f64; 2]> {
+        match self {
+            Self::Position(point) => Some(*point),
+            Self::Motion {
+                start,
+                end,
+                interval,
+            } => {
+                let [from, to] = interval.unwrap_or([0.0, duration]);
+                let t = if to > from {
+                    ((local - from) / (to - from)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                Some(std::array::from_fn(|axis| {
+                    start[axis] + (end[axis] - start[axis]) * t
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn translate_position(&mut self, delta: [f64; 2]) {
+        let shift = |point: &mut [f64; 2]| {
+            for (value, delta) in point.iter_mut().zip(delta) {
+                *value += delta;
+            }
+        };
+        match self {
+            Self::Position(point) => shift(point),
+            Self::Motion { start, end, .. } => {
+                shift(start);
+                shift(end);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Highlight {
     Instant,
@@ -91,10 +132,42 @@ pub enum MotionEffect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FontResource {
     pub name: String,
-    #[serde(with = "serde_bytes")]
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<serde_bytes::ByteBuf>,
+    #[serde(skip)]
+    pub families: Vec<String>,
 }
 
+impl FontResource {
+    pub fn new(name: String, bytes: Vec<u8>) -> Self {
+        let mut font = Self {
+            name,
+            bytes: Arc::new(bytes.into()),
+            families: Vec::new(),
+        };
+        font.read_families();
+        font
+    }
+
+    pub fn read_families(&mut self) {
+        use ttf_parser::name_id::{FAMILY, TYPOGRAPHIC_FAMILY};
+        let count = ttf_parser::fonts_in_collection(&self.bytes).map_or(1, |count| {
+            count.min((self.bytes.len().saturating_sub(12) / 4) as u32)
+        });
+        self.families = (0..count)
+            .filter_map(|index| ttf_parser::Face::parse(&self.bytes, index).ok())
+            .filter_map(|face| {
+                [TYPOGRAPHIC_FAMILY, FAMILY].into_iter().find_map(|id| {
+                    face.names()
+                        .into_iter()
+                        .filter(|name| name.name_id == id)
+                        .find_map(|name| name.to_string().filter(|name| !name.trim().is_empty()))
+                })
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderSettings {
@@ -109,7 +182,7 @@ pub struct RenderSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale_outline_and_shadow: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub fonts: Vec<FontResource>,
+    pub fonts: Arc<Vec<FontResource>>,
 }
 
 impl RenderSettings {

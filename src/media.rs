@@ -18,6 +18,47 @@ mod peaks;
 mod preview_scale;
 use peaks::PeakEnvelope;
 
+pub(crate) fn subtitle_video_matrix(
+    space: ff::color::Space,
+    range: ff::color::Range,
+) -> Option<crate::model::formatting::ColorMatrix> {
+    use crate::model::formatting::ColorMatrix::*;
+    use ff::color::Space::*;
+    let full = range == ff::color::Range::JPEG;
+    Some(match space {
+        RGB => Identity,
+        BT709 => {
+            if full {
+                Bt709Full
+            } else {
+                Bt709Limited
+            }
+        }
+        BT470BG | SMPTE170M => {
+            if full {
+                Bt601Full
+            } else {
+                Bt601Limited
+            }
+        }
+        SMPTE240M => {
+            if full {
+                Smpte240mFull
+            } else {
+                Smpte240mLimited
+            }
+        }
+        FCC => {
+            if full {
+                FccFull
+            } else {
+                FccLimited
+            }
+        }
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Info {
     pub width: u32,
@@ -30,6 +71,7 @@ pub struct Info {
     pub audio_tracks: Vec<crate::subtitle_tracks::AudioTrack>,
     pub subtitles: Vec<crate::subtitle_tracks::Track>,
     pub fonts: Vec<crate::subtitle_tracks::Font>,
+    pub color_matrix: Option<crate::model::formatting::ColorMatrix>,
 }
 
 #[derive(Debug)]
@@ -327,6 +369,15 @@ impl Input {
         } else {
             (1920, 1080, 24.0)
         };
+        let color_matrix = video.as_ref().and_then(|stream| {
+            let parameters = stream.parameters();
+            // SAFETY: the stream parameters are live and expose decoded color metadata.
+            let (space, range) = unsafe {
+                let parameters = &*parameters.as_ptr();
+                (parameters.color_space, parameters.color_range)
+            };
+            subtitle_video_matrix(space.into(), range.into())
+        });
         let info = Info {
             width,
             height,
@@ -338,6 +389,7 @@ impl Input {
             audio_tracks: Vec::new(),
             subtitles: Vec::new(),
             fonts: Vec::new(),
+            color_matrix,
         };
         Ok(Self {
             container,

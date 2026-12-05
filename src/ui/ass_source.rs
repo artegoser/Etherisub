@@ -117,7 +117,8 @@ impl Editor {
         let initial = editor.initial.clone();
         let previous = self.project.clone();
         let task = cx.background_spawn(async move {
-            let (mut project, warnings) = initial.apply(&source, &previous)?;
+            let (project, warnings) = initial.apply(&source, &previous)?;
+            let (mut project, warnings) = crate::formats::for_editing(project, warnings);
             project.fps = previous.fps;
             project.media = previous.media;
             project.layers = previous.layers;

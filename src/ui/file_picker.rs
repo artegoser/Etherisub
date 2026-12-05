@@ -81,6 +81,7 @@ pub(super) enum Filter {
     Any,
     Projects,
     Subtitles,
+    Fonts,
 }
 
 pub(super) struct Output {
@@ -294,6 +295,15 @@ async fn portal_pick(
     } else {
         let filter = match request.filter {
             Filter::Any => None,
+            Filter::Fonts => Some((
+                "OpenType and TrueType fonts",
+                &[
+                    "*.[oO][tT][fF]",
+                    "*.[tT][tT][fF]",
+                    "*.[tT][tT][cC]",
+                    "*.[oO][tT][cC]",
+                ][..],
+            )),
             Filter::Projects => Some((
                 "Etherisub projects",
                 &["*.[eE][tT][hH][eE][rR]", "*.[jJ][sS][oO][nN]"][..],

@@ -62,7 +62,7 @@ impl Scene {
 }
 
 enum Request {
-    Fonts(Vec<Font>),
+    VideoAssets(Vec<Font>, Option<crate::model::formatting::ColorMatrix>),
     Render(u64, Vec<Arc<Scene>>),
 }
 
@@ -190,7 +190,12 @@ impl Renderer {
             let mut worker = Worker::new(&[]);
             while let Ok(request) = receive.recv() {
                 match request {
-                    Request::Fonts(fonts) => worker = Worker::new(&fonts),
+                    Request::VideoAssets(fonts, matrix) => {
+                        worker = Worker::new(&fonts);
+                        if let Some(renderer) = &mut worker.ass {
+                            renderer.set_video_matrix(matrix);
+                        }
+                    }
                     Request::Render(epoch, scenes) => {
                         let count = scenes.len();
                         for (index, scene) in scenes.into_iter().enumerate() {
@@ -226,9 +231,14 @@ impl Renderer {
         }
     }
 
-    pub fn use_fonts(&mut self, fonts: Vec<Font>, window: &mut Window) {
+    pub fn use_video_assets(
+        &mut self,
+        fonts: Vec<Font>,
+        matrix: Option<crate::model::formatting::ColorMatrix>,
+        window: &mut Window,
+    ) {
         self.reset(window);
-        let _ = self.requests.send(Request::Fonts(fonts));
+        let _ = self.requests.send(Request::VideoAssets(fonts, matrix));
     }
 
     pub fn request(

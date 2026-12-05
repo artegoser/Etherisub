@@ -9,9 +9,10 @@ use libloading::Library;
 use crate::formats;
 use crate::model::{
     AssDocument, AssLine, Project, Value,
-    formatting::{Change, RenderSettings},
+    formatting::{Change, ColorMatrix, FontResource},
 };
 
+pub(crate) mod color;
 pub(crate) mod split;
 
 #[repr(C)]
@@ -111,12 +112,22 @@ pub struct Renderer {
     overlay: Option<Overlay>,
     attached_fonts: Vec<crate::subtitle_tracks::Font>,
     document: Option<Arc<AssDocument>>,
-    rendering: Option<Arc<RenderSettings>>,
+    project_fonts: Option<Arc<Vec<FontResource>>>,
     has_document_fonts: bool,
     track_coverage: bool,
+    video_matrix: Option<ColorMatrix>,
 }
 
 impl Renderer {
+    pub(crate) fn set_video_matrix(&mut self, matrix: Option<ColorMatrix>) -> bool {
+        if self.video_matrix == matrix {
+            return false;
+        }
+        self.video_matrix = matrix;
+        self.overlay = None;
+        true
+    }
+
     pub fn new(fonts: &[crate::subtitle_tracks::Font]) -> Result<Self> {
         let api = Api::load()?;
         // SAFETY: The library is live and each successful constructor is matched by its destructor.
@@ -165,9 +176,10 @@ impl Renderer {
                 overlay: None,
                 attached_fonts: fonts.to_vec(),
                 document: None,
-                rendering: None,
+                project_fonts: None,
                 has_document_fonts: false,
                 track_coverage: false,
+                video_matrix: None,
             })
         }
     }
@@ -230,7 +242,12 @@ impl Renderer {
             inspect(image);
             // A gap clears our texture without advancing the libass frame cache.
             if resize || changed || change != 0 || (self.overlay.is_none() && !image.is_null()) {
-                self.overlay = composite(image, dims, self.track_coverage);
+                self.overlay = composite(
+                    image,
+                    dims,
+                    self.track_coverage,
+                    (project.rendering.color_matrix, self.video_matrix),
+                );
                 return Ok(true);
             }
         }
@@ -238,7 +255,9 @@ impl Renderer {
     }
 
     pub fn fork(&self) -> Result<Self> {
-        Self::new(&self.attached_fonts)
+        let mut renderer = Self::new(&self.attached_fonts)?;
+        renderer.video_matrix = self.video_matrix;
+        Ok(renderer)
     }
 
     pub fn overlay(&self) -> Option<&Overlay> {
@@ -251,13 +270,13 @@ impl Renderer {
 
     fn prepare_document_fonts(&mut self, project: &Project) -> Result<bool> {
         let document = project.ass.as_ref();
-        let rendering = (!project.rendering.fonts.is_empty()).then_some(&project.rendering);
-        let same = |old: Option<&Arc<RenderSettings>>, new| match (old, new) {
+        let fonts = (!project.rendering.fonts.is_empty()).then_some(&project.rendering.fonts);
+        let same = |old: Option<&Arc<Vec<FontResource>>>, new| match (old, new) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             (None, None) => true,
             _ => false,
         };
-        let changed = !same(self.rendering.as_ref(), rendering)
+        let changed = !same(self.project_fonts.as_ref(), fonts)
             || match (&self.document, document) {
                 (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
                 (None, None) => false,
@@ -266,17 +285,47 @@ impl Renderer {
         if !changed {
             return Ok(false);
         }
-        let has_fonts = rendering.is_some() || document.is_some_and(|doc| {
+        let has_source_fonts = document.is_some_and(|doc| {
             doc.lines.iter().any(|line| matches!(line, AssLine::Source(text) if text.trim().eq_ignore_ascii_case("[Fonts]")))
         });
         if self.has_document_fonts {
             // Embedded fonts are owned by libass's library, across track reloads.
-            *self = Self::new(&self.attached_fonts)?;
+            *self = self.fork()?;
+        }
+        if let Some(fonts) = fonts {
+            for font in fonts.iter() {
+                let (Ok(name), Ok(size)) = (
+                    CString::new(font.name.as_str()),
+                    c_int::try_from(font.bytes.len()),
+                ) else {
+                    continue;
+                };
+                // SAFETY: libass copies the font data while the project resource is live.
+                unsafe {
+                    (self.api.add_font)(
+                        self.library.as_ptr(),
+                        name.as_ptr(),
+                        font.bytes.as_ptr().cast(),
+                        size,
+                    )
+                };
+            }
+            // SAFETY: the live renderer and library now contain the new font set.
+            unsafe {
+                (self.api.set_fonts)(
+                    self.renderer.as_ptr(),
+                    null(),
+                    c"sans-serif".as_ptr(),
+                    1,
+                    null(),
+                    1,
+                );
+            }
         }
         self.document = document.cloned();
-        self.rendering = rendering.cloned();
-        self.has_document_fonts = has_fonts;
-        Ok(has_fonts)
+        self.project_fonts = fonts.cloned();
+        self.has_document_fonts = has_source_fonts || fonts.is_some();
+        Ok(has_source_fonts)
     }
 }
 
@@ -451,6 +500,7 @@ unsafe fn composite(
     image: *const Image,
     (width, height): (i32, i32),
     track_coverage: bool,
+    matrices: (Option<ColorMatrix>, Option<ColorMatrix>),
 ) -> Option<Overlay> {
     let images = || {
         std::iter::successors(unsafe { image.as_ref() }, |image| unsafe {
@@ -503,7 +553,8 @@ unsafe fn composite(
                 bottom: y_end as usize,
             });
         }
-        let bgr = [rgb[2], rgb[1], rgb[0]];
+        let [r, g, b] = color::convert([rgb[0], rgb[1], rgb[2]], matrices.0, matrices.1);
+        let bgr = [b, g, r];
         for y in y_start..y_end {
             for x in x_start..x_end {
                 let index = (y - i.y) as usize * i.stride as usize + (x - i.x) as usize;
@@ -689,8 +740,8 @@ mod tests {
         // SAFETY: All three linked images and their bitmap stay live here.
         let (dense, tiled) = unsafe {
             (
-                composite(&left, (96, 80), false).unwrap(),
-                composite(&left, (96, 80), true).unwrap(),
+                composite(&left, (96, 80), false, (None, None)).unwrap(),
+                composite(&left, (96, 80), true, (None, None)).unwrap(),
             )
         };
         let area: usize = tiled

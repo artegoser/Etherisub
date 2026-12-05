@@ -501,6 +501,8 @@ pub struct Layout {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_placement: Option<bool>,
     pub wrap: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap_from_project: bool,
     pub border_style: u8,
     pub actor: String,
     #[serde(skip)]
@@ -607,6 +609,7 @@ impl Default for Layout {
             alignment: 5,
             automatic_placement: None,
             wrap: 1,
+            wrap_from_project: true,
             border_style: 1,
             actor: String::new(),
             effect: String::new(),
@@ -625,6 +628,61 @@ fn is_zero(value: &i32) -> bool {
 }
 
 impl Cue {
+    pub(crate) fn canvas_alignment(&self) -> u8 {
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+            .find_map(|change| {
+                if let formatting::Change::Alignment(alignment) = change {
+                    Some(*alignment)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(self.layout.alignment)
+    }
+
+    pub(crate) fn canvas_origin(&self, time: f64, canvas: [f64; 2]) -> [f64; 2] {
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+            .find_map(|change| {
+                if let formatting::Change::Origin(point) = change {
+                    Some(*point)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| {
+                let position = self.canvas_position(time, canvas);
+                [Property::OriginX, Property::OriginY].map(|property| {
+                    let axis = usize::from(property == Property::OriginY);
+                    if self.tracks.contains_key(&property) {
+                        self.sample(property, time) * canvas[axis]
+                    } else {
+                        position[axis]
+                    }
+                })
+            })
+    }
+
+    pub(crate) fn canvas_position(&self, time: f64, canvas: [f64; 2]) -> [f64; 2] {
+        let local = self.local(time);
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+            .find_map(|change| change.position_at(local, self.end - self.start))
+            .unwrap_or_else(|| {
+                [
+                    self.sample(Property::X, time) * canvas[0],
+                    self.sample(Property::Y, time) * canvas[1],
+                ]
+            })
+    }
+
     pub fn new(id: u64, start: f64, end: f64, text: impl Into<String>) -> Self {
         Self {
             id,

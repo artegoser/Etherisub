@@ -54,29 +54,23 @@ impl Projection {
             sample(Property::ScaleY) * unit,
         ];
         let [min, max] = drawing.path.bounds();
-        let hor = horizontal_anchor(cue.layout.alignment);
-        let ver = f64::from(2 - (cue.layout.alignment.clamp(1, 9) - 1) / 3) * 0.5;
+        let alignment = cue.canvas_alignment();
+        let hor = horizontal_anchor(alignment);
+        let ver = f64::from(2 - (alignment.clamp(1, 9) - 1) / 3) * 0.5;
         let descent = drawing.baseline * scale[1];
         let ascent = (max[1] - min[1]) * scale[1] - descent;
         let vertical_base = -ascent + (ascent + descent) * ver;
         let anchor = [(max[0] - min[0]) * scale[0] * hor, ascent + vertical_base];
-        let shift = |p, org, axis: usize| (sample(p) - sample(org)) * script[axis];
-        let origin = [
-            sample(Property::OriginX) * script[0],
-            sample(Property::OriginY) * script[1],
-        ];
+        let position = cue.canvas_position(time, script);
+        let origin = cue.canvas_origin(time, script);
         let (sin_x, cos_x) = (-sample(Property::RotationX).to_radians()).sin_cos();
         let (sin_y, cos_y) = sample(Property::RotationY).to_radians().sin_cos();
         let (sin_z, cos_z) = (-sample(Property::RotationZ).to_radians()).sin_cos();
         let shear_x = sample(Property::ShearX) * scale[0];
         let shear_y = sample(Property::ShearY) * scale[1];
         let transform = |x: f64, y: f64, c: f64| {
-            let x0 = scale[0] * x
-                + shear_x * y
-                + c * (shift(Property::X, Property::OriginX, 0) - anchor[0]);
-            let y0 = shear_y * x
-                + scale[1] * y
-                + c * (shift(Property::Y, Property::OriginY, 1) - anchor[1]);
+            let x0 = scale[0] * x + shear_x * y + c * (position[0] - origin[0] - anchor[0]);
+            let y0 = shear_y * x + scale[1] * y + c * (position[1] - origin[1] - anchor[1]);
             let x1 = x0 * cos_z - y0 * sin_z;
             let y1 = x0 * sin_z + y0 * cos_z;
             let z = y1 * sin_x;

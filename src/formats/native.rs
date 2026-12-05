@@ -89,10 +89,8 @@ pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>
                     }
                     let bytes = fonts::unpack_resource(&data);
                     if !bytes.is_empty() {
-                        render.fonts.push(FontResource {
-                            name: value.to_owned(),
-                            bytes,
-                        });
+                        Arc::make_mut(&mut render.fonts)
+                            .push(FontResource::new(value.to_owned(), bytes));
                     }
                 }
                 _ => {}
@@ -154,6 +152,9 @@ fn convert_cues(
                 })
             {
                 cue.layout.wrap = wrap;
+                cue.layout.wrap_from_project = project.rendering.wrapping.is_some();
+            } else {
+                cue.layout.wrap_from_project = false;
             }
             cue.layout.automatic_placement = Some(automatic);
         }

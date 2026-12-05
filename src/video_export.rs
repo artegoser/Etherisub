@@ -464,7 +464,14 @@ impl Pipeline {
             .last_pts
             .map_or(timestamp.max(0), |last| timestamp.max(last + 1));
         let time = pts as f64 / 1_000.0;
-        let overlay_changed = if self.subtitle_timing.needs_render(project, time) {
+        let matrix_changed = self
+            .renderer
+            .set_video_matrix(crate::media::subtitle_video_matrix(
+                source.color_space(),
+                source.color_range(),
+            ));
+        let overlay_changed = if self.subtitle_timing.needs_render(project, time) || matrix_changed
+        {
             self.renderer.render(
                 &libass::snapshot(project, time),
                 time,

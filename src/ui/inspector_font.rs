@@ -15,11 +15,16 @@ pub(super) struct FontPicker {
 }
 
 impl FontPicker {
+    pub(super) fn families<'a>(&'a self, cx: &'a App) -> &'a [SharedString] {
+        &self.list.read(cx).delegate().families
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
         let list = cx.new(|cx| {
             ListState::new(
                 Fonts {
                     families: vec!["".into()],
+                    embedded: Vec::new(),
                     matching: Vec::new(),
                     query: String::new(),
                     unavailable: None,
@@ -128,11 +133,22 @@ impl Editor {
                 .cue()
                 .map(|cue| self.inspector.font_family(cue).to_owned())
                 .unwrap_or_default();
+            let embedded = self
+                .project
+                .rendering
+                .fonts
+                .iter()
+                .flat_map(|font| &font.families)
+                .cloned()
+                .map(SharedString::from)
+                .collect();
             self.inspector.font.list.update(cx, |list, cx| {
                 let fonts = list.delegate_mut();
+                fonts.embedded = embedded;
                 fonts.unavailable = (!fonts
                     .families
                     .iter()
+                    .chain(&fonts.embedded)
                     .any(|family| family.as_ref() == selected))
                 .then(|| selected.clone().into());
                 fonts.filter();
@@ -152,6 +168,7 @@ impl Editor {
 
 struct Fonts {
     families: Vec<SharedString>,
+    embedded: Vec<SharedString>,
     matching: Vec<SharedString>,
     query: String,
     unavailable: Option<SharedString>,
@@ -166,6 +183,11 @@ impl Fonts {
             .filter(|family| matches(family))
             .cloned()
             .collect();
+        for family in self.embedded.iter().filter(|family| matches(family)) {
+            if !self.matching.contains(family) {
+                self.matching.push(family.clone());
+            }
+        }
         if let Some(family) = self.unavailable.as_ref().filter(|family| matches(family)) {
             self.matching
                 .insert(1.min(self.matching.len()), family.clone());

@@ -44,24 +44,32 @@ pub fn write_preview(project: &Project, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cue_effect(cue: &crate::model::Cue) -> String {
-    cue.layout
-        .motion
-        .as_ref()
-        .map_or_else(|| cue.layout.effect.clone(), ass::markup::effect)
-}
-
-pub(crate) fn set_cue_effect(cue: &mut crate::model::Cue, effect: &str) {
-    cue.layout.motion = if cue.ass_event.is_some() {
-        None
-    } else {
-        ass::markup::motion(effect)
-    };
-    if cue.layout.motion.is_some() {
-        cue.layout.effect.clear();
-    } else {
-        cue.layout.effect = effect.to_owned();
+pub(crate) fn for_editing(
+    project: Project,
+    mut warnings: Vec<&'static str>,
+) -> (Project, Vec<&'static str>) {
+    let (native, additional) = native::project(&project);
+    for warning in additional {
+        note(&mut warnings, warning);
     }
+    let mut project = match native {
+        std::borrow::Cow::Owned(project) => project,
+        std::borrow::Cow::Borrowed(_) => project,
+    };
+    if project
+        .rendering
+        .fonts
+        .iter()
+        .any(|font| font.families.is_empty())
+    {
+        let fonts = &mut std::sync::Arc::make_mut(&mut project.rendering).fonts;
+        for font in std::sync::Arc::make_mut(fonts) {
+            if font.families.is_empty() {
+                font.read_families();
+            }
+        }
+    }
+    (project, warnings)
 }
 
 pub(crate) struct AssSource {

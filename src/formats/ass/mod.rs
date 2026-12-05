@@ -218,7 +218,10 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                     "i" => cue.italic = value != "0",
                     "u" => cue.underline = value != "0",
                     "s" => cue.strike = value != "0",
-                    "q" => cue.layout.wrap = value.parse::<u8>().unwrap_or(1).min(3),
+                    "q" => {
+                        cue.layout.wrap = value.parse::<u8>().unwrap_or(1).min(3);
+                        cue.layout.wrap_from_project = false;
+                    }
                     "alpha" => {
                         if let Some(value) = color(value) {
                             cue.set_value(
@@ -592,11 +595,19 @@ pub(super) fn encode_mapped(
         project.width, project.height,
     )?;
     write_render_settings(out, &project.rendering)?;
-    write_editor_styles(out, ["Default", "Box"])?;
-    for (name, style) in &project.styles {
-        if !matches!(name.as_str(), "Default" | "Box") {
-            write_native_style(out, name, style)?;
+    let fallback_styles = ["Default", "Box"].map(|name| {
+        if !project.styles.contains_key(name) {
+            return name.to_owned();
         }
+        (0..)
+            .map(|index| format!("Etherisub {name} {index}"))
+            .find(|candidate| !project.styles.contains_key(candidate))
+            .expect("finite style catalog")
+    });
+    let fallback_styles = fallback_styles.each_ref().map(String::as_str);
+    write_editor_styles(out, fallback_styles)?;
+    for (name, style) in &project.styles {
+        write_native_style(out, name, style)?;
     }
     writeln!(
         out,
@@ -604,12 +615,12 @@ pub(super) fn encode_mapped(
     )?;
     for cue in &project.cues {
         record_cue(out, &mut groups, cue.id, |out| {
-            encode_cue(project, cue, out, preview, &mut warnings)
+            encode_cue(project, cue, out, preview, &mut warnings, fallback_styles)
         })?;
     }
-    if !project.rendering.fonts.is_empty() {
+    if !preview && !project.rendering.fonts.is_empty() {
         writeln!(out, "\n[Fonts]")?;
-        for font in &project.rendering.fonts {
+        for font in project.rendering.fonts.iter() {
             writeln!(out, "fontname: {}", font.name.replace(['\n', '\r'], ""))?;
             let data = fonts::pack_resource(&font.bytes);
             for record in data.as_bytes().chunks(80) {
@@ -887,7 +898,14 @@ fn encode_source_cue(
 ) -> Result<()> {
     let Some(event) = &cue.ass_event else {
         let mut generated = Vec::new();
-        encode_cue(project, cue, &mut generated, preview, warnings)?;
+        encode_cue(
+            project,
+            cue,
+            &mut generated,
+            preview,
+            warnings,
+            ["Default", "Box"],
+        )?;
         for line in String::from_utf8(generated)?.lines() {
             let mut fields = dialogue_fields(line, EVENT_FIELDS.len());
             fields[3].clone_from(&editor_styles[usize::from(cue.layout.border_style == 3)]);
@@ -919,7 +937,14 @@ fn encode_source_cue(
 
     let mut generated = Vec::new();
     if !source_style || animated_path || (!automatic && placement_changed) {
-        encode_cue(project, cue, &mut generated, preview, warnings)?;
+        encode_cue(
+            project,
+            cue,
+            &mut generated,
+            preview,
+            warnings,
+            ["Default", "Box"],
+        )?;
     }
     let generated = String::from_utf8(generated)?;
     let generated_lines: Vec<_> = generated.lines().collect();
@@ -997,6 +1022,7 @@ fn encode_source_cue(
                 generated_field("Start")
                     .and_then(crate::model::parse_time)
                     .map_or(0.0, |time| cue.local(time)),
+                "",
             ))
         };
         let fields =
@@ -1071,6 +1097,7 @@ fn encode_cue(
     out: &mut impl Write,
     preview: bool,
     warnings: &mut Vec<&'static str>,
+    fallback_styles: [&str; 2],
 ) -> Result<()> {
     let animated_path = cue
         .shape
@@ -1088,9 +1115,23 @@ fn encode_cue(
     // The preview snapshot has already filtered exact cue times.
     let start = event_centiseconds(cue.start, preview, true) as u64;
     let end = (event_centiseconds(cue.end, preview, false) as u64).max(start.saturating_add(1));
+    let changes = || {
+        cue.layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+    };
+    let has_position_override =
+        changes().any(|change| matches!(change, Change::Position(_) | Change::Motion { .. }));
+    let has_origin_override = changes().any(|change| matches!(change, Change::Origin(_)));
+    let has_clip_override =
+        changes().any(|change| matches!(change, Change::RectangleClip { .. } | Change::Mask(_)));
+    let has_alignment_override = changes().any(|change| matches!(change, Change::Alignment(_)));
     let automatic = automatic_placement(cue);
     let omit = |tag: &str| automatic && position_tag(tag);
-    let static_text = (!animated_path).then(|| ass_text(cue, omit, "", 0.0));
+    let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
+    let static_text =
+        (!animated_path && !restores_cue_style).then(|| ass_text(cue, omit, "", 0.0, ""));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]
             .iter()
@@ -1114,10 +1155,6 @@ fn encode_cue(
     }
     while at < end {
         let sample = (at as f64 / 100.0).max(cue.start);
-        let text = static_text.as_deref().map_or_else(
-            || std::borrow::Cow::Owned(ass_text(cue, omit, "", cue.local(sample))),
-            std::borrow::Cow::Borrowed,
-        );
         let next = if dynamic {
             let fps = project.fps.min(100.0);
             let frame = (at as f64 / 100.0 * fps).round() + 1.0;
@@ -1162,14 +1199,16 @@ fn encode_cue(
                 write!(effects, "\\{tag}{:.3}", value(property) * factor)?;
             }
         }
-        if cue.tracks.contains_key(&Property::OriginX)
-            || cue.tracks.contains_key(&Property::OriginY)
+        if !has_origin_override
+            && (cue.tracks.contains_key(&Property::OriginX)
+                || cue.tracks.contains_key(&Property::OriginY))
         {
             let x = value(Property::OriginX) * f64::from(project.width);
             let y = value(Property::OriginY) * f64::from(project.height);
             write!(effects, "\\org({x:.6},{y:.6})")?;
         }
-        if drawing::clip_inverse(cue).is_none()
+        if !has_clip_override
+            && drawing::clip_inverse(cue).is_none()
             && (Property::CLIP
                 .iter()
                 .any(|property| cue.tracks.contains_key(property))
@@ -1214,7 +1253,7 @@ fn encode_cue(
                 });
         let x = value(Property::X) * f64::from(project.width);
         let y = value(Property::Y) * f64::from(project.height);
-        let position = if automatic {
+        let position = if automatic || has_position_override {
             String::new()
         } else {
             format!("\\pos({x:.6},{y:.6})")
@@ -1234,30 +1273,47 @@ fn encode_cue(
             || cue.layout.effect.replace([',', '\n', '\r'], ""),
             markup::effect,
         );
-        let style = if cue.layout.border_style == 3 {
-            "Box"
+        let style = fallback_styles[usize::from(cue.layout.border_style == 3)];
+        let alignment = if has_alignment_override {
+            String::new()
         } else {
-            "Default"
+            format!("\\an{}", cue.layout.alignment)
         };
-        writeln!(
-            out,
-            "Dialogue: {},{from},{to},{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{\\an{}{position}\\q{}{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}}}{text}",
-            cue.render_layer(),
-            cue.layout.alignment,
-            cue.layout.wrap,
+        let wrap = if cue.layout.wrap_from_project {
+            String::new()
+        } else {
+            format!("\\q{}", cue.layout.wrap)
+        };
+        let appearance = format!(
+            "{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}",
             u8::from(cue.bold),
             u8::from(cue.italic),
             u8::from(cue.underline),
             u8::from(cue.strike)
+        );
+        let text = static_text.as_deref().map_or_else(
+            || std::borrow::Cow::Owned(ass_text(cue, omit, "", cue.local(sample), &appearance)),
+            std::borrow::Cow::Borrowed,
+        );
+        writeln!(
+            out,
+            "Dialogue: {},{from},{to},{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{{alignment}{position}{wrap}{appearance}}}{text}",
+            cue.render_layer(),
         )?;
         at = next;
     }
     Ok(())
 }
 
-fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str, time: f64) -> String {
+fn ass_text(
+    cue: &Cue,
+    omit: impl Fn(&str) -> bool,
+    after_leading: &str,
+    time: f64,
+    appearance: &str,
+) -> String {
     let spacing = source_spacing(cue);
-    ass_body(cue, omit, after_leading, time, |index| {
+    ass_body(cue, omit, after_leading, time, appearance, |index| {
         spacing.get(&index).copied()
     })
 }
@@ -1267,6 +1323,7 @@ fn ass_body(
     omit: impl Fn(&str) -> bool,
     after_leading: &str,
     time: f64,
+    appearance: &str,
     spacing: impl Fn(usize) -> Option<&'static str>,
 ) -> String {
     let mut output = String::new();
@@ -1302,6 +1359,9 @@ fn ass_body(
                 output.push_str(r"{\p0}");
             } else {
                 markup::write(change, &mut code);
+                if matches!(change, Change::ResetStyle(None)) {
+                    code.push_str(appearance);
+                }
             }
         }
         push_tags(output, &code);
@@ -1403,6 +1463,69 @@ pub(super) fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::formatting::FormatChange;
+
+    #[test]
+    fn native_motion_replaces_static_position_in_preview_and_export() -> Result<()> {
+        let mut project = Project {
+            width: 640,
+            height: 360,
+            ..Project::default()
+        };
+        project.add(1.0, 3.0, "Motion");
+        project.cues[0].layout.formatting.push(FormatChange {
+            character: 0,
+            changes: vec![Change::Motion {
+                start: [40.0, 90.0],
+                end: [400.0, 90.0],
+                interval: Some([0.0, 2.0]),
+            }],
+        });
+        assert_eq!(
+            project.cues[0].canvas_position(2.0, [640.0, 360.0]),
+            [220.0, 90.0]
+        );
+        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let x_at = |renderer: &mut crate::libass::Renderer, time| {
+            renderer
+                .render(&crate::libass::snapshot(&project, time), time, (640, 360))
+                .unwrap();
+            renderer.overlay().unwrap().x
+        };
+        assert!(x_at(&mut renderer, 2.5) > x_at(&mut renderer, 1.5) + 100);
+        Ok(())
+    }
+
+    #[test]
+    fn native_reset_reapplies_the_current_cue_appearance() -> Result<()> {
+        let mut project = Project::default();
+        project.add(0.0, 2.0, "ABC");
+        let cue = &mut project.cues[0];
+        cue.font = "Serif".into();
+        cue.set_value(Property::Size, 0.0, 37.0, false);
+        cue.layout.formatting = vec![
+            FormatChange {
+                character: 1,
+                changes: vec![Change::Font("Sans".into())],
+            },
+            FormatChange {
+                character: 2,
+                changes: vec![Change::ResetStyle(None)],
+            },
+        ];
+        let mut reference = project.clone();
+        reference.cues[0].layout.formatting[1].changes[0] = Change::Font("Serif".into());
+        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        renderer.render(&project, 0.3, (640, 360))?;
+        let actual = renderer.take_overlay().unwrap().bgra;
+        renderer.render(&reference, 0.3, (640, 360))?;
+        assert!(actual == renderer.overlay().unwrap().bgra);
+        Ok(())
+    }
 
     #[test]
     fn restores_imported_placement_without_warning_about_preserved_tags() {

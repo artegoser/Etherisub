@@ -6,6 +6,7 @@ mod cue_list;
 mod cue_tools;
 mod drawing;
 mod file_picker;
+mod formatting;
 mod history;
 mod inline_text;
 mod inspector;
@@ -22,11 +23,13 @@ mod session;
 mod settings;
 mod speakers;
 mod subtitle_layout;
+mod subtitle_settings;
 mod text_input;
 mod theme;
 mod timeline;
 mod track_controls;
 mod unsaved;
+mod value_field;
 mod vector_preview;
 mod waveform;
 mod window_chrome;
@@ -264,6 +267,9 @@ struct Editor {
     video_render: Option<media_workflows::VideoRender>,
     mux_settings_open: bool,
     track_settings: Option<track_controls::TrackSettings>,
+    formatting_editor: formatting::FormattingEditor,
+    subtitle_settings_open: bool,
+    subtitle_settings_scroll: ScrollHandle,
     settings_window: Option<WindowHandle<Root>>,
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
@@ -318,7 +324,7 @@ struct Editor {
     cue_popup: Option<CuePopup>,
     graph_range: Option<timeline::Range>,
     preview_drag: Option<preview::Drag>,
-    color_sample: Option<Property>,
+    color_sample: Option<formatting::ColorSample>,
     vector_gesture: Option<vector_preview::Gesture>,
     camera: preview::Camera,
     preview_pan: Option<preview::Pan>,
@@ -403,6 +409,9 @@ impl Editor {
             video_render: None,
             mux_settings_open: false,
             track_settings: None,
+            formatting_editor: Default::default(),
+            subtitle_settings_open: false,
+            subtitle_settings_scroll: ScrollHandle::new(),
             settings_window: None,
             file_picker: None,
             #[cfg(target_os = "linux")]
@@ -560,6 +569,7 @@ impl Editor {
             && !self.audio_timeline.editing()
             && !self.inspector.scrubbing()
             && !self.inspector.dragging_color(cx)
+            && !self.formatting_editor.dragging_color
             && self.inline_edit.is_none()
             && !self.typing_text
         {
@@ -1370,16 +1380,20 @@ impl Editor {
                     self.indexing_frames &= info.video;
                     self.waiting_picture &= info.video;
                     if self.fit_on_open && info.video {
-                        if self.project.ass.is_none() {
+                        if self.project.cues.is_empty()
+                            && self.project.rendering.reference_size.is_none()
+                        {
                             self.project.width = info.width;
                             self.project.height = info.height;
                         }
                         self.project.fps = info.fps;
                         self.history.update_media_info(&self.project);
                     }
-                    self.ass_preview
-                        .borrow_mut()
-                        .use_fonts(info.fonts.clone(), window);
+                    self.ass_preview.borrow_mut().use_video_assets(
+                        info.fonts.clone(),
+                        info.color_matrix,
+                        window,
+                    );
                     let preferred = if std::mem::take(&mut self.auto_open_track) {
                         info.subtitles.first().cloned()
                     } else {
@@ -1656,7 +1670,9 @@ impl Editor {
             self.loading = false;
             self.indexing_frames = false;
             self.waiting_picture = false;
-            self.ass_preview.borrow_mut().use_fonts(Vec::new(), window);
+            self.ass_preview
+                .borrow_mut()
+                .use_video_assets(Vec::new(), None, window);
         } else {
             self.ass_preview.borrow_mut().reset(window);
         }
@@ -1810,6 +1826,11 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.finish_layer_edit(false, window, cx);
         let current = self.project.clone();
+        let video_canvas = self
+            .info
+            .as_ref()
+            .filter(|info| info.video)
+            .map(|info| (info.width, info.height));
         debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
         let caption = if Format::from_path(&path).ok() == Some(Format::Project) {
             "Opening project…"
@@ -1820,7 +1841,14 @@ impl Editor {
         let task = cx.background_spawn(async move {
             let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|format| {
-                let (mut project, warnings) = formats::read(&path)?;
+                let (project, warnings) = formats::read(&path)?;
+                let (mut project, warnings) = formats::for_editing(project, warnings);
+                if matches!(format, Format::Srt | Format::Vtt)
+                    && let Some((width, height)) = video_canvas
+                {
+                    project.width = width;
+                    project.height = height;
+                }
                 project.separate_layer_overlaps();
                 if format == Format::Project
                     && let Some(media) = &mut project.media
@@ -2069,6 +2097,11 @@ impl Editor {
         }
         if key.key == "escape" && self.color_sample.take().is_some() {
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "escape" && self.subtitle_settings_open {
+            self.close_subtitle_settings(window, cx);
             cx.stop_propagation();
             return;
         }

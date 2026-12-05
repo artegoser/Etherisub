@@ -44,7 +44,6 @@ pub(super) enum Field {
     ShapeWidth,
     ShapeHeight,
     ShapeBaseline,
-    Effect,
     Value(Property),
 }
 
@@ -127,10 +126,11 @@ enum InspectorTab {
     Caption,
     Style,
     Layout,
+    Effects,
 }
 
 impl InspectorTab {
-    const ALL: [Self; 3] = [Self::Caption, Self::Style, Self::Layout];
+    const ALL: [Self; 4] = [Self::Caption, Self::Style, Self::Layout, Self::Effects];
 
     fn label(self, vector: bool) -> &'static str {
         match self {
@@ -139,6 +139,7 @@ impl InspectorTab {
             Self::Caption => "Caption",
             Self::Style => "Style",
             Self::Layout => "Layout",
+            Self::Effects => "Effects",
         }
     }
 }
@@ -185,7 +186,6 @@ impl Inspector {
             Field::ShapeWidth,
             Field::ShapeHeight,
             Field::ShapeBaseline,
-            Field::Effect,
         ]
         .into_iter()
         .chain(
@@ -258,7 +258,8 @@ impl Inspector {
                     ColorEvent::Opened => {}
                     ColorEvent::SampleRequested => {
                         if editor.picture.is_some() && editor.cue().is_some() {
-                            editor.color_sample = Some(property);
+                            editor.color_sample =
+                                Some(super::formatting::ColorSample::Property(property));
                             editor.inspector.close_colors(window, cx);
                             editor.focus.focus(window);
                             cx.notify();
@@ -320,7 +321,8 @@ impl Inspector {
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.font.has_focus(window, cx)
+        super::value_field::has_focus(window, cx)
+            || self.font.has_focus(window, cx)
             || self
                 .colors
                 .iter()
@@ -396,8 +398,7 @@ impl Inspector {
         let Some(cue) = cue else { return };
         for (field, input) in &self.inputs {
             if !force
-                && (matches!(field, Field::Text | Field::Effect)
-                    || input.read(cx).focus_handle(cx).is_focused(window))
+                && (*field == Field::Text || input.read(cx).focus_handle(cx).is_focused(window))
             {
                 continue;
             }
@@ -405,7 +406,6 @@ impl Inspector {
                 Field::Text => cue.text.clone(),
                 Field::Start => timecode(cue.start, '.', 3),
                 Field::End => timecode(cue.end, '.', 3),
-                Field::Effect => crate::formats::cue_effect(cue),
                 _ => unreachable!("number field used as text"),
             };
             if input.read(cx).value().as_str() != value {
@@ -493,6 +493,9 @@ impl Editor {
     ) {
         if self.inspector.tab != tab {
             self.color_sample = None;
+            if tab == InspectorTab::Effects {
+                self.remember_formatting_position();
+            }
             if self.inspector.text_selection.is_some() {
                 self.finish_inline(false, window, cx);
             }
@@ -668,15 +671,7 @@ impl Editor {
                     false
                 }
             }
-            Field::Effect => {
-                if let Some(cue) = self.cue_mut()
-                    && crate::formats::cue_effect(cue) != value.trim()
-                {
-                    crate::formats::set_cue_effect(cue, value.trim());
-                    self.note_change(cx);
-                }
-                false
-            }
+
             Field::Layer
             | Field::Value(_)
             | Field::ShapeWidth
@@ -736,10 +731,15 @@ impl Editor {
 
     pub(super) fn inspector_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let selected = self.cue();
+        let project_settings = self.subtitle_settings_open;
+        let selected = if project_settings { None } else { self.cue() };
         let vector = selected.is_some_and(ass_drawing::is_drawing);
         let tab = self.inspector.tab;
-        let scroll = &self.inspector.scroll[tab as usize];
+        let scroll = if project_settings {
+            &self.subtitle_settings_scroll
+        } else {
+            &self.inspector.scroll[tab as usize]
+        };
         let header = div()
             .flex()
             .flex_col()
@@ -758,8 +758,23 @@ impl Editor {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(14.0))
-                            .child("Properties"),
+                            .child(if project_settings {
+                                "Subtitle settings"
+                            } else {
+                                "Properties"
+                            }),
                     )
+                    .when(project_settings, |header| {
+                        header.child(button(
+                            "close-subtitle-settings",
+                            "Done",
+                            false,
+                            cx.listener(|editor, _, window, cx| {
+                                editor.close_subtitle_settings(window, cx)
+                            }),
+                            cx,
+                        ))
+                    })
                     .when_some(selected, |header, cue| {
                         header.child(
                             div()
@@ -810,8 +825,10 @@ impl Editor {
                         })),
                 )
             });
-        let content = if let Some(cue) = selected {
-            let fields = match tab {
+        let fields = if project_settings {
+            Some(form().child(self.subtitle_settings_panel(cx)))
+        } else {
+            selected.map(|cue| match tab {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
                 InspectorTab::Style => form()
                     .when(self.inspector.text_selection.is_some(), |form| {
@@ -839,8 +856,12 @@ impl Editor {
                     .child(self.appearance_controls(cue, cx)),
                 InspectorTab::Layout => form()
                     .child(self.placement_controls(cue, cx))
+                    .child(self.margin_controls(cue, cx))
                     .child(self.clipping_controls(cue, cx)),
-            };
+                InspectorTab::Effects => form().child(self.formatting_panel(cue, cx)),
+            })
+        };
+        let content = if let Some(fields) = fields {
             div()
                 .relative()
                 .flex()
@@ -853,7 +874,14 @@ impl Editor {
                 )
                 .child(
                     div()
-                        .id(("properties", tab as usize))
+                        .id((
+                            "properties",
+                            if project_settings {
+                                InspectorTab::ALL.len()
+                            } else {
+                                tab as usize
+                            },
+                        ))
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
@@ -1037,20 +1065,11 @@ impl Editor {
             )
             .child(
                 section_break(p).child(self.details(Details::Cue, "Cue details", cx, |cx| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(labeled_input(
-                            "Layer",
-                            self.numeric_field(Field::Layer, "scrub-layer", cx),
-                            p,
-                        ))
-                        .child(labeled_input(
-                            "Event effect",
-                            self.inspector.input(Field::Effect),
-                            p,
-                        ))
+                    div().flex().flex_col().gap(px(8.0)).child(labeled_input(
+                        "Layer",
+                        self.numeric_field(Field::Layer, "scrub-layer", cx),
+                        p,
+                    ))
                 })),
             )
             .child(
@@ -1071,6 +1090,56 @@ impl Editor {
                         })),
                 ),
             )
+    }
+
+    fn margin_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let canvas = f64::from(self.project.width);
+        let margin = (1.0 - cue.sample(Property::Width, self.time)) * canvas * 0.5;
+        let current = cue.layout.margins.unwrap_or([margin, margin, 0.0]);
+        let id = cue.id;
+        section("Margins", palette(cx)).child(
+            super::value_field::row().children(
+                ["Left", "Right", "Vertical"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, title)| {
+                        super::value_field::ValueField::number(
+                            format!("margin-{id}-{index}"),
+                            title,
+                            current[index],
+                            "px",
+                            1,
+                            cx,
+                            move |value, editor, _, cx| {
+                                if !(0.0..=32768.0).contains(&value) {
+                                    return false;
+                                }
+                                let time = editor.time;
+                                let canvas = f64::from(editor.project.width);
+                                let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) else {
+                                    return false;
+                                };
+                                let mut margins = cue.layout.margins.unwrap_or(current);
+                                margins[index] = value;
+                                if margins[0] + margins[1] >= canvas {
+                                    return false;
+                                }
+                                cue.layout.margins = Some(margins);
+                                if index < 2 {
+                                    cue.move_property(
+                                        Property::Width,
+                                        time,
+                                        (canvas - margins[0] - margins[1]) / canvas,
+                                        false,
+                                    );
+                                }
+                                editor.note_change(cx);
+                                true
+                            },
+                        )
+                    }),
+            ),
+        )
     }
 
     fn edit_path_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1497,22 +1566,42 @@ impl Editor {
                             ))
                         })
                         .when(!vector, |form| {
-                            form.child(div().flex().child(button(
-                                "wrap",
-                                format!(
-                                    "Wrap: {}",
-                                    ["Smart top", "Word", "Manual", "Smart bottom"]
-                                        [usize::from(cue.layout.wrap.min(3))]
-                                ),
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(cue) = this.cue_mut() {
-                                        cue.layout.wrap = (cue.layout.wrap + 1) % 4;
-                                        this.note_change(cx);
-                                    }
-                                }),
-                                cx,
-                            )))
+                            use super::selector::{Choice, Selector};
+                            let id = cue.id;
+                            form.child(field_label("Wrapping", p)).child(
+                                Selector::new(
+                                    "cue-wrap-mode",
+                                    "Project default",
+                                    cx.entity().downgrade(),
+                                    move |value: Option<u8>, editor, _, cx| {
+                                        if let Some(cue) =
+                                            editor.cue_mut().filter(|cue| cue.id == id)
+                                        {
+                                            cue.layout.wrap_from_project = value.is_none();
+                                            if let Some(value) = value {
+                                                cue.layout.wrap = value;
+                                            }
+                                            editor.note_change(cx);
+                                        }
+                                    },
+                                )
+                                .group(
+                                    "",
+                                    std::iter::once(Choice::new(None, "Project default"))
+                                        .chain(
+                                            ["Smart top", "Word", "Manual", "Smart bottom"]
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(i, label)| {
+                                                    Choice::new(Some(i as u8), label)
+                                                }),
+                                        )
+                                        .collect(),
+                                )
+                                .selected(Some(
+                                    (!cue.layout.wrap_from_project).then_some(cue.layout.wrap),
+                                )),
+                            )
                         })
                 },
             ))
