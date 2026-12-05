@@ -28,7 +28,7 @@ const KEY_LANE: f32 = 18.0;
 const LAYER_NAME_SIZE: f32 = 11.0;
 const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
 const CUE_RANGE_HOLD: Duration = Duration::from_millis(200);
-const CLIP_SNAP_DISTANCE: f64 = 8.0;
+const CLIP_SNAP_DISTANCE: f64 = 14.0;
 
 pub(super) fn gutter_controls() -> Div {
     div()
@@ -501,9 +501,43 @@ pub(super) struct ClipPlacement {
 }
 
 impl ClipPlacement {
+    fn retime(
+        &mut self,
+        project: &Project,
+        axis: Axis,
+        id: u64,
+        edge: i8,
+        raw_delta: f64,
+        snap: bool,
+    ) {
+        let (start, end) = (self.start, self.end);
+        let interval = 1.0 / project.fps;
+        let min_length = interval.min(end - start);
+        let delta = (raw_delta / interval).round() * interval;
+        (self.start, self.end) = match edge {
+            -1 => ((start + delta).clamp(0.0, end - min_length), end),
+            1 => (start, (end + delta).max(start + min_length)),
+            _ => {
+                let next_start = (start + delta).max(0.0);
+                (next_start, end + (next_start - start))
+            }
+        };
+        // Imported cues can end between project frames. A real pointer move
+        // can reach their edges before it advances by a whole frame.
+        if snap && raw_delta.abs() > 1e-8 {
+            self.snap_to_edges(
+                project,
+                axis,
+                id,
+                edge,
+                [start + raw_delta, end + raw_delta],
+            );
+        }
+        self.allowed = project.can_place_cue(id, self.layer, self.start, self.end);
+    }
+
     fn snap_to_edges(&mut self, project: &Project, axis: Axis, id: u64, edge: i8, raw: [f64; 2]) {
         let tolerance = (CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
-        let interval = if edge == 0 { 0.0 } else { 1.0 / project.fps };
         let length = self.end - self.start;
         let mut closest = tolerance;
         for cue in project.cues.iter().filter(|cue| cue.id != id) {
@@ -526,7 +560,7 @@ impl ClipPlacement {
                         _ => (time - length, time),
                     };
                     if start >= 0.0
-                        && end - start >= interval - 1e-8
+                        && end > start
                         && project.can_place_cue(id, self.layer, start, end)
                     {
                         closest = distance;
@@ -824,10 +858,13 @@ fn paint_trim_handle(
         (handle.right() - inset, -1.0)
     };
     let top = handle.top() + inset;
+    let bottom = handle.bottom() - inset;
     let cap = handle.size.width - width;
     let turn = radius.max(px(2.0)).min(cap).min(handle.size.height / 3.0);
     let mut path = PathBuilder::stroke(width);
-    path.move_to(point(x, handle.bottom() - inset));
+    path.move_to(point(x + cap * direction, bottom));
+    path.line_to(point(x + turn * direction, bottom));
+    path.curve_to(point(x, bottom - turn), point(x, bottom));
     path.line_to(point(x, top + turn));
     path.curve_to(point(x + turn * direction, top), point(x, top));
     path.line_to(point(x + cap * direction, top));
@@ -2507,16 +2544,6 @@ impl Editor {
                 press_y,
                 draft: previous,
             } => {
-                let raw_delta = at - mouse_at;
-                let delta = (raw_delta / interval).round() * interval;
-                let (next_start, next_end) = match edge {
-                    -1 => ((start + delta).clamp(0.0, (end - interval).max(0.0)), end),
-                    1 => (start, (end + delta).max(start + interval)),
-                    _ => {
-                        let next_start = (start + delta).max(0.0);
-                        (next_start, end + (next_start - start))
-                    }
-                };
                 let layers = self.project.layer_ids();
                 let (target, new_layer) = if edge == 0 && (position.y - press_y).abs() >= px(4.0) {
                     self.clip_target(
@@ -2531,24 +2558,20 @@ impl Editor {
                 };
                 let mut placement = ClipPlacement {
                     layer: target,
-                    start: next_start,
-                    end: next_end,
+                    start,
+                    end,
                     allowed: false,
                     new_layer,
                     snap: None,
                 };
-                if !window.modifiers().alt && (delta != 0.0 || previous.is_some()) {
-                    placement.snap_to_edges(
-                        &self.project,
-                        axis,
-                        id,
-                        edge,
-                        [start + raw_delta, end + raw_delta],
-                    );
-                }
-                placement.allowed =
-                    self.project
-                        .can_place_cue(id, target, placement.start, placement.end);
+                placement.retime(
+                    &self.project,
+                    axis,
+                    id,
+                    edge,
+                    at - mouse_at,
+                    !window.modifiers().alt,
+                );
                 let draft = ((layer, start, end) != (target, placement.start, placement.end))
                     .then_some(placement);
                 if draft != previous {
@@ -2742,6 +2765,42 @@ mod tests {
         let mut blocked = draft(1.0, 3.2);
         blocked.snap_to_edges(&project, axis, id, 1, [1.0, 3.2]);
         assert_eq!((blocked.end, blocked.snap), (3.24, Some(3.24)));
+    }
+
+    #[test]
+    fn trim_snaps_to_an_imported_edge_before_the_frame_delta_changes() {
+        let mut project = Project::default();
+        project.fps = 293.0 / 12.0;
+        let start = 1225.8839590443686;
+        let end = 1226.3276450511944;
+        let id = project.add(start, end, "Shape");
+        project.add(1225.88, 1226.33, "Imported subtitle");
+        project.cues[1].layer = 1;
+        let axis = Axis::new(
+            View {
+                start: 1226.2,
+                span: 0.19,
+            },
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(200.0))),
+        );
+        let original = ClipPlacement {
+            start,
+            end,
+            layer: 0,
+            allowed: true,
+            new_layer: None,
+            snap: None,
+        };
+        let mut clicked = original;
+        clicked.retime(&project, axis, id, 1, 0.0, true);
+        assert!(clicked == original);
+        let mut dragged = original;
+        dragged.retime(&project, axis, id, 1, 0.0005, true);
+        assert_eq!(dragged.end, 1226.33);
+        assert_eq!(dragged.snap, Some(1226.33));
+        let mut free = original;
+        free.retime(&project, axis, id, 1, 0.0005, false);
+        assert!(free == original);
     }
 
     #[test]
