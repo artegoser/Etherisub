@@ -79,7 +79,19 @@ codesign --force --sign - "$app"
 
 ln -s /Applications "$volume/Applications"
 image="$work/Etherisub-macos-$arch.dmg"
-hdiutil create -srcfolder "$volume" -volname Etherisub -format UDZO "$image"
+# Background services on macOS runners can temporarily hold the disk image open.
+for attempt in 1 2 3 4 5; do
+    if output=$(hdiutil create -srcfolder "$volume" -volname Etherisub -fs HFS+ -format UDZO "$image" 2>&1); then
+        printf '%s\n' "$output"
+        break
+    fi
+    printf '%s\n' "$output" >&2
+    if [[ "$attempt" == 5 || "$output" != *"Resource busy"* ]]; then
+        exit 1
+    fi
+    rm -f -- "$image"
+    sleep "$((attempt * 3))"
+done
 mount="$work/mount"
 mkdir "$mount"
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
