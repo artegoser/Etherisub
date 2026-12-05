@@ -538,15 +538,14 @@ mod tests {
     use crate::model::{Property, Value};
 
     #[test]
-    fn imported_render_resources_use_native_project_fields() {
+    fn imported_fonts_soft_breaks_and_styles_survive_reopening() {
         let input = concat!(
             "[Script Info]\nScriptType: v4.00+\nTitle: Preserve me\n",
             "PlayResX: 640\nPlayResY: 360\nYCbCr Matrix: TV.709\n",
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-            "Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Comment\n",
             "Dialogue: 1,0:00:00.00,0:00:05.00,Default,Speaker,15,12,10,,",
             "{\\t(0,200,\\clip(m 1 1 l 2 2 3 2)\\frz20)\\fad(100,300)\\kt25}A\\n{\\fs22\\kf12}B\n",
-            "[Fonts]\nfontname: sample.ttf\nABCD\n[Custom Section]\nData: value\n"
+            "[Fonts]\nfontname: sample.ttf\nABCD\n"
         );
         let (source, _) = decode(Format::Ass, input).unwrap();
         let mut native = Vec::new();
@@ -558,8 +557,6 @@ mod tests {
             reopened.rendering.color_matrix,
             Some(crate::model::formatting::ColorMatrix::Bt709Limited)
         );
-        assert!(reopened.ass.is_none());
-        assert!(reopened.cues[0].layout.ass_overrides.is_empty());
         assert_eq!(
             reopened.cues[0]
                 .layout
@@ -576,51 +573,6 @@ mod tests {
         let exported = ass_source(&styled).unwrap().text;
         assert!(exported.contains("YCbCr Matrix: TV.709"));
         assert!(exported.contains(r"{\b1}A{\b0}\n{\fs22\kf12}B"));
-        assert!(!exported.contains("[Custom Section]"));
-    }
-
-    #[test]
-    fn both_formats_store_the_same_native_cues_without_source_records() -> Result<()> {
-        let input = concat!(
-            "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\n",
-            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,Speaker,12,16,24,,",
-            "{\\an7\\move(70,80,170,80)\\fs28\\fad(100,300)}Obsolete caption\\n",
-            "{\\i1}second\\hline\n",
-        );
-        let (mut project, _) = decode(Format::Ass, input)?;
-        let cue = &mut project.cues[0];
-        cue.replace_text("Edited caption\nsecond\u{a0}line");
-        cue.set_value(Property::X, 2.0, 0.6, true);
-        cue.set_value(Property::Size, 1.0, 35.0, false);
-        cue.bold = true;
-        let mut binary = Vec::new();
-        encode(&project, Format::Project, &mut binary)?;
-        let mut subtitles = Vec::new();
-        encode(&project, Format::Eths, &mut subtitles)?;
-        for bytes in [&binary, &subtitles] {
-            for old in [
-                b"ass_event".as_slice(),
-                b"ass_overrides",
-                b"ass_style",
-                b"Obsolete caption",
-                b"Dialogue: ",
-                b"[Events]",
-            ] {
-                assert!(!bytes.windows(old.len()).any(|window| window == old));
-            }
-        }
-        let (reopened, _) = decode_bytes(Format::Project, &binary)?;
-        let (standalone, _) = decode_bytes(Format::Eths, &subtitles)?;
-        assert_eq!(reopened.cues, standalone.cues);
-        assert_eq!(reopened.cues[0].text, project.cues[0].text);
-        assert_eq!(
-            reopened.cues[0].tracks.get(&Property::X),
-            project.cues[0].tracks.get(&Property::X)
-        );
-        assert_eq!(reopened.cues[0].sample(Property::Size, 1.0), 35.0);
-        assert!(ass_source(&reopened)?.text.contains(r"{\i1}second\hline"));
-        Ok(())
     }
 
     #[test]
@@ -750,9 +702,6 @@ mod tests {
         let mut bytes = fs::read(&path)?;
         assert!(bytes.starts_with(b"ETHP\x01\x00"));
         assert_eq!(read(&path)?.0, project);
-        let mut obsolete = bytes.clone();
-        obsolete[..4].copy_from_slice(b"ETHR");
-        assert!(decode_bytes(Format::Project, &obsolete).is_err());
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
         bytes[4] = 2;

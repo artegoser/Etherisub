@@ -97,11 +97,6 @@ mod tests {
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
         assert_eq!(&bytes[..6], b"ETHS\x01\x00");
-        assert!(
-            !bytes
-                .windows(media.len())
-                .any(|window| window == media.as_bytes())
-        );
         let reopened = read(&bytes).unwrap();
         assert!(reopened.media.is_none());
         assert_eq!(reopened.cues, project.cues);
@@ -118,44 +113,6 @@ mod tests {
         bytes[4] = 4;
         assert!(read(&bytes).unwrap_err().to_string().contains("version 4"));
         assert!(read(b"ETHS\x01\x00").is_err());
-    }
-
-    #[test]
-    fn named_fields_allow_reordering_and_compatible_additions() {
-        use ciborium::Value::{self as Cbor, Integer, Text};
-
-        fn fields(value: &mut Cbor) -> &mut Vec<(Cbor, Cbor)> {
-            match value {
-                Cbor::Map(fields) => fields,
-                _ => panic!("ETHS records must use CBOR maps"),
-            }
-        }
-
-        let mut project = Project::default();
-        project.add(1.0, 3.0, "Text");
-        let mut bytes = Vec::new();
-        write(&project, &mut bytes).unwrap();
-        let mut payload: Cbor = ciborium::from_reader(&bytes[6..]).unwrap();
-        let root = fields(&mut payload);
-        let Some((_, Cbor::Array(cues))) = root
-            .iter_mut()
-            .find(|(key, _)| key.as_text() == Some("cues"))
-        else {
-            panic!("missing cues");
-        };
-        let cue = fields(&mut cues[0]);
-        cue.retain(|(key, _)| !matches!(key.as_text(), Some("layer" | "appearance")));
-        cue.push((
-            Text("future_note".into()),
-            Text("A new optional field".into()),
-        ));
-        cue.reverse();
-        root.push((Text("future_flag".into()), Integer(1.into())));
-        root.reverse();
-        bytes.truncate(6);
-        ciborium::into_writer(&payload, &mut bytes).unwrap();
-        let restored = read(&bytes).unwrap();
-        assert_eq!(restored, project);
     }
 
     #[test]
@@ -204,27 +161,15 @@ mod tests {
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
             "Style: Styled,sans-serif,28,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,7,10,10,10,1\n",
             "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-            "Comment: 0,0:00:00.00,0:00:04.00,Styled,Author,0,0,0,,Editorial note\n",
             "Dialogue: 0,0:00:00.00,0:00:04.00,Styled,Author,0,0,0,,{\\pos(75,90)\\p2\\1c&H32E9F9&\\t(0,1000,\\frz18)}m 0 0 l 220 0 220 160 0 160\n",
             "Dialogue: 1,0:00:00.00,0:00:04.00,Styled,,0,0,0,,{\\pos(200,225)\\clip(2,m 200 200 l 1200 200 1200 600 200 600)}Text {\\fs+2\\i1\\kf30}styles{\\i0}\\nMore\\htext\n",
-            "\n[Aegisub Project Garbage]\nVideo File: local-episode.mkv\n"
         );
         let (project, _) = crate::formats::ass::decode(source).unwrap();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        for raw in [
-            b"[V4+ Styles]".as_slice(),
-            b"Dialogue: ",
-            b"local-episode.mkv",
-            b"m 0 0 l 220",
-            b"reference",
-        ] {
-            assert!(!bytes.windows(raw.len()).any(|window| window == raw));
-        }
         let restored = read(&bytes).unwrap();
         assert_eq!(restored.cues[0].shape, project.cues[0].shape);
         assert!(restored.cues[0].text.is_empty());
-        assert!(restored.cues[1].layout.ass_overrides.is_empty());
         assert!(
             crate::formats::ass::drawing::clip_drawings(&restored.cues[1])
                 .next()

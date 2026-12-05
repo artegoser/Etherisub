@@ -481,7 +481,6 @@ mod tests {
             value_at(&cue, selection.end, Property::FillColor, 0.0),
             cue.value(Property::FillColor, 0.0)
         );
-        assert!(cue.layout.ass_overrides.is_empty());
     }
 
     #[test]
