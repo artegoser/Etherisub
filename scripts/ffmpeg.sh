@@ -7,19 +7,23 @@ source="$vendor/ffmpeg-$version"
 ffmpeg_linux_prefix="$vendor/ffmpeg-$version-render-filters"
 ffmpeg_macos_prefix="$vendor/ffmpeg-$version-macos"
 
-prepare_ffmpeg() {
+fetch_archive() {
+    local path="$1" url="$2" hash="$3"
     mkdir -p "$vendor"
 
-    if [[ ! -f "$archive" ]]; then
-        curl --fail --location --retry 2 \
-            "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz" -o "$archive.part"
-        mv "$archive.part" "$archive"
+    if [[ ! -f "$path" ]]; then
+        curl --fail --location --retry 2 "$url" -o "$path.part"
+        mv "$path.part" "$path"
     fi
     if [[ "$(uname -s)" == Darwin ]]; then
-        shasum -a 256 --check <<< "$checksum  $archive"
+        shasum -a 256 --check <<< "$hash  $path"
     else
-        sha256sum --check <<< "$checksum  $archive"
+        sha256sum --check <<< "$hash  $path"
     fi
+}
+
+prepare_ffmpeg() {
+    fetch_archive "$archive" "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz" "$checksum"
 }
 
 build_ffmpeg() (
@@ -42,10 +46,41 @@ build_ffmpeg() (
     make install
 )
 
-prepare_linux_ffmpeg() {
+prepare_linux_hardware_headers() (
+    prefix="$1"
+    vulkan_version=1.4.350
+    nvidia=nv-codec-headers-12.1.14.0
+    vulkan="Vulkan-Headers-$vulkan_version"
+    fetch_archive "$vendor/$nvidia.tar.gz" \
+        "https://github.com/FFmpeg/nv-codec-headers/releases/download/n12.1.14.0/$nvidia.tar.gz" \
+        62b30ab37e4e9be0d0c5b37b8fee4b094e38e570984d56e1135a6b6c2c164c9f
+    fetch_archive "$vendor/$vulkan.tar.gz" \
+        "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v$vulkan_version" \
+        6dd105e5cc7ddab6e7b611ae2c1872740d1727557cc8bf9daf13d6de1e4b3999
+    tar -xf "$vendor/$nvidia.tar.gz" -C "$vendor"
+    tar -xf "$vendor/$vulkan.tar.gz" -C "$vendor"
+    make -C "$vendor/$nvidia" PREFIX="$prefix" install
+    cp -R "$vendor/$vulkan/include/vulkan" "$vendor/$vulkan/include/vk_video" "$prefix/include/"
+)
+
+prepare_linux_ffmpeg() (
     local prefix="$ffmpeg_linux_prefix"
-    local vaapi=false nvenc=false
+    local release_acceleration="${FFMPEG_RELEASE_ACCELERATION:-false}"
+    local vaapi=false nvidia=false vulkan=false
     prepare_ffmpeg
+
+    local options=()
+    if [[ "$release_acceleration" == true ]]; then
+        if [[ ! -f "$prefix/lib/pkgconfig/ffnvcodec.pc" || ! -f "$prefix/include/vk_video/vulkan_video_codec_vp9std_decode.h" ]]; then
+            prepare_linux_hardware_headers "$prefix"
+        fi
+        export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+        options+=("--extra-cflags=-I$prefix/include")
+        vulkan=true
+    # FFmpeg's Vulkan decoder includes the VP9 structures introduced in 1.4.317.
+    elif pkg-config --atleast-version=1.4.317 vulkan; then
+        vulkan=true
+    fi
 
     if pkg-config --exists libva libva-drm; then
         vaapi=true
@@ -54,39 +89,44 @@ prepare_linux_ffmpeg() {
     if pkg-config --exists 'ffnvcodec >= 12.1.14.0' ||
        pkg-config --exists 'ffnvcodec >= 12.0.16.1' 'ffnvcodec < 12.1' ||
        pkg-config --exists 'ffnvcodec >= 11.1.5.3' 'ffnvcodec < 12.0'; then
-        nvenc=true
+        nvidia=true
     fi
 
     if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-subtitle-muxers" ||
           ( "$vaapi" == true && ! -f "$prefix/.etherisub-vaapi" ) ||
-          ( "$nvenc" == true && ! -f "$prefix/.etherisub-nvenc" ) ]]; then
-        local options=()
+          ( "$nvidia" == true && ! -f "$prefix/.etherisub-nvidia-codecs" ) ||
+          ( "$vulkan" == true && ! -f "$prefix/.etherisub-vulkan" ) ]]; then
         if ! command -v nasm >/dev/null; then
             options+=(--disable-x86asm)
         fi
-        if pkg-config --atleast-version=1.3.277 vulkan; then
+        if "$vulkan"; then
             options+=(--enable-vulkan)
         fi
         if "$vaapi"; then
             options+=(--enable-vaapi --enable-encoder=h264_vaapi --enable-filter=scale_vaapi)
         fi
-        if "$nvenc"; then
-            options+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc)
+        if "$nvidia"; then
+            options+=(--enable-ffnvcodec --enable-cuda --enable-nvdec --enable-nvenc --enable-encoder=h264_nvenc)
         fi
         build_ffmpeg "$prefix" "${options[@]}"
         touch "$prefix/.etherisub-subtitle-muxers"
-        if "$vaapi"; then
-            touch "$prefix/.etherisub-vaapi"
-        else
-            rm -f -- "$prefix/.etherisub-vaapi"
-        fi
-        if "$nvenc"; then
-            touch "$prefix/.etherisub-nvenc"
-        else
-            rm -f -- "$prefix/.etherisub-nvenc"
-        fi
+        rm -f -- "$prefix"/.etherisub-{vaapi,nvidia-codecs,vulkan}
+        if "$vaapi"; then touch "$prefix/.etherisub-vaapi"; fi
+        if "$nvidia"; then touch "$prefix/.etherisub-nvidia-codecs"; fi
+        if "$vulkan"; then touch "$prefix/.etherisub-vulkan"; fi
     fi
-}
+
+    if [[ "$release_acceleration" == true ]]; then
+        local symbols
+        symbols="$(nm --defined-only "$prefix/lib/libavcodec.a")"
+        for symbol in ff_h264_vaapi_hwaccel ff_h264_vulkan_hwaccel ff_h264_nvdec_hwaccel ff_h264_nvenc_encoder; do
+            if ! grep -q " $symbol\$" <<< "$symbols"; then
+                printf 'Missing FFmpeg hardware backend: %s\n' "$symbol" >&2
+                return 1
+            fi
+        done
+    fi
+)
 
 prepare_macos_ffmpeg() {
     prepare_ffmpeg

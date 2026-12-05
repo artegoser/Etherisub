@@ -21,5 +21,6 @@ $overlay = New-Item (Join-Path $env:RUNNER_TEMP 'etherisub-vcpkg-triplets') -Ite
 $releaseTriplet = Join-Path $overlay "$triplet.cmake"
 Copy-Item (Join-Path $vcpkg "triplets\$triplet.cmake") $releaseTriplet
 Add-Content $releaseTriplet "`nset(VCPKG_BUILD_TYPE release)"
-& (Join-Path $vcpkg 'vcpkg.exe') install ffmpeg libass --triplet $triplet --host-triplet $triplet `
+$ffmpeg = if ($Architecture -eq 'x64') { 'ffmpeg[nvcodec]' } else { 'ffmpeg' }
+& (Join-Path $vcpkg 'vcpkg.exe') install $ffmpeg libass --triplet $triplet --host-triplet $triplet `
     "--overlay-triplets=$($overlay.FullName)" --clean-after-build

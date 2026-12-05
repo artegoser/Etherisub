@@ -781,7 +781,12 @@ fn attach_hardware(
     let devices = if cfg!(target_os = "macos") {
         &[AV_HWDEVICE_TYPE_VIDEOTOOLBOX][..]
     } else if cfg!(target_os = "windows") {
-        &[AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_CUDA][..]
+        &[
+            AV_HWDEVICE_TYPE_D3D11VA,
+            AV_HWDEVICE_TYPE_D3D12VA,
+            AV_HWDEVICE_TYPE_CUDA,
+            AV_HWDEVICE_TYPE_DXVA2,
+        ][..]
     } else {
         &[
             AV_HWDEVICE_TYPE_VAAPI,

@@ -123,6 +123,7 @@ jobs:
           FFMPEG_PLATFORM: ${{ matrix.platform }}
           FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
           FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
+          FFMPEG_RELEASE_ACCELERATION: ${{ matrix.platform == 'linux' }}
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.platform == 'macos' && env.MACOS_DEPLOYMENT_TARGET || '' }}
         run: bash scripts/ffmpeg.sh "$FFMPEG_PLATFORM"
 
