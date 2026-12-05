@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use self::catalog::Catalog;
 use self::content::Part;
 use super::ass::EVENT_FIELDS;
+use super::project_cues::AssBinding;
 use crate::model::track_tools::CueStyle;
 use crate::model::{AssEvent, Cue, Layout, Placement, Project, Property, Track, timecode};
 
 const MAGIC: &[u8; 4] = b"ETHS";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 
 // The CBOR payload uses named maps. Optional additions use defaults, while
 // incompatible changes to existing fields require a new version.
@@ -51,8 +52,12 @@ struct Subtitle {
     appearance: Appearance,
     #[serde(skip_serializing_if = "Option::is_none")]
     reset_placement: Option<Placement>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    style: Option<StyleBinding>,
+    #[serde(default, rename = "style", skip_serializing)]
+    legacy_style: Option<LegacyStyleBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ass_style: Option<AssBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic_placement: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared_style: Option<String>,
 }
@@ -69,14 +74,13 @@ struct Appearance {
     tracks: BTreeMap<Property, Track>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct StyleBinding {
+#[derive(Deserialize)]
+struct LegacyStyleBinding {
     name: String,
     #[serde(default)]
     margins: [i32; 3],
-    #[serde(skip_serializing_if = "Option::is_none")]
     reference: Option<Appearance>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     attributes: Vec<(String, String)>,
 }
 
@@ -122,26 +126,6 @@ impl Appearance {
 impl Subtitle {
     fn from_cue(cue: &Cue) -> Self {
         let appearance = Appearance::from_cue(cue);
-        let style = cue.ass_event.as_ref().map(|event| {
-            let fields = event.format.iter().zip(&event.values);
-            let get = |key| {
-                fields
-                    .clone()
-                    .find_map(|(name, value)| (name == key).then_some(value.as_str()))
-                    .unwrap_or("")
-            };
-            let original = Appearance::from_cue(&event.baseline);
-            StyleBinding {
-                name: get("Style").trim().to_owned(),
-                margins: ["MarginL", "MarginR", "MarginV"]
-                    .map(|name| get(name).trim().parse().unwrap_or_default()),
-                reference: (appearance != original).then_some(original),
-                attributes: fields
-                    .filter(|(name, _)| !EVENT_FIELDS.contains(&name.as_str()))
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            }
-        });
         Self {
             id: cue.id,
             interval: [cue.start, cue.end],
@@ -152,7 +136,9 @@ impl Subtitle {
             content: content::from_cue(cue),
             appearance,
             reset_placement: cue.original_placement.clone(),
-            style,
+            legacy_style: None,
+            ass_style: AssBinding::from_cue(cue),
+            automatic_placement: cue.layout.automatic_placement,
             shared_style: cue.style.clone(),
         }
     }
@@ -165,12 +151,15 @@ impl Subtitle {
         cue.layout.actor = self.author;
         cue.style = self.shared_style;
         cue.layout.effect = self.effect;
+        cue.layout.automatic_placement = self.automatic_placement;
         cue.original_placement = self.reset_placement;
         self.appearance.apply(&mut cue);
         let body = content::to_cue(&self.content, &mut cue);
         super::ass_drawing::promote(&mut cue);
         super::ass_drawing::promote_masks(&mut cue);
-        if let Some(style) = self.style {
+        if let Some(style) = self.ass_style {
+            style.restore(&mut cue, body);
+        } else if let Some(style) = self.legacy_style {
             style.compile(&mut cue, body);
         } else if self
             .content
@@ -178,7 +167,7 @@ impl Subtitle {
             .any(|part| matches!(part, Part::SoftBreak | Part::HardSpace))
         {
             // Spacing escapes are useful even for cues with no style binding.
-            StyleBinding {
+            LegacyStyleBinding {
                 name: "Default".into(),
                 margins: [0; 3],
                 reference: None,
@@ -190,7 +179,7 @@ impl Subtitle {
     }
 }
 
-impl StyleBinding {
+impl LegacyStyleBinding {
     fn compile(self, cue: &mut Cue, body: String) {
         let mut baseline = cue.clone();
         if let Some(reference) = self.reference {
@@ -229,6 +218,7 @@ impl StyleBinding {
             format,
             values,
             baseline: Box::new(baseline),
+            edits: Default::default(),
         }));
     }
 }
@@ -260,7 +250,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         version != 1,
         "ETHS version 1 uses the previous encoding. Convert it to .ether with an earlier version of Etherisub to migrate it."
     );
-    ensure!(version == VERSION, "Unsupported ETHS version {version}");
+    ensure!(
+        matches!(version, 2 | VERSION),
+        "Unsupported ETHS version {version}"
+    );
     let subtitles: Subtitles =
         ciborium::from_reader(&mut payload).context("Decode ETHS subtitles")?;
     ensure!(payload.is_empty(), "Trailing data in ETHS file");
@@ -312,7 +305,7 @@ mod tests {
         cue.remember_placement();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        assert_eq!(&bytes[..6], b"ETHS\x02\x00");
+        assert_eq!(&bytes[..6], b"ETHS\x03\x00");
         assert!(
             !bytes
                 .windows(media.len())
@@ -331,8 +324,8 @@ mod tests {
                 .to_string()
                 .contains("Trailing data")
         );
-        bytes[4] = 3;
-        assert!(read(&bytes).unwrap_err().to_string().contains("version 3"));
+        bytes[4] = 4;
+        assert!(read(&bytes).unwrap_err().to_string().contains("version 4"));
         assert!(
             read(b"ETHS\x01\x00")
                 .unwrap_err()
@@ -433,12 +426,12 @@ mod tests {
         let (project, _) = crate::formats::ass::decode(source).unwrap();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        assert!(bytes.len() < serde_json::to_vec(&project).unwrap().len());
         for raw in [
             b"[V4+ Styles]".as_slice(),
             b"Dialogue: ",
             b"local-episode.mkv",
             b"m 0 0 l 220",
+            b"reference",
         ] {
             assert!(!bytes.windows(raw.len()).any(|window| window == raw));
         }

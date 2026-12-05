@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use crate::model::Project;
 
 const MAGIC: &[u8; 4] = b"ETHR";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<()> {
     out.write_all(MAGIC)?;
@@ -20,7 +20,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
             .context("Truncated Etherisub project header")?;
         let version = u16::from_le_bytes(*version);
         ensure!(
-            version == VERSION,
+            matches!(version, 1 | VERSION),
             "Unsupported Etherisub project format version {version}"
         );
         let project = ciborium::from_reader(&mut payload).context("Decode Etherisub project")?;

@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::note;
 use crate::model::{
-    AssDocument, AssEvent, AssLine, AssOverride, Cue, Project, Property, Value, timecode,
+    AssDocument, AssEvent, AssField, AssLine, AssOverride, Cue, Project, Property, Value, timecode,
 };
 
 pub(super) const EVENT_FIELDS: [&str; 10] = [
@@ -352,6 +352,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             format: event_fields.into_iter().map(str::to_owned).collect(),
             values: event_values.into_iter().map(str::to_owned).collect(),
             baseline: Box::new(cue.clone()),
+            edits: Default::default(),
         }));
     }
     project.ass = Some(Arc::new(AssDocument { lines }));
@@ -655,7 +656,7 @@ fn encode_document(
     let mut style_header = project.cues.iter().any(|cue| {
         cue.ass_event
             .as_ref()
-            .is_none_or(|event| cue.layout.border_style != event.baseline.layout.border_style)
+            .is_none_or(|event| event.field_changed(cue, AssField::BorderStyle))
     });
     let mut default_style = preview
         && !source.clone().any(|line| {
@@ -717,17 +718,11 @@ fn encode_document(
 
 pub(crate) fn uses_source_style(cue: &Cue) -> bool {
     cue.ass_event.as_ref().is_some_and(|event| {
-        let base = &event.baseline;
-        cue.font == base.font
-            && cue.bold == base.bold
-            && cue.italic == base.italic
-            && cue.underline == base.underline
-            && cue.strike == base.strike
-            && cue.layout.alignment == base.layout.alignment
-            && cue.layout.wrap == base.layout.wrap
-            && cue.layout.border_style == base.layout.border_style
-            && cue.layout.inverse_clip == base.layout.inverse_clip
-            && cue.tracks == base.tracks
+        event.edits.is_empty()
+            && cue.tracks == event.baseline.tracks
+            && AssField::ALL
+                .into_iter()
+                .all(|field| !event.field_changed(cue, field))
     })
 }
 
@@ -747,9 +742,9 @@ pub(crate) fn automatic_placement(cue: &Cue) -> bool {
         && cue.layout.automatic_placement.unwrap_or_else(|| {
             cue.ass_event.as_ref().is_some_and(|event| {
                 !has_position(cue)
-                    && [Property::X, Property::Y].into_iter().all(|property| {
-                        cue.tracks.get(&property) == event.baseline.tracks.get(&property)
-                    })
+                    && [Property::X, Property::Y]
+                        .into_iter()
+                        .all(|property| !event.track_changed(&cue.tracks, property))
             })
         })
 }
@@ -787,7 +782,8 @@ fn encode_source_cue(
     let automatic = automatic_placement(cue);
     let placement_changed = !super::ass_drawing::is_drawing(cue) && automatic == has_position(base);
     let animated_path = !preview && cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1);
-    if source_style
+    if !event.line.is_empty()
+        && source_style
         && !animated_path
         && !placement_changed
         && body_unchanged
@@ -807,18 +803,19 @@ fn encode_source_cue(
     }
     let generated = String::from_utf8(generated)?;
     let generated_lines: Vec<_> = generated.lines().collect();
-    let changed = |property| cue.tracks.get(&property) != base.tracks.get(&property);
-    let alignment_changed = cue.layout.alignment != base.layout.alignment;
-    let wrapping_changed = cue.layout.wrap != base.layout.wrap;
+    let changed = |property| event.track_changed(&cue.tracks, property);
+    let field_changed = |field| event.field_changed(cue, field);
+    let alignment_changed = field_changed(AssField::Alignment);
+    let wrapping_changed = field_changed(AssField::Wrap);
     let position_changed = !automatic
         && (placement_changed
             || changed(Property::X)
             || changed(Property::Y)
             || ((alignment_changed || changed(Property::Width)) && !has_position(cue)));
     let origin_changed = changed(Property::OriginX) || changed(Property::OriginY);
-    let clip_changed = cue.layout.inverse_clip != base.layout.inverse_clip
-        || Property::CLIP.iter().any(|&p| changed(p));
-    let uses_editor_style = cue.layout.border_style != base.layout.border_style;
+    let clip_changed =
+        field_changed(AssField::InverseClip) || Property::CLIP.iter().any(|&p| changed(p));
+    let uses_editor_style = field_changed(AssField::BorderStyle);
     let source = event.format.iter().zip(&event.values);
     for line in generated_lines
         .iter()
@@ -847,11 +844,11 @@ fn encode_source_cue(
                             "pos" => position_changed,
                             "org" => origin_changed,
                             "clip" | "iclip" => clip_changed,
-                            "fn" => cue.font != base.font,
-                            "b" => cue.bold != base.bold,
-                            "i" => cue.italic != base.italic,
-                            "u" => cue.underline != base.underline,
-                            "s" => cue.strike != base.strike,
+                            "fn" => field_changed(AssField::Font),
+                            "b" => field_changed(AssField::Bold),
+                            "i" => field_changed(AssField::Italic),
+                            "u" => field_changed(AssField::Underline),
+                            "s" => field_changed(AssField::Strike),
                             "1a" | "2a" | "3a" | "4a" => {
                                 changed(Property::Opacity)
                                     || values(tag, value)
@@ -864,7 +861,7 @@ fn encode_source_cue(
                 .map(|(tag, value)| format!("\\{tag}{value}"))
                 .collect();
             let mut extra = extra;
-            if !source_style && cue.font.is_empty() && cue.font != base.font {
+            if !source_style && cue.font.is_empty() && field_changed(AssField::Font) {
                 extra.push_str("\\fn");
             }
             Some(ass_text(
@@ -882,41 +879,52 @@ fn encode_source_cue(
                     .map_or(0.0, |time| cue.local(time)),
             ))
         };
-        let fields = source
-            .clone()
-            .map(|(name, original)| {
-                match name.as_str() {
-                    "Layer" if cue.render_layer() != base.render_layer() => {
-                        Some(cue.render_layer().to_string())
+        let fields =
+            source
+                .clone()
+                .map(|(name, original)| {
+                    match name.as_str() {
+                        "Layer" if cue.render_layer() != base.render_layer() => {
+                            Some(cue.render_layer().to_string())
+                        }
+                        "Start"
+                            if event.line.is_empty()
+                                || generated_lines.len() > 1
+                                || cue.start != base.start =>
+                        {
+                            Some(generated_field("Start").map_or_else(
+                                || event_timecode(cue.start, preview, true),
+                                str::to_owned,
+                            ))
+                        }
+                        "End"
+                            if event.line.is_empty()
+                                || generated_lines.len() > 1
+                                || cue.end != base.end =>
+                        {
+                            Some(generated_field("End").map_or_else(
+                                || event_timecode(cue.end, preview, false),
+                                str::to_owned,
+                            ))
+                        }
+                        "Name" if cue.layout.actor != base.layout.actor => {
+                            Some(cue.layout.actor.replace([',', '\n', '\r'], ""))
+                        }
+                        "Effect" if cue.layout.effect != base.layout.effect => {
+                            Some(cue.layout.effect.replace([',', '\n', '\r'], ""))
+                        }
+                        "Style" if uses_editor_style => {
+                            Some(editor_styles[usize::from(cue.layout.border_style == 3)].clone())
+                        }
+                        "MarginL" | "MarginR" if changed(Property::Width) => {
+                            generated_field(name).map(str::to_owned)
+                        }
+                        "Text" => body.clone(),
+                        _ => None,
                     }
-                    "Start" if generated_lines.len() > 1 || cue.start != base.start => {
-                        Some(generated_field("Start").map_or_else(
-                            || event_timecode(cue.start, preview, true),
-                            str::to_owned,
-                        ))
-                    }
-                    "End" if generated_lines.len() > 1 || cue.end != base.end => Some(
-                        generated_field("End")
-                            .map_or_else(|| event_timecode(cue.end, preview, false), str::to_owned),
-                    ),
-                    "Name" if cue.layout.actor != base.layout.actor => {
-                        Some(cue.layout.actor.replace([',', '\n', '\r'], ""))
-                    }
-                    "Effect" if cue.layout.effect != base.layout.effect => {
-                        Some(cue.layout.effect.replace([',', '\n', '\r'], ""))
-                    }
-                    "Style" if uses_editor_style => {
-                        Some(editor_styles[usize::from(cue.layout.border_style == 3)].clone())
-                    }
-                    "MarginL" | "MarginR" if changed(Property::Width) => {
-                        generated_field(name).map(str::to_owned)
-                    }
-                    "Text" => body.clone(),
-                    _ => None,
-                }
-                .unwrap_or_else(|| original.clone())
-            })
-            .collect::<Vec<_>>();
+                    .unwrap_or_else(|| original.clone())
+                })
+                .collect::<Vec<_>>();
         writeln!(out, "Dialogue: {}", fields.join(","))?;
     }
     Ok(())
@@ -955,7 +963,7 @@ fn encode_cue(
                     && cue
                         .ass_event
                         .as_ref()
-                        .is_none_or(|event| event.baseline.tracks.get(property) != Some(track))
+                        .is_none_or(|event| !event.uses_native_track(*property, track))
             }));
     // The preview snapshot has already filtered exact cue times.
     let start = event_centiseconds(cue.start, preview, true) as u64;
@@ -1113,6 +1121,23 @@ fn encode_cue(
 }
 
 fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str, time: f64) -> String {
+    let spacing = source_spacing(cue);
+    ass_body(cue, omit, after_leading, time, |index| {
+        spacing.get(&index).copied()
+    })
+}
+
+pub(super) fn current_body(cue: &Cue, spacing: impl Fn(usize) -> Option<&'static str>) -> String {
+    ass_body(cue, |_| false, "", 0.0, spacing)
+}
+
+fn ass_body(
+    cue: &Cue,
+    omit: impl Fn(&str) -> bool,
+    after_leading: &str,
+    time: f64,
+    spacing: impl Fn(usize) -> Option<&'static str>,
+) -> String {
     let mut output = String::new();
     let mut tags = cue.layout.ass_overrides.iter().peekable();
     let push_tags = |output: &mut String, code: &str| {
@@ -1142,12 +1167,11 @@ fn ass_text(cue: &Cue, omit: impl Fn(&str) -> bool, after_leading: &str, time: f
     if let Some(shape) = &cue.shape {
         output.push_str(&super::ass_drawing::shape_text_at(shape, time));
     }
-    let spacing = source_spacing(cue);
     for (index, character) in cue.text.chars().enumerate() {
         while let Some(tag) = tags.next_if(|tag| tag.character <= index) {
             push_tags(&mut output, &code(tag));
         }
-        if let Some(escape) = spacing.get(&index) {
+        if let Some(escape) = spacing(index) {
             output.push_str(escape);
             continue;
         }
@@ -1359,7 +1383,7 @@ Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(100,50)\p1}m 0 0 l 6
         let mut binary = Vec::new();
         super::super::ether::write(&project, &mut binary)?;
         let reopened = super::super::ether::read(&binary)?;
-        assert_eq!(reopened, project);
+        assert_eq!(reopened.cues[0].shape, project.cues[0].shape);
 
         let snapshot = crate::libass::snapshot(&reopened, 2.0);
         assert_eq!(

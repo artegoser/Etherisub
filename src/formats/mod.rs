@@ -1,4 +1,5 @@
 mod ass;
+pub(crate) mod project_cues;
 pub(crate) use ass::automatic_placement;
 pub(crate) mod ass_drawing;
 pub(crate) mod ass_inline;
@@ -521,7 +522,11 @@ mod tests {
         let mut native = Vec::new();
         encode(&source, Format::Project, &mut native).unwrap();
         let (reopened, _) = decode_bytes(Format::Project, &native).unwrap();
-        assert_eq!(ass_source(&reopened).unwrap().text, input);
+        let canonical = input.replace(
+            "Dialogue: 1,0:00:00.00,0:00:05.00",
+            "Dialogue: 1,00:00:00.00,00:00:05.00",
+        );
+        assert_eq!(ass_source(&reopened).unwrap().text, canonical);
         let mut styled = reopened.clone();
         ass_inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
         let styled = ass_source(&styled).unwrap().text;
@@ -530,12 +535,67 @@ mod tests {
         retimed.cues[0].end = 6.0;
         assert_eq!(
             ass_source(&retimed).unwrap().text,
-            input.replacen(
-                "Dialogue: 1,0:00:00.00,0:00:05.00",
-                "Dialogue: 1,0:00:00.00,00:00:06.00",
+            canonical.replacen(
+                "Dialogue: 1,00:00:00.00,00:00:05.00",
+                "Dialogue: 1,00:00:00.00,00:00:06.00",
                 1,
             )
         );
+    }
+
+    #[test]
+    fn saved_projects_store_current_cues_and_render_the_same_ass() -> Result<()> {
+        let input = concat!(
+            "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\n",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,Speaker,12,16,24,,",
+            "{\\an7\\move(70,80,170,80)\\fs28\\fad(100,300)}Obsolete caption\\n",
+            "{\\i1}second\\hline\n",
+        );
+        let (mut project, _) = decode(Format::Ass, input)?;
+        let cue = &mut project.cues[0];
+        cue.replace_text("Edited caption\nsecond\u{a0}line");
+        cue.set_value(Property::X, 2.0, 0.6, true);
+        cue.set_value(Property::Size, 1.0, 35.0, false);
+        cue.bold = true;
+        let expected = ass_source(&project)?.text;
+
+        let mut binary = Vec::new();
+        encode(&project, Format::Project, &mut binary)?;
+        let json = serde_json::to_vec(&project)?;
+        let mut subtitles = Vec::new();
+        encode(&project, Format::Eths, &mut subtitles)?;
+        for bytes in [&binary, &json, &subtitles] {
+            for old in [
+                b"ass_event".as_slice(),
+                b"baseline",
+                b"Obsolete caption",
+                b"Dialogue: ",
+            ] {
+                assert!(!bytes.windows(old.len()).any(|window| window == old));
+            }
+        }
+
+        for bytes in [&binary, &json] {
+            let (reopened, _) = decode_bytes(Format::Project, bytes)?;
+            assert_eq!(reopened.cues[0].text, project.cues[0].text);
+            assert_eq!(reopened.cues[0].tracks, project.cues[0].tracks);
+            assert_eq!(ass_source(&reopened)?.text, expected);
+        }
+        let (reopened, _) = decode_bytes(Format::Eths, &subtitles)?;
+        assert_eq!(reopened.cues[0].tracks, project.cues[0].tracks);
+        let restored = ass_source(&reopened)?.text;
+        assert_eq!(
+            restored
+                .lines()
+                .filter(|line| line.starts_with("Dialogue: "))
+                .collect::<Vec<_>>(),
+            expected
+                .lines()
+                .filter(|line| line.starts_with("Dialogue: "))
+                .collect::<Vec<_>>(),
+        );
+        Ok(())
     }
 
     #[test]
@@ -648,16 +708,16 @@ mod tests {
         write(&opened, &path)?;
 
         let mut bytes = fs::read(&path)?;
-        assert!(bytes.starts_with(b"ETHR\x01\x00"));
+        assert!(bytes.starts_with(b"ETHR\x02\x00"));
         assert_eq!(read(&path)?.0, project);
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
-        bytes[4] = 2;
+        bytes[4] = 3;
         assert!(
             decode_bytes(Format::Project, &bytes)
                 .unwrap_err()
                 .to_string()
-                .contains("Unsupported Etherisub project format version 2")
+                .contains("Unsupported Etherisub project format version 3")
         );
         Ok(())
     }

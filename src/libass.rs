@@ -597,7 +597,7 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
                 if cue
                     .ass_event
                     .as_ref()
-                    .is_some_and(|event| event.baseline.tracks.get(&property) == Some(track))
+                    .is_some_and(|event| event.uses_native_track(property, track))
                 {
                     continue;
                 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -478,7 +479,7 @@ pub struct Cue {
     pub style: Option<String>,
     #[serde(default)]
     pub tracks: std::collections::BTreeMap<Property, Track>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub ass_event: Option<Arc<AssEvent>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) original_placement: Option<Placement>,
@@ -520,6 +521,100 @@ pub struct AssEvent {
     pub format: Vec<String>,
     pub values: Vec<String>,
     pub baseline: Box<Cue>,
+    #[serde(skip)]
+    pub(crate) edits: AssEdits,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct AssEdits {
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub fields: BTreeSet<AssField>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub tracks: BTreeSet<Property>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AssField {
+    Font,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Alignment,
+    Wrap,
+    BorderStyle,
+    InverseClip,
+}
+
+impl AssEdits {
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.tracks.is_empty()
+    }
+}
+
+impl AssField {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Font,
+        Self::Bold,
+        Self::Italic,
+        Self::Underline,
+        Self::Strike,
+        Self::Alignment,
+        Self::Wrap,
+        Self::BorderStyle,
+        Self::InverseClip,
+    ];
+}
+
+impl AssEvent {
+    pub(crate) fn track_changed(
+        &self,
+        tracks: &std::collections::BTreeMap<Property, Track>,
+        property: Property,
+    ) -> bool {
+        self.edits.tracks.contains(&property)
+            || tracks.get(&property) != self.baseline.tracks.get(&property)
+    }
+
+    pub(crate) fn field_changed(&self, cue: &Cue, field: AssField) -> bool {
+        use AssField::*;
+        let base = &self.baseline;
+        self.edits.fields.contains(&field)
+            || match field {
+                Font => cue.font != base.font,
+                Bold => cue.bold != base.bold,
+                Italic => cue.italic != base.italic,
+                Underline => cue.underline != base.underline,
+                Strike => cue.strike != base.strike,
+                Alignment => cue.layout.alignment != base.layout.alignment,
+                Wrap => cue.layout.wrap != base.layout.wrap,
+                BorderStyle => cue.layout.border_style != base.layout.border_style,
+                InverseClip => cue.layout.inverse_clip != base.layout.inverse_clip,
+            }
+    }
+
+    pub(crate) fn edits(&self, cue: &Cue) -> AssEdits {
+        AssEdits {
+            fields: AssField::ALL
+                .into_iter()
+                .filter(|&field| self.field_changed(cue, field))
+                .collect(),
+            tracks: cue
+                .tracks
+                .keys()
+                .chain(self.baseline.tracks.keys())
+                .chain(&self.edits.tracks)
+                .copied()
+                .filter(|&property| self.track_changed(&cue.tracks, property))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn uses_native_track(&self, property: Property, track: &Track) -> bool {
+        !self.edits.tracks.contains(&property) && self.baseline.tracks.get(&property) == Some(track)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,6 +889,7 @@ pub struct Project {
     pub media: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playhead: Option<f64>,
+    #[serde(with = "crate::formats::project_cues")]
     pub cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layers: std::collections::BTreeMap<i32, String>,
