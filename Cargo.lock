@@ -1844,6 +1844,7 @@ dependencies = [
  "image",
  "libloading",
  "raw-window-handle",
+ "regex",
  "serde",
  "serde_bytes",
  "serde_json",

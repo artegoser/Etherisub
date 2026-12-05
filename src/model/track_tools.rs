@@ -193,29 +193,6 @@ impl Project {
         Ok(count)
     }
 
-    pub fn replace_matches(&mut self, ids: &BTreeSet<u64>, find: &str, replacement: &str) -> usize {
-        if find.is_empty() || find == replacement {
-            return 0;
-        }
-        let mut count = 0;
-        for cue in self
-            .cues
-            .iter_mut()
-            .filter(|cue| ids.contains(&cue.id) && cue.shape.is_none())
-        {
-            let starts: Vec<_> = cue
-                .text
-                .match_indices(find)
-                .map(|(start, _)| start)
-                .collect();
-            count += starts.len();
-            for start in starts.into_iter().rev() {
-                cue.replace_text_span(start..start + find.len(), replacement);
-            }
-        }
-        count
-    }
-
     pub fn cue_issues(
         &self,
         mut has_long_line: impl FnMut(&Cue, &str) -> bool,

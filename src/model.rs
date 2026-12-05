@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod cue_search;
 pub(crate) mod cue_tools;
 pub(crate) mod formatting;
 mod frame_grid;

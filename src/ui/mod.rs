@@ -127,6 +127,11 @@ pub fn run(path: Option<PathBuf>) {
             cx.bind_keys([
                 KeyBinding::new(find_key, FindCues, Some(KEY_CONTEXT)),
                 KeyBinding::new(find_key, FindCues, Some("Etherisub > Input")),
+                KeyBinding::new(
+                    "shift-enter",
+                    gpui_component::input::Enter { secondary: true },
+                    Some("CueFind > Input"),
+                ),
             ]);
             for context in [KEY_CONTEXT, "Input"] {
                 cx.bind_keys([
@@ -2148,6 +2153,12 @@ impl Editor {
                 || (key.key == "enter" && (key.modifiers.control || key.modifiers.platform)))
         {
             self.finish_cue_list_edit(key.key == "escape", window, cx);
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if key.key == "escape" && self.tab == Tab::Cues && self.cue_tools.search.open {
+            self.close_cue_find(window, cx);
             cx.stop_propagation();
             window.prevent_default();
             return;

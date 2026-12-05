@@ -3,13 +3,13 @@ use std::collections::BTreeSet;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, Sizable,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputState},
     menu::DropdownMenu,
 };
 
 use super::{
-    Editor, Tab, button, button_base, button_label, icon_button, theme::palette,
-    window_chrome::menu_item,
+    Editor, Tab, button, button_base, button_label, cue_list::search::CueSearch, icon_button,
+    theme::palette, window_chrome::menu_item,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -31,33 +31,23 @@ impl TimingScope {
 }
 
 pub(super) struct CueTools {
-    pub find_open: bool,
+    pub search: CueSearch,
     pub issues_only: bool,
     pub speaker: Option<String>,
     pub layer: Option<i32>,
     pub visible: Vec<u64>,
     pub selected: BTreeSet<u64>,
     anchor: Option<u64>,
-    batch_open: bool,
+    pub(super) batch_open: bool,
     scope: TimingScope,
-    pub find: Entity<InputState>,
-    replacement: Entity<InputState>,
     offset: Entity<InputState>,
     style_name: Entity<InputState>,
-    _subscription: Subscription,
 }
 
 impl CueTools {
     pub fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
-        let find =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Find text (case-sensitive)"));
-        let subscription = cx.subscribe(&find, |_, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
         Self {
-            find_open: false,
+            search: CueSearch::new(window, cx),
             issues_only: false,
             speaker: None,
             layer: None,
@@ -66,31 +56,16 @@ impl CueTools {
             anchor: None,
             batch_open: false,
             scope: TimingScope::default(),
-            find,
-            replacement: cx.new(|cx| InputState::new(window, cx).placeholder("Replace with")),
             offset: cx.new(|cx| InputState::new(window, cx).placeholder("Offset in ms")),
             style_name: cx.new(|cx| InputState::new(window, cx).placeholder("Style name")),
-            _subscription: subscription,
         }
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        [
-            &self.find,
-            &self.replacement,
-            &self.offset,
-            &self.style_name,
-        ]
-        .iter()
-        .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Editor>) {
-        self.find_open = false;
-        self.speaker = None;
-        self.layer = None;
-        self.find
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search.has_focus(window, cx)
+            || [&self.offset, &self.style_name]
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn clear_selection(&mut self) {
@@ -104,29 +79,18 @@ impl CueTools {
         self.speaker = None;
         self.layer = None;
         self.issues_only = false;
-        self.find
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search.open = false;
+        self.search.clear(window, cx);
     }
 }
 
 impl Editor {
-    pub(super) fn open_cue_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_tab(Tab::Cues, window, cx);
-        self.cue_tools.find_open = true;
-        self.cue_tools.batch_open = false;
-        let focus = self.cue_tools.find.read(cx).focus_handle(cx);
-        window.on_next_frame(move |window, _| focus.focus(window));
-        cx.notify();
-    }
-
     pub(super) fn review_cue_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tab(Tab::Cues, window, cx);
         self.cue_tools.issues_only = true;
         self.cue_tools.speaker = None;
         self.cue_tools.layer = None;
-        self.cue_tools
-            .find
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.cue_tools.search.clear(window, cx);
         self.start_cue_review(window, cx);
     }
 
@@ -187,31 +151,6 @@ impl Editor {
         } else {
             self.cue_tools.selected.clone()
         }
-    }
-
-    fn next_visible_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = &self.cue_tools.visible;
-        let next = visible
-            .iter()
-            .position(|&id| Some(id) == self.selected)
-            .map_or(0, |i| i + 1);
-        if let Some(&id) = visible.get(next).or_else(|| visible.first()) {
-            self.cue_tools.clear_selection();
-            self.select(id, true, window, cx);
-        }
-    }
-
-    fn replace_visible_cues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_cue_list_edit(false, window, cx);
-        let find = self.cue_tools.find.read(cx).value();
-        let replacement = self.cue_tools.replacement.read(cx).value();
-        let ids = self.cue_tools.visible.iter().copied().collect();
-        let count = self.project.replace_matches(&ids, &find, &replacement);
-        if count > 0 {
-            self.note_change(cx);
-            self.inspector.sync(self.cue(), self.time, true, window, cx);
-        }
-        self.status(format!("Replaced {count} matches"), cx);
     }
 
     fn shift_subtitle_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -298,16 +237,11 @@ impl Editor {
                         "cue-find",
                         "search",
                         "Find / Replace",
-                        self.cue_tools.find_open
-                            || self.cue_tools.speaker.is_some()
-                            || self.cue_tools.layer.is_some()
-                            || !self.cue_tools.find.read(cx).value().is_empty(),
+                        self.cue_tools.search.open,
                         true,
                         cx.listener(|this, _, window, cx| {
-                            if this.cue_tools.find_open {
-                                this.cue_tools.close_find(window, cx);
-                                this.focus.focus(window);
-                                cx.notify();
+                            if this.cue_tools.search.open {
+                                this.close_cue_find(window, cx);
                             } else {
                                 this.open_cue_find(window, cx);
                             }
@@ -320,10 +254,10 @@ impl Editor {
                         "Batch edit",
                         self.cue_tools.batch_open,
                         true,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.cue_tools.batch_open = !this.cue_tools.batch_open;
-                            if this.cue_tools.batch_open {
-                                this.cue_tools.find_open = false;
+                            if this.cue_tools.batch_open && this.cue_tools.search.open {
+                                this.close_cue_find(window, cx);
                             }
                             cx.notify();
                         }),
@@ -349,131 +283,6 @@ impl Editor {
                         },
                     )),
             );
-        if self.cue_tools.find_open {
-            let speakers: Vec<_> = self
-                .project
-                .speaker_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            let layers: Vec<_> = self
-                .project
-                .layer_ids()
-                .into_iter()
-                .map(|id| (id, self.project.layer_label(id)))
-                .collect();
-            let target = editor.clone();
-            let speaker = button_base(
-                "filter-speaker",
-                self.cue_tools.speaker.is_some(),
-                p,
-                p.text,
-                cx,
-            )
-            .child(button_label(
-                self.cue_tools.speaker.as_deref().map_or_else(
-                    || "All speakers".to_owned(),
-                    |name| format!("Speaker: {name}"),
-                ),
-                p.text,
-            ))
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.item(menu_item(&target, "All speakers", |editor, _, cx| {
-                    editor.cue_tools.speaker = None;
-                    cx.notify();
-                }));
-                for name in &speakers {
-                    let value = name.clone();
-                    menu = menu.item(menu_item(&target, name.clone(), move |editor, _, cx| {
-                        editor.cue_tools.speaker = Some(value.clone());
-                        cx.notify();
-                    }));
-                }
-                menu
-            });
-            let target = editor.clone();
-            let layer = button_base(
-                "filter-layer",
-                self.cue_tools.layer.is_some(),
-                p,
-                p.text,
-                cx,
-            )
-            .child(button_label(
-                self.cue_tools.layer.map_or_else(
-                    || "All layers".to_owned(),
-                    |layer| self.project.layer_label(layer),
-                ),
-                p.text,
-            ))
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.item(menu_item(&target, "All layers", |editor, _, cx| {
-                    editor.cue_tools.layer = None;
-                    cx.notify();
-                }));
-                for (id, label) in &layers {
-                    let id = *id;
-                    menu = menu.item(menu_item(&target, label.clone(), move |editor, _, cx| {
-                        editor.cue_tools.layer = Some(id);
-                        cx.notify();
-                    }));
-                }
-                menu
-            });
-            let has_search = !self.cue_tools.find.read(cx).value().is_empty();
-            bar = bar
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .child(Input::new(&self.cue_tools.find).small()),
-                        )
-                        .child(
-                            button(
-                                "cue-find-next",
-                                "Next",
-                                false,
-                                cx.listener(|this, _, window, cx| {
-                                    this.next_visible_cue(window, cx)
-                                }),
-                                cx,
-                            )
-                            .disabled(self.cue_tools.visible.is_empty()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .child(Input::new(&self.cue_tools.replacement).small()),
-                        )
-                        .child(
-                            button(
-                                "cue-replace",
-                                "Replace shown",
-                                false,
-                                cx.listener(|this, _, window, cx| {
-                                    this.replace_visible_cues(window, cx)
-                                }),
-                                cx,
-                            )
-                            .disabled(!has_search || self.cue_tools.visible.is_empty()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .flex_wrap()
-                        .child(speaker)
-                        .child(layer),
-                );
-        }
         if self.cue_tools.batch_open {
             let target = editor.clone();
             let scope = button_base("shift-scope", false, p, p.text, cx)

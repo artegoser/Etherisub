@@ -1,4 +1,6 @@
-use std::{rc::Rc, sync::Arc, time::Instant};
+pub(super) mod search;
+
+use std::{sync::Arc, time::Instant};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -25,6 +27,7 @@ struct CueRow {
     readable_chars: usize,
     speaker: SharedString,
     layer: i32,
+    searchable: bool,
     search_text: SharedString,
     text: SharedString,
     issues: Option<SharedString>,
@@ -32,7 +35,7 @@ struct CueRow {
 
 #[derive(Default)]
 pub(super) struct CueRows {
-    rows: Rc<[CueRow]>,
+    rows: Arc<[CueRow]>,
     revision: u64,
     published: Option<u64>,
     task: Option<Task<()>>,
@@ -46,7 +49,7 @@ impl CueRows {
 
     pub fn clear(&mut self) {
         self.invalidate();
-        self.rows = Rc::default();
+        self.rows = Arc::default();
         self.review_pending = false;
     }
 
@@ -253,14 +256,23 @@ impl Editor {
 
     pub(super) fn cue_list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.request_cue_rows(window, cx);
+        self.request_cue_matches(window, cx);
         let rows = self.cue_list_rows.rows.clone();
         let checking = !self.cue_list_rows.ready() && !self.project.cues.is_empty();
-        let find = self.cue_tools.find.read(cx).value();
+        let matches_only = self.cue_tools.search.matches_only;
+        let matches = self
+            .cue_tools
+            .search
+            .found()
+            .map(|(matches, active)| (matches.clone(), active));
         let indexes: std::rc::Rc<[usize]> = rows
             .iter()
             .enumerate()
             .filter(|(_, row)| {
-                row.search_text.contains(find.as_ref())
+                (!matches_only
+                    || matches
+                        .as_ref()
+                        .is_none_or(|(matches, _)| matches.by_cue.contains_key(&row.id)))
                     && self
                         .cue_tools
                         .speaker
@@ -314,6 +326,7 @@ impl Editor {
             .child(div().flex_1().child("Subtitle"))
             .child(div().w(px(42.0)).flex_none().text_center().child("Issues"));
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
@@ -462,7 +475,24 @@ impl Editor {
                                     {
                                         split_text_cell(cell, id, text.clone(), text_editor)
                                     } else {
-                                        cell.truncate().child(text.clone())
+                                        let highlights = matches.as_ref().filter(|(matches, _)| {
+                                            matches.by_cue.contains_key(&id)
+                                                && text.as_ref() == search_text.replace('\n', " ")
+                                        });
+                                        if let Some((matches, active)) = highlights {
+                                            cell.truncate().child(
+                                                StyledText::new(text.clone()).with_highlights(
+                                                    matches.highlight(
+                                                        id,
+                                                        *active,
+                                                        p.accent,
+                                                        p.on_accent,
+                                                    ),
+                                                ),
+                                            )
+                                        } else {
+                                            cell.truncate().child(text.clone())
+                                        }
                                     }
                                 }))
                                 .child(issue_cell(id, issues.clone(), p))
@@ -493,6 +523,9 @@ impl Editor {
                             manual_scroll,
                         )),
                 )
+            })
+            .when(self.cue_tools.search.open, |list| {
+                list.child(self.cue_find_panel(cx))
             })
     }
 }
@@ -525,7 +558,8 @@ fn build_cue_rows(
                 details.push_str(&format!("On-screen text overlaps {label} {ids}"));
             }
             let text = ass_drawing::display_text(cue);
-            let readable_chars = if ass_drawing::is_drawing(cue) {
+            let searchable = !ass_drawing::is_drawing(cue);
+            let readable_chars = if !searchable {
                 0
             } else {
                 character_count(&text)
@@ -536,6 +570,7 @@ fn build_cue_rows(
                 readable_chars,
                 speaker: cue.layout.actor.clone().into(),
                 layer: cue.layer,
+                searchable,
                 search_text: if cue.shape.is_none() {
                     cue.text.clone().into()
                 } else {
