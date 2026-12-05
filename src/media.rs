@@ -13,6 +13,7 @@ use ff::software::{resampling, scaling};
 use ffmpeg_next as ff;
 use gpui::RenderImage;
 
+mod frame_index;
 mod preview_scale;
 
 #[derive(Clone, Debug)]
@@ -63,6 +64,7 @@ pub struct PreviewFrame {
 
 pub enum Event {
     Opened(Info),
+    FrameGrid(Option<crate::model::FrameGrid>),
     Frame {
         epoch: u64,
         current: PreviewFrame,
@@ -121,7 +123,7 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn open(path: PathBuf, selected_audio: Option<usize>) -> Self {
+    pub fn open(path: PathBuf, selected_audio: Option<usize>, index_frames: bool) -> Self {
         let control = Arc::new(Control::default());
         let audio = Arc::new(Mutex::new(AudioBuffer::default()));
         let (send, events) = mpsc::channel();
@@ -157,12 +159,37 @@ impl Media {
                     });
                     let audio_control = Arc::clone(&worker_control);
                     let audio_events = send.clone();
+                    let audio_path = path.clone();
                     thread::spawn(move || {
-                        audio_worker(&path, index, &audio_control, &worker_audio, &audio_events);
+                        audio_worker(
+                            &audio_path,
+                            index,
+                            &audio_control,
+                            &worker_audio,
+                            &audio_events,
+                        );
                     });
                 }
                 let video = info.video;
                 let _ = send.send(Event::Opened(info));
+                if video && index_frames {
+                    let index_path = path.clone();
+                    let index_control = worker_control.clone();
+                    let indexed = send.clone();
+                    thread::spawn(move || {
+                        let frames = match frame_index::read(&index_path, &index_control) {
+                            Ok(frames) => Some(frames).filter(|frames| !frames.starts().is_empty()),
+                            Err(error) => {
+                                crate::debug_log::event(
+                                    "media.frame_index",
+                                    format_args!("{error:#}"),
+                                );
+                                None
+                            }
+                        };
+                        let _ = indexed.send(Event::FrameGrid(frames));
+                    });
+                }
                 if video {
                     reader.video_loop(&worker_control, &target_frame)?;
                 }

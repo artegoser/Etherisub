@@ -558,6 +558,7 @@ impl Editor {
                             if !editor.dirty {
                                 editor.discard_current_recovery(cx);
                             }
+                            editor.project.frames = Default::default();
                             editor.reload_media_after_track_change(window, cx);
                         }
                         if !warnings.is_empty() {

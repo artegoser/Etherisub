@@ -64,17 +64,25 @@ impl Project {
             first_count > 0 && rest_count > 0,
             "Place the split between visible text"
         );
-        let frame = 1.0 / self.fps;
-        let earliest = ((cue.start + frame) * self.fps - 1e-7).ceil() / self.fps;
-        let latest = ((cue.end - frame) * self.fps + 1e-7).floor() / self.fps;
-        ensure!(
-            earliest <= latest,
-            "The cue needs at least one frame on each side of the split"
-        );
         let fraction = first_count as f64 / (first_count + rest_count) as f64;
-        let time = self
-            .snap(cue.start + (cue.end - cue.start) * fraction)
-            .clamp(earliest, latest);
+        let desired = cue.start + (cue.end - cue.start) * fraction;
+        let time = if self.frames.starts().is_empty() {
+            let frame = 1.0 / self.fps;
+            let earliest = ((cue.start + frame) * self.fps - 1e-7).ceil() / self.fps;
+            let latest = ((cue.end - frame) * self.fps + 1e-7).floor() / self.fps;
+            ensure!(
+                earliest <= latest,
+                "The cue needs at least one frame on each side of the split"
+            );
+            self.snap(desired).clamp(earliest, latest)
+        } else {
+            self.snap_between(
+                desired,
+                self.frame(cue.start).saturating_add(1),
+                self.frame(cue.end).saturating_sub(1),
+            )
+            .context("The cue needs at least one frame on each side of the split")?
+        };
         Ok((time, first, rest))
     }
 

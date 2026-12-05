@@ -333,6 +333,7 @@ struct Editor {
     pending_preview: preview::PendingPreview,
     media_epoch: u64,
     loading: bool,
+    indexing_frames: bool,
     waiting_picture: bool,
     upcoming_pictures: Vec<media::PreviewFrame>,
     clamp_restored_playhead: bool,
@@ -470,6 +471,7 @@ impl Editor {
             pending_preview: Default::default(),
             media_epoch: 0,
             loading: false,
+            indexing_frames: false,
             waiting_picture: false,
             upcoming_pictures: Vec::new(),
             clamp_restored_playhead: false,
@@ -564,6 +566,9 @@ impl Editor {
     }
 
     fn finish_history(&mut self) {
+        if self.project.normalize_frame_timings() {
+            self.cue_list_rows.invalidate();
+        }
         self.history.record(&self.project);
         self.dirty = self.history.dirty(&self.project);
     }
@@ -583,10 +588,13 @@ impl Editor {
         self.timeline_motion = Default::default();
         self.cue_range = None;
         self.audio_timeline.cancel_drag();
-        let Some(previous) = self.history.restore(&self.project, forward) else {
+        let Some(mut previous) = self.history.restore(&self.project, forward) else {
             return;
         };
         let media_changed = previous.media != self.project.media;
+        if !media_changed {
+            previous.frames = self.project.frames.clone();
+        }
         self.project = previous;
         if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
             self.leave_mask_edit();
@@ -605,6 +613,7 @@ impl Editor {
                 self.audio_timeline.reset(window);
                 self.clear_picture(window);
                 self.loading = false;
+                self.indexing_frames = false;
                 self.waiting_picture = false;
             }
         }
@@ -713,7 +722,7 @@ impl Editor {
             } else {
                 frame.saturating_sub(1)
             };
-            self.seek(frame as f64 / self.project.fps, window, cx);
+            self.seek(self.project.frame_time(frame), window, cx);
         }
     }
 
@@ -1326,6 +1335,7 @@ impl Editor {
                         ),
                     );
                     self.loading = false;
+                    self.indexing_frames &= info.video;
                     self.waiting_picture &= info.video;
                     if self.fit_on_open && info.video {
                         if self.project.ass.is_none() {
@@ -1380,6 +1390,19 @@ impl Editor {
                     frame = Some((current, upcoming));
                 }
                 media::Event::Frame { .. } => {}
+                media::Event::FrameGrid(frames) => {
+                    self.indexing_frames = false;
+                    if let Some(frames) = frames {
+                        debug_log::event(
+                            "media.frame_grid.ready",
+                            format_args!("frames={}", frames.starts().len()),
+                        );
+                        self.project.frames = frames;
+                        self.note_change(cx);
+                        self.inspector
+                            .sync(self.cue(), self.time, false, window, cx);
+                    }
+                }
                 media::Event::Waveform(waveform) => {
                     if waveform.complete {
                         debug_log::event(
@@ -1398,6 +1421,7 @@ impl Editor {
                 media::Event::Failed(error) => {
                     debug_log::event("media.failed", format_args!("{error}"));
                     self.loading = false;
+                    self.indexing_frames = false;
                     self.waiting_picture = false;
                     self.waveform.complete = true;
                     self.report(error, cx);
@@ -1437,6 +1461,7 @@ impl Editor {
             || self.media_job.is_some()
             || self.view_transition.is_some()
             || self.loading
+            || self.indexing_frames
             || self.waiting_picture
             || self
                 .info
@@ -1529,6 +1554,7 @@ impl Editor {
         }
         self.auto_open_track = edited && self.project.cues.is_empty();
         self.project.media = Some(path.clone());
+        self.project.frames = Default::default();
         self.status = None;
         self.clock = None;
         self.loop_cue = false;
@@ -1536,8 +1562,9 @@ impl Editor {
         self.waveform = Default::default();
         self.audio_timeline.reset(window);
         self.clear_picture(window);
-        self.media = Some(Media::open(path, None));
+        self.media = Some(Media::open(path, None, true));
         self.loading = true;
+        self.indexing_frames = true;
         self.waiting_picture = true;
         self.fit_on_open = edited && self.project.cues.is_empty() || self.path.is_none();
         self.seek(if edited { 0.0 } else { self.time }, window, cx);
@@ -1566,9 +1593,11 @@ impl Editor {
         self.project = if importing {
             let mut project = project;
             project.media = self.project.media.clone();
+            project.frames = self.project.frames.clone();
             if let Some(info) = &self.info {
                 project.fps = info.fps;
             }
+            project.normalize_frame_timings();
             project
         } else {
             project
@@ -1592,6 +1621,7 @@ impl Editor {
             self.waveform = Default::default();
             self.clear_picture(window);
             self.loading = false;
+            self.indexing_frames = false;
             self.waiting_picture = false;
             self.ass_preview.borrow_mut().use_fonts(Vec::new(), window);
         } else {

@@ -5,6 +5,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cue_tools;
+mod frame_grid;
+pub(crate) use frame_grid::FrameGrid;
 mod layers;
 pub(crate) mod track_tools;
 pub mod vector;
@@ -781,6 +783,8 @@ pub struct Project {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    #[serde(skip)]
+    pub(crate) frames: FrameGrid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +807,7 @@ impl Default for Project {
             width: 1920,
             height: 1080,
             fps: 24.0,
+            frames: FrameGrid::default(),
             media: None,
             playhead: None,
             cues: Vec::new(),
@@ -832,11 +837,30 @@ impl Project {
     }
 
     pub fn snap(&self, time: f64) -> f64 {
-        (time.max(0.0) * self.fps).round() / self.fps
+        self.frames.nearest_time(time, self.fps)
     }
 
     pub fn frame(&self, time: f64) -> u64 {
-        (time.max(0.0) * self.fps + 1e-7).floor() as u64
+        self.frames.frame_at(time, self.fps)
+    }
+
+    pub fn frame_time(&self, frame: u64) -> f64 {
+        self.frames.time_at(frame, self.fps)
+    }
+
+    pub fn snap_between(&self, time: f64, first: u64, last: u64) -> Option<f64> {
+        (first <= last).then(|| self.frame_time(self.frame(self.snap(time)).clamp(first, last)))
+    }
+
+    pub fn normalize_frame_timings(&mut self) -> bool {
+        if self.frames.starts().is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for cue in &mut self.cues {
+            changed |= self.frames.normalize_cue(cue, self.fps);
+        }
+        changed
     }
 
     pub fn validate(&self) -> Result<()> {

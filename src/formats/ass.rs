@@ -865,13 +865,15 @@ fn encode_source_cue(
                     "Layer" if cue.render_layer() != base.render_layer() => {
                         Some(cue.render_layer().to_string())
                     }
-                    "Start" if generated_lines.len() > 1 || cue.start != base.start => Some(
-                        generated_field("Start")
-                            .map_or_else(|| timecode(cue.start, '.', 2), str::to_owned),
-                    ),
+                    "Start" if generated_lines.len() > 1 || cue.start != base.start => {
+                        Some(generated_field("Start").map_or_else(
+                            || event_timecode(cue.start, preview, true),
+                            str::to_owned,
+                        ))
+                    }
                     "End" if generated_lines.len() > 1 || cue.end != base.end => Some(
                         generated_field("End")
-                            .map_or_else(|| timecode(cue.end, '.', 2), str::to_owned),
+                            .map_or_else(|| event_timecode(cue.end, preview, false), str::to_owned),
                     ),
                     "Name" if cue.layout.actor != base.layout.actor => {
                         Some(cue.layout.actor.replace([',', '\n', '\r'], ""))
@@ -896,6 +898,21 @@ fn encode_source_cue(
     Ok(())
 }
 
+fn event_centiseconds(time: f64, preview: bool, start: bool) -> f64 {
+    let centiseconds = time * 100.0;
+    if !preview {
+        centiseconds.round()
+    } else if start {
+        (centiseconds + 1e-7).floor()
+    } else {
+        (centiseconds - 1e-7).ceil()
+    }
+}
+
+fn event_timecode(time: f64, preview: bool, start: bool) -> String {
+    timecode(event_centiseconds(time, preview, start) / 100.0, '.', 2)
+}
+
 fn encode_cue(
     project: &Project,
     cue: &Cue,
@@ -916,18 +933,9 @@ fn encode_cue(
                         .as_ref()
                         .is_none_or(|event| event.baseline.tracks.get(property) != Some(track))
             }));
-    let (start, end) = if preview {
-        // The snapshot already filters exact cue times. Keep its active cues
-        // visible across ASS's coarser timing grid.
-        (
-            (cue.start * 100.0 + 1e-7).floor(),
-            (cue.end * 100.0 - 1e-7).ceil(),
-        )
-    } else {
-        ((cue.start * 100.0).round(), (cue.end * 100.0).round())
-    };
-    let start = start as u64;
-    let end = (end as u64).max(start.saturating_add(1));
+    // The preview snapshot has already filtered exact cue times.
+    let start = event_centiseconds(cue.start, preview, true) as u64;
+    let end = (event_centiseconds(cue.end, preview, false) as u64).max(start.saturating_add(1));
     let static_text = (!animated_path).then(|| ass_text(cue, |_| false, "", 0.0));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]

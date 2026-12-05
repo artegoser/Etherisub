@@ -468,9 +468,14 @@ impl Editor {
             return;
         }
         let time = self.project.snap(at);
-        let frame = 1.0 / self.project.fps;
         if let Some(cue) = self.cue() {
-            self.place_selected_cue(cue.layer, cue.start, time.max(cue.start + frame), cx);
+            let earliest = if self.project.frames.starts().is_empty() {
+                cue.start + 1.0 / self.project.fps
+            } else {
+                self.project
+                    .frame_time(self.project.frame(cue.start).saturating_add(1))
+            };
+            self.place_selected_cue(cue.layer, cue.start, time.max(earliest), cx);
         }
     }
 
@@ -513,15 +518,28 @@ impl Editor {
         if !changed && (event.position.x - origin).abs() < px(4.0) {
             return;
         }
-        let frame = 1.0 / self.project.fps;
-        if let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id) {
-            let (edge, time) = if left {
-                let time = at.min((cue.end - frame).max(0.0));
-                (&mut cue.start, time)
+        if let Some(index) = self.project.cues.iter().position(|cue| cue.id == id) {
+            let cue = &self.project.cues[index];
+            let time = if self.project.frames.starts().is_empty() {
+                let frame = 1.0 / self.project.fps;
+                if left {
+                    at.min((cue.end - frame).max(0.0))
+                } else {
+                    at.max(cue.start + frame)
+                }
+            } else if left {
+                at.min(
+                    self.project
+                        .frame_time(self.project.frame(cue.end).saturating_sub(1)),
+                )
             } else {
-                let time = at.max(cue.start + frame);
-                (&mut cue.end, time)
+                at.max(
+                    self.project
+                        .frame_time(self.project.frame(cue.start).saturating_add(1)),
+                )
             };
+            let cue = &mut self.project.cues[index];
+            let edge = if left { &mut cue.start } else { &mut cue.end };
             if *edge != time {
                 *edge = time;
                 self.audio_timeline.drag = Some(BoundaryDrag {

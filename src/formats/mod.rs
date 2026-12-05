@@ -575,10 +575,21 @@ mod tests {
         let mut exported = Vec::new();
         encode(&project, Format::Ass, &mut exported).unwrap();
         assert!(
-            String::from_utf8(exported)
+            std::str::from_utf8(&exported)
                 .unwrap()
                 .contains("Dialogue: 0,00:00:01.01,00:00:02.30,")
         );
+
+        let mut imported = decode(Format::Ass, std::str::from_utf8(&exported).unwrap())
+            .unwrap()
+            .0;
+        imported.cues[0].start = 1.006;
+        imported.cues[0].end = 2.304;
+        let mut preview = Vec::new();
+        write_preview(&imported, &mut preview).unwrap();
+        assert!(String::from_utf8(preview).unwrap().lines().any(|line| {
+            line.starts_with("Dialogue:") && line.contains(",00:00:01.00,00:00:02.31,")
+        }));
     }
 
     #[test]

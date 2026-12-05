@@ -286,9 +286,11 @@ impl Editor {
             return;
         };
         let playing = self.clock.is_some();
+        self.indexing_frames = self.project.frames.starts().is_empty();
         self.media = Some(Media::open(
             path,
             self.info.as_ref().and_then(|info| info.selected_audio),
+            self.indexing_frames,
         ));
         self.waveform = Default::default();
         self.audio_timeline.reset(window);

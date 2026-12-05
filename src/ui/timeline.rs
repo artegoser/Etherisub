@@ -14,7 +14,7 @@ use super::scrolling::THUMB_TARGET;
 use super::theme::{Palette, mix, palette, radii};
 use super::{Editor, MONO, icon_button};
 use crate::model::vector::PathKeyframe;
-use crate::model::{Cue, Keyframe, Project, Property, Track, Value};
+use crate::model::{Cue, FrameGrid, Keyframe, Project, Property, Track, Value};
 
 pub(super) const GUTTER: f32 = 126.0;
 pub(super) const RULER_HEIGHT: f32 = 30.0;
@@ -513,16 +513,29 @@ impl ClipPlacement {
         snap: bool,
     ) {
         let (start, end) = (self.start, self.end);
-        let interval = 1.0 / project.fps;
-        let min_length = interval.min(end - start);
-        let delta = (raw_delta / interval).round() * interval;
-        (self.start, self.end) = match edge {
-            -1 => ((start + delta).clamp(0.0, end - min_length), end),
-            1 => (start, (end + delta).max(start + min_length)),
-            _ => {
-                let next_start = (start + delta).max(0.0);
-                (next_start, end + (next_start - start))
+        (self.start, self.end) = if project.frames.starts().is_empty() {
+            let interval = 1.0 / project.fps;
+            let min_length = interval.min(end - start);
+            let delta = (raw_delta / interval).round() * interval;
+            match edge {
+                -1 => ((start + delta).clamp(0.0, end - min_length), end),
+                1 => (start, (end + delta).max(start + min_length)),
+                _ => {
+                    let next_start = (start + delta).max(0.0);
+                    (next_start, end + (next_start - start))
+                }
             }
+        } else {
+            let first = project.frame(start);
+            let last = project.frame(end).max(first.saturating_add(1));
+            let from = project.frame(project.snap(start + raw_delta));
+            let to = project.frame(project.snap(end + raw_delta));
+            let (first, last) = match edge {
+                -1 => (from.min(last - 1), last),
+                1 => (first, to.max(first.saturating_add(1))),
+                _ => (from, from.saturating_add(last - first)),
+            };
+            (project.frame_time(first), project.frame_time(last))
         };
         if edge == 0
             && let Some(other) = project.cue_layer_swap(id, self.layer, self.start, self.end)
@@ -534,8 +547,7 @@ impl ClipPlacement {
             self.swap_cue = Some(other);
             return;
         }
-        // Imported cues can end between project frames. A real pointer move
-        // can reach their edges before it advances by a whole frame.
+        // Compare unsnapped pointer positions so nearby edges remain reachable.
         if snap && raw_delta.abs() > 1e-8 {
             self.snap_to_edges(
                 project,
@@ -551,9 +563,16 @@ impl ClipPlacement {
     fn snap_to_edges(&mut self, project: &Project, axis: Axis, id: u64, edge: i8, raw: [f64; 2]) {
         let tolerance = (CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
         let length = self.end - self.start;
+        let frame_length = project
+            .frame(self.end)
+            .saturating_sub(project.frame(self.start));
+        let indexed = !project.frames.starts().is_empty();
         let mut closest = tolerance;
         for cue in project.cues.iter().filter(|cue| cue.id != id) {
-            for time in [cue.start, cue.end] {
+            for mut time in [cue.start, cue.end] {
+                if indexed {
+                    time = project.snap(time);
+                }
                 if !(axis.view.start..=axis.view.end()).contains(&time) {
                     continue;
                 }
@@ -568,6 +587,16 @@ impl ClipPlacement {
                     let (start, end) = match edge {
                         -1 => (time, self.end),
                         1 => (self.start, time),
+                        _ if indexed => {
+                            let frame = project.frame(time);
+                            if left {
+                                (time, project.frame_time(frame.saturating_add(frame_length)))
+                            } else if let Some(first) = frame.checked_sub(frame_length) {
+                                (project.frame_time(first), time)
+                            } else {
+                                continue;
+                            }
+                        }
                         _ if left => (time, time + length),
                         _ => (time - length, time),
                     };
@@ -583,6 +612,30 @@ impl ClipPlacement {
             }
         }
     }
+}
+
+fn retime_key(
+    project: &Project,
+    cue: &Cue,
+    at: f64,
+    previous: Option<f64>,
+    next: Option<f64>,
+    separation: f64,
+) -> Option<f64> {
+    if project.frames.starts().is_empty() {
+        let first = previous.map_or(cue.start, |time| cue.start + time + separation);
+        let last = next.map_or(cue.end, |time| cue.end.min(cue.start + time - separation));
+        return (first <= last).then(|| project.snap(at).clamp(first, last));
+    }
+    let first = previous.map_or_else(
+        || project.frame(cue.start),
+        |time| project.frame(cue.start + time).saturating_add(1),
+    );
+    let last = project.frame(cue.end);
+    let last = next.map_or(last, |time| {
+        last.min(project.frame(cue.start + time).saturating_sub(1))
+    });
+    project.snap_between(at, first, last)
 }
 
 #[derive(Clone, Copy)]
@@ -1006,10 +1059,39 @@ fn paint_layer_header(
     );
 }
 
-fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
+fn visible_frame_ticks(axis: Axis, frames: &FrameGrid, fps: f64) -> Option<&[f64]> {
+    let starts = frames.starts();
+    if starts.is_empty() || axis.width() / (axis.view.span * fps) < 8.0 {
+        return None;
+    }
+    let first = starts.partition_point(|&time| time < axis.view.start);
+    let last = starts.partition_point(|&time| time <= axis.view.end());
+    Some(&starts[first..last])
+}
+
+fn ruler(axis: Axis, frames: &FrameGrid, fps: f64, window: &mut Window, cx: &mut App) {
     let p = palette(cx);
-    let scale = TickScale::new(axis);
-    for (time, major) in scale.ticks(axis.view) {
+    let detailed = visible_frame_ticks(axis, frames, fps);
+    let scale = if detailed.is_some() {
+        TickScale {
+            seconds: 0.001,
+            divisions: 1,
+        }
+    } else {
+        TickScale::new(axis)
+    };
+    let stride = (78.0 * axis.view.span * fps / axis.width()).ceil().max(1.0) as u64;
+    let mut next_label = axis.start_x();
+    let frame_ticks = detailed.into_iter().flatten().map(|&time| {
+        let x = axis.x(time);
+        let major = frames.frame_at(time, fps).is_multiple_of(stride) && x >= next_label;
+        if major {
+            next_label = x + px(78.0);
+        }
+        (time, major)
+    });
+    let time_ticks = scale.ticks(axis.view).take_while(|_| detailed.is_none());
+    for (time, major) in frame_ticks.chain(time_ticks) {
         let x = axis.x(time);
         let y = axis.y(if major {
             RULER_HEIGHT - 10.0
@@ -1042,11 +1124,14 @@ fn ruler(axis: Axis, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn grid(axis: Axis, window: &mut Window, p: Palette) {
-    for (time, _) in TickScale::new(axis)
+fn grid(axis: Axis, frames: &FrameGrid, fps: f64, window: &mut Window, p: Palette) {
+    let detailed = visible_frame_ticks(axis, frames, fps);
+    let time_ticks = TickScale::new(axis)
         .ticks(axis.view)
         .filter(|(_, major)| *major)
-    {
+        .take_while(|_| detailed.is_none())
+        .map(|(time, _)| time);
+    for time in detailed.into_iter().flatten().copied().chain(time_ticks) {
         let x = axis.x(time);
         pixel_line(
             window,
@@ -1334,6 +1419,8 @@ impl Editor {
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
         let time = self.displayed_playhead();
+        let frames = self.project.frames.clone();
+        let fps = self.project.fps;
         div()
             .relative()
             .h(px(RULER_HEIGHT))
@@ -1358,7 +1445,7 @@ impl Editor {
                                 bounds: axis.audio_rect(),
                             }),
                             |window| {
-                                ruler(axis, window, cx);
+                                ruler(axis, &frames, fps, window, cx);
                                 playhead(axis, time, 0.0, window, p);
                             },
                         );
@@ -1510,6 +1597,7 @@ impl Editor {
         let editing_row = rename.as_ref().map(|(index, _, _)| *index);
         let view = self.view;
         let time = self.displayed_playhead();
+        let frames = self.project.frames.clone();
         let selected = self.cue().cloned();
         let trim_clip = selected
             .as_ref()
@@ -1793,7 +1881,7 @@ impl Editor {
                                         bounds: axis.audio_rect(),
                                     }),
                                     |window| {
-                                        grid(axis, window, p);
+                                        grid(axis, &frames, fps, window, p);
                                         for row in first_row..last_row {
                                             let y = axis.y((row + 1) as f32 * lane);
                                             pixel_line(
@@ -1930,11 +2018,8 @@ impl Editor {
                                                         && (axis.start_x()..=axis.end_x())
                                                             .contains(&x)
                                                     {
-                                                        let at_frame =
-                                                            current_frame.is_some_and(|frame| {
-                                                                (at * fps + 1e-7).floor() as u64
-                                                                    == frame
-                                                            });
+                                                        let at_frame = current_frame
+                                                            == Some(frames.frame_at(at, fps));
                                                         let focused =
                                                             track == property && key == Some(index);
                                                         diamond(
@@ -1959,7 +2044,7 @@ impl Editor {
                                                     && (axis.start_x()..=axis.end_x()).contains(&x)
                                                 {
                                                     let active = current_frame
-                                                        == Some((at * fps + 1e-7).floor() as u64);
+                                                        == Some(frames.frame_at(at, fps));
                                                     diamond(
                                                         window,
                                                         point(x, y),
@@ -2663,10 +2748,10 @@ impl Editor {
                 at: original,
                 press,
             } => {
-                let Some(cue) = self.cue_mut().filter(|cue| cue.id == id) else {
+                let Some(cue) = self.cue().filter(|cue| cue.id == id) else {
                     return;
                 };
-                let Some(shape) = cue.shape.as_mut() else {
+                let Some(shape) = cue.shape.as_ref() else {
                     return;
                 };
                 let Some(key) = shape.keys.get(index) else {
@@ -2675,21 +2760,19 @@ impl Editor {
                 if key.at == original && (position.x - press).abs() < px(4.0) {
                     return;
                 }
-                let earliest = index
-                    .checked_sub(1)
-                    .map_or(0.0, |i| shape.keys[i].at + interval);
-                let latest = shape
-                    .keys
-                    .get(index + 1)
-                    .map_or(cue.end - cue.start, |next| next.at - interval);
-                if earliest <= latest {
-                    let local = (time - cue.start).clamp(earliest, latest);
-                    if local != key.at {
-                        shape.retime_key(index, local);
-                        let time = cue.start + local;
-                        self.seek(time, window, cx);
-                        self.note_change(cx);
-                    }
+                let previous = index.checked_sub(1).map(|i| shape.keys[i].at);
+                let next = shape.keys.get(index + 1).map(|key| key.at);
+                let destination = retime_key(&self.project, cue, at, previous, next, interval);
+                if let Some(destination) = destination.filter(|&to| to - cue.start != key.at) {
+                    let local = destination - cue.start;
+                    self.cue_mut()
+                        .unwrap()
+                        .shape
+                        .as_mut()
+                        .unwrap()
+                        .retime_key(index, local);
+                    self.seek(destination, window, cx);
+                    self.note_change(cx);
                 }
             }
             TimelineDrag::Key {
@@ -2709,24 +2792,19 @@ impl Editor {
                         time_only,
                     });
                 }
-                let Some(cue) = self.cue_mut() else {
+                let Some(cue) = self.cue() else {
                     return;
                 };
-                let start = cue.start;
-                let local = time - start;
-                let duration = cue.end - start;
-                let track = cue.track_mut(property);
-                let left = index
-                    .checked_sub(1)
-                    .map_or(0.0, |i| track.keys[i].at + 0.00002);
-                let right = track
-                    .keys
-                    .get(index + 1)
-                    .map_or(duration, |key| duration.min(key.at - 0.00002));
-                if left > right {
+                let Some(track) = cue.tracks.get(&property) else {
                     return;
-                }
-                let to = local.clamp(left, right);
+                };
+                let previous = index.checked_sub(1).map(|i| track.keys[i].at);
+                let next = track.keys.get(index + 1).map(|key| key.at);
+                let Some(to) = retime_key(&self.project, cue, at, previous, next, 0.00002) else {
+                    return;
+                };
+                let to = to - cue.start;
+                let track = self.cue_mut().unwrap().track_mut(property);
                 track.keys[index].at = to;
                 if !time_only && !property.is_color() {
                     track.set_key_value(index, Value::Scalar(range.value(axis, position.y)));
@@ -2773,7 +2851,10 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Axis, ClipPlacement, GUTTER, Project, TickScale, View, cue_columns};
+    use super::{
+        Axis, ClipPlacement, FrameGrid, GUTTER, Project, TickScale, View, cue_columns,
+        visible_frame_ticks,
+    };
     use gpui::{Bounds, point, px, size};
 
     #[test]
@@ -2927,6 +3008,60 @@ mod tests {
         };
         assert_eq!(fractional.label(0.025).as_ref(), "0.025s");
         assert_eq!(fractional.label(60.025).as_ref(), "01:00.025");
+    }
+
+    #[test]
+    fn fine_ruler_draws_actual_variable_frame_starts() {
+        let frames = FrameGrid::new(vec![0.0, 0.032, 0.087, 0.135], 0.205, 24.0);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(30.0)));
+        let fine = Axis::new(
+            View {
+                start: 0.04,
+                span: 0.13,
+            },
+            bounds,
+        );
+        assert_eq!(
+            visible_frame_ticks(fine, &frames, 24.0),
+            Some(&[0.087, 0.135][..])
+        );
+        let coarse = Axis::new(
+            View {
+                start: 0.0,
+                span: 25.0,
+            },
+            bounds,
+        );
+        assert_eq!(visible_frame_ticks(coarse, &frames, 24.0), None);
+    }
+
+    #[test]
+    fn clip_moves_keep_their_frame_count_with_variable_intervals() {
+        let mut project = Project {
+            frames: FrameGrid::new(vec![0.0, 0.020, 0.070, 0.100, 0.180], 0.220, 24.0),
+            ..Project::default()
+        };
+        let id = project.add(0.0, 0.070, "Two frames");
+        let axis = Axis::new(
+            View {
+                start: 0.0,
+                span: 0.25,
+            },
+            Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(200.0))),
+        );
+        let mut moved = ClipPlacement {
+            start: 0.0,
+            end: 0.070,
+            layer: 0,
+            allowed: true,
+            swap_cue: None,
+            new_layer: None,
+            snap: None,
+        };
+        moved.retime(&project, axis, id, 0, 0.064, false);
+        assert_eq!((moved.start, moved.end), (0.070, 0.180));
+        moved.retime(&project, axis, id, 1, -0.10, false);
+        assert_eq!((moved.start, moved.end), (0.070, 0.100));
     }
 
     #[test]
