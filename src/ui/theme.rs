@@ -348,7 +348,7 @@ impl ThemeStyle {
         theme.colors.primary_hover = rgb(mix(p.accent, p.panel, 8)).into();
         theme.colors.primary_active = rgb(mix(p.accent, p.panel, 14)).into();
         theme.colors.ring = rgb(p.accent).into();
-        theme.colors.caret = rgb(p.accent).into();
+        theme.colors.caret = rgb(p.text).into();
         theme.colors.selection = rgb(p.input_selection()).into();
         theme.colors.drag_border = rgb(p.accent).into();
         theme.colors.popover = rgb(p.panel).into();

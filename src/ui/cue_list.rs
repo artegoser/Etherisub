@@ -2,7 +2,7 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Sizable,
+    Sizable, Size as ControlSize, StyleSized,
     input::{Enter, Escape, Input, InputEvent, InputState},
 };
 
@@ -580,7 +580,11 @@ fn cue_edit_field(
                 })
                 .child(
                     Input::new(&input)
-                        .small()
+                        // The component's large size uses a full-height caret.
+                        .large()
+                        .input_px(ControlSize::Small)
+                        .input_py(ControlSize::Small)
+                        .input_text_size(ControlSize::Small)
                         .w_full()
                         .max_h(viewport.size.height)
                         .min_h(px(25.0).min(viewport.size.height))
