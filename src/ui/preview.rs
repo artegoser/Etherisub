@@ -539,7 +539,14 @@ impl Editor {
                 && !scrubbing
                 && self.preview_drag.is_none()
                 && self.vector_gesture.is_none();
-            renderer.request(snapshot, time, self.preview_dimensions(), invert, pick);
+            renderer.request(
+                snapshot,
+                time,
+                self.preview_dimensions(),
+                invert,
+                pick,
+                pick && self.preview_tool == Tool::Split,
+            );
             renderer.prefetch(upcoming, self.preview_dimensions());
             let completed_preview = timed && renderer.video_ready(sync);
             let dropped =
@@ -1471,14 +1478,13 @@ impl Editor {
                     cue.id,
                 )
             })?;
-        let ink = CaptionInk::measure(
-            &renderer,
-            Some(&(cue.id, cue.text.clone().into())),
-            frame,
-            self.preview_sync(),
-        );
-        let (layout, _) = self.caption_layout(cue, ink.as_ref(), window);
-        let (byte, caret, height) = layout.split_hit(position)?;
+        let sync = self.preview_sync();
+        let (byte, caret, height) = if renderer.has_rendered_text(sync) {
+            renderer.split_hit(cue, frame, position, sync)?
+        } else {
+            let (layout, _) = self.caption_layout(cue, None, window);
+            layout.split_hit(position)?
+        };
         self.project.split_point(cue, byte).ok()?;
         Some(SplitTarget {
             cue: cue.id,

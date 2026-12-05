@@ -905,6 +905,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_cue_list_edit(false, window, cx);
         self.finish_inline(false, window, cx);
         match self.project.split_cue(id, caret) {
             Ok(new_id) => {
@@ -913,6 +914,28 @@ impl Editor {
             }
             Err(error) => self.report(error, cx),
         }
+    }
+
+    fn split_at_caret(
+        &mut self,
+        id: u64,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use unicode_segmentation::UnicodeSegmentation;
+        self.finish_cue_list_edit(false, window, cx);
+        let Some(cue) = self.project.cues.iter().find(|cue| cue.id == id) else {
+            return;
+        };
+        let boundary = cue
+            .text
+            .grapheme_indices(true)
+            .map(|(byte, _)| byte)
+            .chain(std::iter::once(cue.text.len()))
+            .min_by_key(|&byte| byte.abs_diff(caret))
+            .unwrap_or(0);
+        self.split_cue(id, Some(boundary), window, cx);
     }
 
     fn adjacent_cue(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {

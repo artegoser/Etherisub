@@ -6,7 +6,7 @@ use std::{
 use gpui::{Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window, point, size};
 
 use crate::libass::{self, has_ink};
-use crate::model::Project;
+use crate::model::{Cue, Project};
 use crate::subtitle_tracks::Font;
 
 pub(super) use crate::libass::cue_changes_over_time as changes_over_time;
@@ -41,6 +41,7 @@ struct Scene {
     dimensions: (u32, u32),
     invert: bool,
     pick: bool,
+    split: bool,
 }
 
 impl Scene {
@@ -72,6 +73,7 @@ struct Frame {
     raster: Option<Arc<Raster>>,
     inverted: Option<Arc<RenderImage>>,
     available: bool,
+    cuts: Option<Arc<Vec<libass::split::CueLines>>>,
 }
 
 pub(super) struct VideoPresentation {
@@ -214,6 +216,7 @@ impl Renderer {
         dimensions: (u32, u32),
         invert: bool,
         pick: bool,
+        split: bool,
     ) {
         let time = if project.cues.is_empty() { 0.0 } else { time };
         let scene = Scene {
@@ -222,6 +225,7 @@ impl Renderer {
             dimensions,
             invert,
             pick,
+            split,
         };
         if self.latest.as_deref() == Some(&scene) {
             return;
@@ -240,6 +244,7 @@ impl Renderer {
                     dimensions,
                     invert: false,
                     pick: false,
+                    split: false,
                 })
             })
             .collect();
@@ -250,6 +255,7 @@ impl Renderer {
         self.frame.iter().chain(&self.prefetched).find(|frame| {
             frame.epoch == self.epoch
                 && (!pick || !scene.pick || frame.scene.pick)
+                && (!pick || !scene.split || frame.scene.split)
                 && frame.scene.same_overlay(scene)
         })
     }
@@ -306,6 +312,7 @@ impl Renderer {
                             || old.raster.as_ref().map(|raster| raster.image.id)
                                 != frame.raster.as_ref().map(|raster| raster.image.id)
                             || old.inverted != frame.inverted
+                            || old.scene.split != frame.scene.split
                     });
                 if let Some(old) = self.frame.replace(frame) {
                     self.release_frame(old, window);
@@ -558,6 +565,61 @@ impl Renderer {
             .collect()
     }
 
+    pub fn split_hit(
+        &self,
+        cue: &Cue,
+        frame: Bounds<Pixels>,
+        position: Point<Pixels>,
+        sync: Sync,
+    ) -> Option<(usize, Point<Pixels>, Pixels)> {
+        let rendered = self.geometry_frame(sync)?;
+        let source = rendered
+            .scene
+            .project
+            .cues
+            .iter()
+            .find(|source| source.id == cue.id)?;
+        if source.text != cue.text {
+            return None;
+        }
+        let dimensions = rendered.scene.dimensions;
+        let cuts = rendered
+            .cuts
+            .as_ref()?
+            .iter()
+            .find(|cuts| cuts.id == cue.id)?;
+        let (row, bounds) = cuts
+            .lines
+            .iter()
+            .filter_map(|row| {
+                let [left, top, right, bottom] = row.bounds;
+                let bounds =
+                    display_bounds(frame, dimensions, [left, top, right - left, bottom - top]);
+                bounds
+                    .dilate(gpui::px(4.0))
+                    .contains(&position)
+                    .then_some((row, bounds))
+            })
+            .min_by_key(|(_, bounds)| (bounds.center().y - position.y).abs())?;
+        let (byte, x) = row
+            .stops
+            .iter()
+            .map(|(byte, x)| {
+                (
+                    *byte,
+                    frame.left() + frame.size.width * (*x / dimensions.0 as f32),
+                )
+            })
+            .min_by_key(|(_, x)| (*x - position.x).abs())?;
+        let height = bounds.size.height + gpui::px(4.0);
+        Some((byte, point(x, bounds.center().y - height * 0.5), height))
+    }
+
+    pub fn has_rendered_text(&self, sync: Sync) -> bool {
+        self.geometry_frame(sync)
+            .is_some_and(|frame| frame.available)
+    }
+
     pub fn pick(&self, frame: Bounds<Pixels>, position: Point<Pixels>, sync: Sync) -> Option<u64> {
         let raster = self.geometry_frame(sync)?.raster.as_deref()?;
         let (width, height) = raster.dimensions;
@@ -607,10 +669,28 @@ impl Worker {
     fn render(&mut self, epoch: u64, scene: Arc<Scene>) -> Frame {
         let available = self.rasterize(&scene);
         let invert = scene.invert;
+        let cuts = if scene.split && available {
+            self.ass.as_ref().and_then(|ass| {
+                let reference = ass.overlay()?;
+                if self.picker.is_none() {
+                    self.picker = ass.fork().ok();
+                }
+                Some(Arc::new(libass::split::measure(
+                    self.picker.as_mut()?,
+                    &scene.project,
+                    scene.time,
+                    scene.dimensions,
+                    reference,
+                )))
+            })
+        } else {
+            None
+        };
         Frame {
             epoch,
             scene,
             available,
+            cuts,
             raster: available.then(|| self.raster.clone()).flatten(),
             inverted: (available && invert)
                 .then(|| self.inverted.clone())
@@ -783,6 +863,7 @@ mod tests {
                 dimensions: (640, 360),
                 invert: false,
                 pick: false,
+                split: false,
             })
         };
         let frame = |scene| Frame {
@@ -791,6 +872,7 @@ mod tests {
             raster: None,
             inverted: None,
             available: true,
+            cuts: None,
         };
         let mut renderer = Renderer::new();
         renderer.frame = Some(frame(scene(1.0, "Previous caption", "")));
@@ -818,6 +900,7 @@ mod tests {
                 dimensions: (640, 360),
                 invert: false,
                 pick: false,
+                split: false,
             })
         };
         let rendered = |scene, ink| Frame {
@@ -834,6 +917,7 @@ mod tests {
             })),
             inverted: None,
             available: true,
+            cuts: None,
         };
         let mut renderer = Renderer::new();
         let old = scene(1.0, "Caption");
@@ -911,6 +995,7 @@ mod tests {
                 dimensions: (640, 360),
                 invert: false,
                 pick: false,
+                split: false,
             })
         };
         let old_scene = scene(Some(1));
@@ -920,6 +1005,7 @@ mod tests {
             raster: None,
             inverted: None,
             available: true,
+            cuts: None,
         };
         let overlay = libass::Overlay {
             bgra: vec![255; 4],
@@ -944,6 +1030,7 @@ mod tests {
             })),
             inverted: None,
             available: true,
+            cuts: None,
         });
 
         renderer.latest = Some(scene(Some(2)));

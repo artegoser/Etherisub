@@ -9,6 +9,8 @@ use libloading::Library;
 use crate::formats;
 use crate::model::{AssDocument, AssLine, Project, Value};
 
+pub(crate) mod split;
+
 #[repr(C)]
 struct Image {
     width: c_int,
@@ -171,11 +173,16 @@ impl Renderer {
         Ok(renderer)
     }
 
-    pub fn render(
+    pub fn render(&mut self, project: &Project, time: f64, dimensions: (u32, u32)) -> Result<bool> {
+        self.render_inspecting(project, time, dimensions, |_| {})
+    }
+
+    fn render_inspecting(
         &mut self,
         project: &Project,
         time: f64,
         (width, height): (u32, u32),
+        inspect: impl FnOnce(*const Image),
     ) -> Result<bool> {
         let dims = (width as i32, height as i32);
         if width == 0 || height == 0 || project.cues.is_empty() {
@@ -215,6 +222,7 @@ impl Renderer {
                 timestamp,
                 &mut change,
             );
+            inspect(image);
             // A gap clears our texture without advancing the libass frame cache.
             if resize || changed || change != 0 || (self.overlay.is_none() && !image.is_null()) {
                 self.overlay = composite(image, dims, self.track_coverage);

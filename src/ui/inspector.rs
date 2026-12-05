@@ -958,6 +958,7 @@ impl Editor {
 
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let id = cue.id;
         let content = if let Some(shape) = &cue.shape {
             section(shape.kind.label(), p)
                 .child(
@@ -993,6 +994,17 @@ impl Editor {
                     .key_context("SubtitleCaption")
                     .on_action(|_: &FocusNextField, window, _| window.focus_next())
                     .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())
+                    .when(
+                        self.preview_tool == super::vector_preview::Tool::Split,
+                        |field| {
+                            super::text_input::split_on_input_click(
+                                field,
+                                self.inspector.field(Field::Text),
+                                cx.entity().downgrade(),
+                                id,
+                            )
+                        },
+                    )
                     .child(self.inspector.input(Field::Text).h(px(100.0))),
                 )
         };

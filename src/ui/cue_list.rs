@@ -5,9 +5,10 @@ use gpui_component::{
     Sizable, Size as ControlSize, StyleSized,
     input::{Enter, Escape, Input, InputEvent, InputState},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::scrolling::THUMB_TARGET;
-use super::text_input::unicode_word_selection;
+use super::text_input::{split_on_input_click, unicode_word_selection};
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, Tab, icon};
 use crate::formats::ass_drawing;
@@ -344,6 +345,7 @@ impl Editor {
                 )
             })
             .when(!indexes.is_empty(), |element| {
+                let split = self.preview_tool == super::vector_preview::Tool::Split;
                 let editor = cx.entity().downgrade();
                 let scrolling = editor.clone();
                 let manual_scroll = move |cx: &mut App| {
@@ -364,6 +366,7 @@ impl Editor {
                                 speaker,
                                 text,
                                 issues,
+                                search_text,
                                 ..
                             } = &rows[indexes[i]];
                             let id = *id;
@@ -409,7 +412,7 @@ impl Editor {
                                         editor.open_cue_menu(id, event.position, window, cx);
                                     });
                                 })
-                                .when(edit.is_none(), |row| {
+                                .when(edit.is_none() && !split, |row| {
                                     row.on_click(move |event, window, cx| {
                                         let _ = editor.update(cx, |editor, cx| {
                                             if event.click_count() > 1
@@ -447,7 +450,17 @@ impl Editor {
                                 ))
                                 .child(div().flex_1().min_w_0().map(|cell| {
                                     if let Some((_, input)) = edit {
-                                        cell.child(cue_edit_field(input.clone(), text_editor, p))
+                                        cell.child(cue_edit_field(
+                                            input.clone(),
+                                            text_editor,
+                                            p,
+                                            split.then_some(id),
+                                        ))
+                                    } else if split
+                                        && *readable_chars > 1
+                                        && text.as_ref() == search_text.replace('\n', " ")
+                                    {
+                                        split_text_cell(cell, id, text.clone(), text_editor)
                                     } else {
                                         cell.truncate().child(text.clone())
                                     }
@@ -563,6 +576,7 @@ fn cue_edit_field(
     input: Entity<InputState>,
     editor: WeakEntity<Editor>,
     p: Palette,
+    split: Option<u64>,
 ) -> impl IntoElement {
     let commit = editor.clone();
     canvas(
@@ -572,6 +586,9 @@ fn cue_edit_field(
                 return;
             }
             let mut field = unicode_word_selection(div(), &input)
+                .when_some(split, |field, cue| {
+                    split_on_input_click(field, &input, editor.clone(), cue)
+                })
                 .w(cell.size.width)
                 .max_h(viewport.size.height)
                 .flex()
@@ -624,6 +641,39 @@ fn cue_edit_field(
     )
     .w_full()
     .h(px(CUE_ROW_HEIGHT - 1.0))
+}
+
+fn split_text_cell(cell: Div, cue: u64, text: SharedString, editor: WeakEntity<Editor>) -> Div {
+    let styled = StyledText::new(text.clone());
+    let layout = styled.layout().clone();
+    cell.truncate()
+        .cursor(CursorStyle::Crosshair)
+        .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+            if event.click_count != 1 || event.modifiers != Modifiers::default() {
+                return;
+            }
+            let Ok(index) = layout.index_for_position(event.position) else {
+                return;
+            };
+            let mut boundaries = text.grapheme_indices(true).map(|(byte, _)| byte);
+            let Some(left) = boundaries.by_ref().take_while(|&byte| byte <= index).last() else {
+                return;
+            };
+            let right = left + text[left..].graphemes(true).next().map_or(0, str::len);
+            let Some(caret) = [left, right]
+                .into_iter()
+                .filter_map(|byte| layout.position_for_index(byte).map(|point| (byte, point)))
+                .min_by_key(|(_, point)| (event.position.x - point.x).abs())
+                .map(|(byte, _)| byte)
+            else {
+                return;
+            };
+            let _ = editor.update(cx, |editor, cx| {
+                editor.split_at_caret(cue, caret, window, cx)
+            });
+            cx.stop_propagation();
+        })
+        .child(styled)
 }
 
 fn reading_speed_cell(

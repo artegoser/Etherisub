@@ -1,8 +1,35 @@
 use std::ops::Range;
 
-use gpui::{Entity, EntityInputHandler, Focusable, InteractiveElement, MouseButton};
+use gpui::{
+    Entity, EntityInputHandler, Focusable, InteractiveElement, Modifiers, MouseButton, WeakEntity,
+};
 use gpui_component::input::{InputState, RopeExt, SelectToNextWordEnd};
 use unicode_segmentation::UnicodeSegmentation;
+
+use super::Editor;
+
+pub(super) fn split_on_input_click<E: InteractiveElement>(
+    field: E,
+    input: &Entity<InputState>,
+    editor: WeakEntity<Editor>,
+    cue: u64,
+) -> E {
+    let input = input.clone();
+    field.on_mouse_up(MouseButton::Left, move |event, window, cx| {
+        if event.click_count != 1 || event.modifiers != Modifiers::default() {
+            return;
+        }
+        let state = input.read(cx);
+        if !state.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let caret = state.cursor();
+        let _ = editor.update(cx, |editor, cx| {
+            editor.split_at_caret(cue, caret, window, cx)
+        });
+        cx.stop_propagation();
+    })
+}
 
 pub(super) fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
     text.unicode_word_indices()
