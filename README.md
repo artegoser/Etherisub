@@ -21,7 +21,7 @@
 
 ## Build from source
 
-You’ll need stable Rust, FFmpeg development libraries, and libass. Platform setup is in the [release workflow](.github/workflows/release.yml).
+You’ll need stable Rust, FFmpeg development libraries, and libass.
 
 ```sh
 cargo build --release --locked
@@ -34,4 +34,5 @@ Etherisub is licensed under the [GNU Affero General Public License v3.0](LICENSE
 ## Credits
 
 Footage on screenshot is from <a href="https://studio.blender.org/projects/spring/">Spring © Blender Foundation</a> under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+
 Toolbar icons are from [Tabler Icons](assets/tabler/LICENSE).
