@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+dir=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+# Keep the host's VA-API, graphics, and font libraries ahead of the portable fallbacks.
+# The loader expands $LIB for the host's multiarch layout.
+host_libs='/$LIB:/usr/$LIB:/lib64:/usr/lib64:/lib:/usr/lib'
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$host_libs:$dir/lib"
+exec "$dir/etherisub" "$@"

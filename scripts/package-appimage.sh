@@ -27,14 +27,7 @@ for library in "$portable"/lib/*; do
     install -m 644 "$library" "$appdir/lib/"
 done
 
-cat > "$appdir/AppRun" <<'APP_RUN'
-#!/bin/sh
-set -eu
-dir=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
-export LD_LIBRARY_PATH="$dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$dir/etherisub" "$@"
-APP_RUN
-chmod +x "$appdir/AppRun"
+install -m 755 scripts/appimage-launcher "$appdir/AppRun"
 
 cat > "$appdir/etherisub.desktop" <<'DESKTOP'
 [Desktop Entry]
