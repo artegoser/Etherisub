@@ -40,6 +40,7 @@ editor="$PWD/target/debug/etherisub"
 ffmpeg -v error -ss 296 -i "$source_file" -t 38 -vf 'scale=1920:804,fps=24' \
     -c:v libx264 -preset fast -crf 18 -c:a aac -ac 2 \
     -metadata:s:a:0 title=Soundtrack -metadata:s:a:0 language=zxx "$work/Spring.mkv"
+# The fixture defines all demo captions, styles, keyframes, and the playhead.
 python3 "$helper" project "$work/Spring.json"
 "$editor" convert "$work/Spring.json" "$work/Spring.ether"
 

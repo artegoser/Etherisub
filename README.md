@@ -37,7 +37,8 @@ On Linux, this uses Mutter, PipeWire, WirePlumber, FFmpeg, GStreamer with its Pi
 ./scripts/update-readme-screenshot.sh
 ```
 
-The script caches the open movie under `target/`, builds Etherisub, and captures the demo in a private desktop session, and frames the image for the README.
+The script caches the film under `target/`, builds Etherisub, and captures the demo in a private desktop session. It adds the rounded corners and screen-colored glow automatically.
+The captions, keyframes, and capture time are defined in the [demo fixture](scripts/readme-screenshot.py).
 
 </details>
 

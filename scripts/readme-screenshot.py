@@ -1,13 +1,16 @@
 """Sample project and capture helper for update-readme-screenshot.sh."""
 
 import json
-from math import pi
+from math import hypot, pi
 from pathlib import Path
 import sys
 import time
 
 
 def write_project(path):
+    # Times below are seconds relative to the Spring excerpt.
+    playhead = 18.0
+
     def track(value, *keys):
         return {"value": value, "keys": [{"at": at, "value": v} for at, v in keys]}
 
@@ -73,7 +76,7 @@ def write_project(path):
 
     path.write_text(json.dumps({
         "version": 1, "width": 1920, "height": 804, "fps": 24.0,
-        "media": "Spring.mkv", "playhead": 18.0, "cues": cues,
+        "media": "Spring.mkv", "playhead": playhead, "cues": cues,
         "layers": {"2": "Titles", "1": "Motion graphics", "0": "Captions"},
         "speakers": ["Narrator", "Ambience"],
     }), encoding="utf-8")
@@ -146,7 +149,7 @@ def frame(source, destination):
 
     screenshot = cairo.ImageSurface.create_from_png(str(source))
     width, height = screenshot.get_width(), screenshot.get_height()
-    inset = 52
+    inset = 54
     outer_width, outer_height = width + inset * 2, height + inset * 2
     canvas = cairo.ImageSurface(cairo.FORMAT_ARGB32, outer_width, outer_height)
     ctx = cairo.Context(canvas)
@@ -162,30 +165,75 @@ def frame(source, destination):
             ctx.arc(cx, cy, radius, angle * pi, (angle + 0.5) * pi)
         ctx.close_path()
 
-    rounded_rect(0, 0, outer_width, outer_height, 24)
-    ctx.clip()
-    gradient = cairo.LinearGradient(0, 0, outer_width, outer_height)
-    gradient.add_color_stop_rgb(0, 0.08, 0.20, 0.25)
-    gradient.add_color_stop_rgb(0.54, 0.11, 0.14, 0.20)
-    gradient.add_color_stop_rgb(1, 0.22, 0.15, 0.16)
-    ctx.set_source(gradient)
+    # Sample actual screen colors, favoring colorful pixels over dark chrome.
+    pixels = screenshot.get_data()
+    stride, order = screenshot.get_stride(), sys.byteorder
+
+    def screen_color(x0, y0, x1, y1):
+        totals = [0.0, 0.0, 0.0]
+        weight = 0.0
+        for y in range(int(y0 * height), int(y1 * height), 12):
+            for x in range(int(x0 * width), int(x1 * width), 12):
+                index = y * stride + x * 4
+                pixel = int.from_bytes(pixels[index:index + 4], order)
+                rgb = [(pixel >> shift) & 255 for shift in (16, 8, 0)]
+                saturation = (max(rgb) - min(rgb)) / 255
+                contribution = saturation ** 2
+                for channel, value in enumerate(rgb):
+                    totals[channel] += value * contribution
+                weight += contribution
+        if weight == 0:
+            return 0.34, 0.44, 0.56
+        return tuple(min(1.0, total / (weight * 208)) for total in totals)
+
+    positions = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+    top_colors, bottom_colors, left_colors, right_colors = [], [], [], []
+    for position in positions:
+        start, end = max(0, position - 0.16), min(1, position + 0.16)
+        top_colors.append(screen_color(start, 0.08, end, 0.45))
+        bottom_colors.append(screen_color(start, 0.59, end, 0.97))
+        left_colors.append(screen_color(0.03, start, 0.40, end))
+        right_colors.append(screen_color(0.53, start, 0.96, end))
+
+    def interpolate(colors, position):
+        position = min(1, max(0, position)) * (len(colors) - 1)
+        index = min(int(position), len(colors) - 2)
+        fraction = position - index
+        return [a + (b - a) * fraction for a, b in zip(colors[index], colors[index + 1])]
+
+    # Paint the color of the nearest screen edge and fade out with distance.
+    # Near the corners the adjacent edges contribute to the same glow.
+    step = 3
+    glow_width, glow_height = ((size + step - 1) // step for size in (outer_width, outer_height))
+    glow = cairo.ImageSurface(cairo.FORMAT_ARGB32, glow_width, glow_height)
+    glow_pixels = glow.get_data()
+    for row in range(glow_height):
+        y = (row + 0.5) * step - inset
+        dy = max(-y, y - height, 0)
+        horizontal = top_colors if y < 0 else bottom_colors
+        for column in range(glow_width):
+            x = (column + 0.5) * step - inset
+            dx = max(-x, x - width, 0)
+            if dx == dy == 0:
+                continue
+            distance = hypot(dx, dy)
+            alpha = round(113 * max(0, 1 - distance / (inset - 3)) ** 2.4)
+            if alpha == 0:
+                continue
+            vertical = left_colors if x < 0 else right_colors
+            across = interpolate(horizontal, x / width)
+            down = interpolate(vertical, y / height)
+            weight = dx / (dx + dy)
+            red, green, blue = [round((a + (b - a) * weight) * alpha) for a, b in zip(across, down)]
+            pixel = (alpha << 24) | (red << 16) | (green << 8) | blue
+            index = row * glow.get_stride() + column * 4
+            glow_pixels[index:index + 4] = pixel.to_bytes(4, order)
+    glow.mark_dirty()
+    ctx.save()
+    ctx.scale(step, step)
+    ctx.set_source_surface(glow, 0, 0)
     ctx.paint()
-
-    for x, y, radius, color in (
-        (outer_width * 0.15, -20, 650, (0.25, 0.66, 0.68)),
-        (outer_width * 0.92, outer_height, 600, (0.94, 0.57, 0.33)),
-    ):
-        glow = cairo.RadialGradient(x, y, 0, x, y, radius)
-        glow.add_color_stop_rgba(0, *color, 0.32)
-        glow.add_color_stop_rgba(1, *color, 0)
-        ctx.set_source(glow)
-        ctx.paint()
-
-    for spread in range(28, 0, -2):
-        rounded_rect(inset - spread, inset + 8 - spread,
-                     width + 2 * spread, height + 2 * spread, 12 + spread)
-        ctx.set_source_rgba(0.02, 0.03, 0.06, 0.04)
-        ctx.fill()
+    ctx.restore()
 
     ctx.save()
     rounded_rect(inset, inset, width, height, 12)
