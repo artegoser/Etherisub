@@ -626,7 +626,14 @@ impl Editor {
             } else {
                 TextGeometry::None
             };
-            renderer.request(snapshot, time, dimensions, pick, geometry);
+            renderer.request(
+                snapshot,
+                time,
+                dimensions,
+                pick,
+                geometry,
+                self.inline_edit.is_some(),
+            );
             renderer.prefetch(upcoming, dimensions);
             let completed_preview = timed && renderer.video_ready(sync);
             let dropped =
@@ -816,6 +823,7 @@ impl Editor {
         } else {
             Vec::new()
         };
+        let show_selection = !selection.is_empty();
         let split = if sampling_color {
             None
         } else {
@@ -862,7 +870,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
             .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
                 if !empty && !loading {
-                    this.zoom_preview(wheel_zoom(event.delta), event.position, cx);
+                    this.scroll_preview(event.delta, event.position, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -879,6 +887,9 @@ impl Editor {
                             .collect();
                         let renderer = renderer.borrow();
                         let overlay = renderer.overlay(frame, sync);
+                        let inverted = show_selection
+                            .then(|| renderer.inverted_image(sync))
+                            .flatten();
                         let measurement =
                             CaptionInk::measure(&renderer, ink_cue.as_ref(), frame, sync);
                         let controls = text
@@ -924,9 +935,12 @@ impl Editor {
                         if frame_changed || (edit_id.is_some() && ink_changed) {
                             window.request_animation_frame();
                         }
-                        (frame, text, overlay, controls, rotation, shapes)
+                        (frame, text, overlay, inverted, controls, rotation, shapes)
                     },
-                    move |stage, (frame, text, overlay, controls, rotation, shapes), window, cx| {
+                    move |stage,
+                          (frame, text, overlay, inverted, controls, rotation, shapes),
+                          window,
+                          cx| {
                         let visible = frame.intersect(&stage);
                         if (!ready || picture.is_none()) && !empty && !loading {
                             fill_rect(window, visible, rgb(p.canvas()));
@@ -948,14 +962,28 @@ impl Editor {
                                 );
                             }
                             let highlight = mix(p.accent, 0xffffff, 75);
-                            for selection in &selection {
-                                fill_rect(window, selection.intersect(&visible), rgb(highlight));
-                            }
                             if let Some(overlay) = overlay {
                                 if let Some(overlay) = overlay {
                                     overlay.paint(&overlay.image, window);
+                                    if let Some(inverted) = inverted {
+                                        for selection in &selection {
+                                            let selection = selection.intersect(&visible);
+                                            fill_rect(window, selection, rgb(highlight));
+                                            window.with_content_mask(
+                                                Some(ContentMask { bounds: selection }),
+                                                |window| overlay.paint(&inverted, window),
+                                            );
+                                        }
+                                    }
                                 }
                             } else {
+                                for selection in &selection {
+                                    fill_rect(
+                                        window,
+                                        selection.intersect(&visible),
+                                        rgb(highlight),
+                                    );
+                                }
                                 for caption in &text {
                                     caption.paint(window, cx);
                                 }
@@ -1373,6 +1401,15 @@ impl Editor {
             cx,
         )
         .w(px(100.0))
+    }
+
+    pub(super) fn scroll_preview(
+        &mut self,
+        delta: ScrollDelta,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.zoom_preview(wheel_zoom(delta), at, cx);
     }
 
     fn zoom_preview(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {

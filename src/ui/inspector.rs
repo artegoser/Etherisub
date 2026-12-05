@@ -1108,10 +1108,7 @@ impl Editor {
 
     fn style_text_input(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let selection = self
-            .inspector
-            .selected_text(cue)
-            .and_then(|range| cue.text.get(range.clone()));
+        let selection = self.inspector.selected_text(cue);
         div()
             .flex()
             .flex_col()
@@ -1137,20 +1134,6 @@ impl Editor {
                     }),
             )
             .child(self.subtitle_text_input(cue.id, false, cx))
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(12.0))
-                    .text_color(rgb(if selection.is_some() {
-                        p.accent_text()
-                    } else {
-                        p.muted
-                    }))
-                    .child(selection.map_or_else(
-                        || "Styling whole cue".to_owned(),
-                        |text| format!("Selected text · {}", text.replace(['\n', '\r'], " ")),
-                    )),
-            )
     }
 
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {

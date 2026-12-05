@@ -391,6 +391,7 @@ pub(super) enum Event {
     Changed,
     SelectionChanged,
     Blurred,
+    Zoom(ScrollDelta, Point<Pixels>),
 }
 
 struct SelectionDrag {
@@ -861,6 +862,10 @@ impl Render for InlineInput {
             .occlude()
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll_wheel(cx.listener(|_, event: &ScrollWheelEvent, _, cx| {
+                cx.emit(Event::Zoom(event.delta, event.position));
+                cx.stop_propagation();
+            }))
             .child(
                 canvas(
                     |bounds, _, _| bounds,

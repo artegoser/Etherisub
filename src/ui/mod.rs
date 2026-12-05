@@ -388,6 +388,7 @@ impl Editor {
                     editor.select_canvas_text(input.read(cx).selection(), window, cx);
                     cx.notify();
                 }
+                inline_text::Event::Zoom(delta, at) => editor.scroll_preview(*delta, *at, cx),
                 inline_text::Event::Blurred if !editor.has_selected_text() => {
                     editor.finish_inline(false, window, cx);
                 }

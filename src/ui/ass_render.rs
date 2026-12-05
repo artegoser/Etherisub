@@ -54,6 +54,7 @@ struct Scene {
     dimensions: (u32, u32),
     pick: bool,
     geometry: TextGeometry,
+    invert: bool,
 }
 
 impl Scene {
@@ -82,6 +83,7 @@ struct Frame {
     epoch: u64,
     scene: Arc<Scene>,
     raster: Option<Arc<Raster>>,
+    inverted: Option<Arc<RenderImage>>,
     available: bool,
     cuts: Option<Arc<Vec<libass::split::CueLines>>>,
 }
@@ -258,6 +260,7 @@ impl Renderer {
         dimensions: (u32, u32),
         pick: bool,
         geometry: TextGeometry,
+        invert: bool,
     ) {
         let time = if project.cues.is_empty() { 0.0 } else { time };
         let scene = Scene {
@@ -266,6 +269,7 @@ impl Renderer {
             dimensions,
             pick,
             geometry,
+            invert,
         };
         if self.latest.as_deref() == Some(&scene) {
             return;
@@ -284,6 +288,7 @@ impl Renderer {
                     dimensions,
                     pick: false,
                     geometry: TextGeometry::None,
+                    invert: false,
                 })
             })
             .collect();
@@ -295,6 +300,7 @@ impl Renderer {
             frame.epoch == self.epoch
                 && (!pick || !scene.pick || frame.scene.pick)
                 && (!pick || frame.scene.geometry.covers(scene.geometry))
+                && (!pick || !scene.invert || frame.scene.invert)
                 && frame.scene.same_overlay(scene)
         })
     }
@@ -351,6 +357,7 @@ impl Renderer {
                             || old.raster.as_ref().map(|raster| raster.image.id)
                                 != frame.raster.as_ref().map(|raster| raster.image.id)
                             || old.scene.geometry != frame.scene.geometry
+                            || old.inverted != frame.inverted
                     });
                 if let Some(old) = self.frame.replace(frame) {
                     self.release_frame(old, window);
@@ -485,7 +492,12 @@ impl Renderer {
     }
 
     fn release_frame(&self, frame: Frame, window: &mut Window) {
-        for image in frame.raster.iter().map(|raster| &raster.image) {
+        for image in frame
+            .raster
+            .iter()
+            .map(|raster| &raster.image)
+            .chain(frame.inverted.iter())
+        {
             if !self
                 .frame
                 .iter()
@@ -500,6 +512,10 @@ impl Renderer {
                         .raster
                         .as_ref()
                         .is_some_and(|raster| raster.image.id == image.id)
+                        || frame
+                            .inverted
+                            .as_ref()
+                            .is_some_and(|next| next.id == image.id)
                 })
             {
                 let _ = window.drop_image(image.clone());
@@ -535,21 +551,34 @@ impl Renderer {
         if latest.project.cues.is_empty() {
             return Some(None);
         }
-        let matched = self.current_frame(latest, sync);
-        if matched.is_none() && self.running && self.frame.is_none() {
+        if self.running && self.frame.is_none() && self.current_frame(latest, sync).is_none() {
             return Some(None);
         }
-        let rendered = matched
-            .or(self.frame.as_ref())
-            .filter(|frame| frame.available)?;
         // Keep the last complete overlay while the worker renders the new cues.
         // Selection and ink measurements still require the current cue set.
         Some(
-            rendered
+            self.display_frame(sync)?
                 .raster
                 .as_deref()
                 .filter(|raster| raster.dimensions == latest.dimensions),
         )
+    }
+
+    fn display_frame(&self, sync: Sync) -> Option<&Frame> {
+        let frame = if sync == Sync::Canvas {
+            let latest = self.latest.as_ref()?;
+            if latest.project.cues.is_empty() {
+                return None;
+            }
+            self.current_frame(latest, sync).or(self.frame.as_ref())
+        } else {
+            self.video.as_ref()?.subtitles.as_ref()
+        };
+        frame.filter(|frame| frame.available)
+    }
+
+    pub fn inverted_image(&self, sync: Sync) -> Option<Arc<RenderImage>> {
+        self.display_frame(sync)?.inverted.clone()
     }
 
     fn geometry_frame(&self, sync: Sync) -> Option<&Frame> {
@@ -685,6 +714,7 @@ struct Worker {
     ass: Option<libass::Renderer>,
     picker: Option<libass::Renderer>,
     raster: Option<Arc<Raster>>,
+    inverted: Option<Arc<RenderImage>>,
     cue_ids: Vec<u64>,
 }
 
@@ -694,6 +724,7 @@ impl Worker {
             ass: libass::Renderer::new(fonts).ok(),
             picker: None,
             raster: None,
+            inverted: None,
             cue_ids: Vec::new(),
         }
     }
@@ -721,9 +752,13 @@ impl Worker {
         } else {
             None
         };
+        let inverted = (available && scene.invert)
+            .then(|| self.inverted.clone())
+            .flatten();
         Frame {
             epoch,
             scene,
+            inverted,
             available,
             cuts,
             raster: available.then(|| self.raster.clone()).flatten(),
@@ -751,6 +786,9 @@ impl Worker {
                 .raster
                 .as_ref()
                 .is_some_and(|raster| raster.hits.is_none());
+        if changed {
+            self.inverted = None;
+        }
         if changed || new_cues || missing_hits {
             self.cue_ids = scene.cue_ids().collect();
             self.raster = ass.overlay().map(|overlay| {
@@ -760,7 +798,7 @@ impl Worker {
                 let image = if !changed && let Some(raster) = &self.raster {
                     raster.image.clone()
                 } else {
-                    texture(overlay)
+                    texture(overlay, false)
                 };
                 Arc::new(Raster {
                     dimensions: scene.dimensions,
@@ -770,6 +808,9 @@ impl Worker {
                     hits,
                 })
             });
+        }
+        if scene.invert && self.inverted.is_none() {
+            self.inverted = ass.overlay().map(|overlay| texture(overlay, true));
         }
         true
     }
@@ -806,7 +847,7 @@ fn hit_masks(
         .collect()
 }
 
-fn texture(overlay: &libass::Overlay) -> Arc<RenderImage> {
+fn texture(overlay: &libass::Overlay, invert: bool) -> Arc<RenderImage> {
     let width = overlay.width as usize;
     let height = overlay.height as usize;
     let stride = width + 2 * TEXTURE_GUARD;
@@ -823,6 +864,13 @@ fn texture(overlay: &libass::Overlay) -> Arc<RenderImage> {
         let first = (row + TEXTURE_GUARD) * stride + TEXTURE_GUARD;
         let dest = &mut texels[first..first + width];
         dest.copy_from_slice(source);
+        if invert {
+            for pixel in dest {
+                for channel in &mut pixel[..3] {
+                    *channel = 255 - *channel;
+                }
+            }
+        }
     }
 
     // GPUI filters straight alpha. Extend the visible color into transparent neighbors
@@ -896,6 +944,7 @@ mod tests {
                 dimensions: (640, 360),
                 pick: false,
                 geometry: TextGeometry::None,
+                invert: false,
             })
         };
         let frame = |scene| Frame {
@@ -904,6 +953,7 @@ mod tests {
             raster: None,
             available: true,
             cuts: None,
+            inverted: None,
         };
         let mut renderer = Renderer::new();
         renderer.frame = Some(frame(scene(1.0, "Previous caption", "")));
@@ -931,6 +981,7 @@ mod tests {
                 dimensions: (640, 360),
                 pick: false,
                 geometry: TextGeometry::None,
+                invert: false,
             })
         };
         let rendered = |scene, ink| Frame {
@@ -947,6 +998,7 @@ mod tests {
             })),
             available: true,
             cuts: None,
+            inverted: None,
         };
         let mut renderer = Renderer::new();
         let old = scene(1.0, "Caption");
@@ -1024,6 +1076,7 @@ mod tests {
                 dimensions: (640, 360),
                 pick: false,
                 geometry: TextGeometry::None,
+                invert: false,
             })
         };
         let old_scene = scene(Some(1));
@@ -1033,6 +1086,7 @@ mod tests {
             raster: None,
             available: true,
             cuts: None,
+            inverted: None,
         };
         let overlay = libass::Overlay {
             bgra: vec![255; 4],
@@ -1051,12 +1105,13 @@ mod tests {
             raster: Some(Arc::new(Raster {
                 dimensions: (640, 360),
                 bounds: [0, 0, 1, 1],
-                image: texture(&overlay),
+                image: texture(&overlay, false),
                 ink: Vec::new(),
                 hits: None,
             })),
             available: true,
             cuts: None,
+            inverted: None,
         });
 
         renderer.latest = Some(scene(Some(2)));
@@ -1082,22 +1137,24 @@ mod tests {
             ink_bands: Vec::new(),
             coverage: None,
         };
-        let image = texture(&overlay);
-        let stride = image.size(0).width.0 as usize;
-        let texels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
-        for (index, pixel) in texels.iter().enumerate() {
-            let column = index % stride;
-            let row = index / stride;
-            assert_eq!(
-                pixel[3],
-                if (column, row) == (TEXTURE_GUARD, TEXTURE_GUARD) {
-                    128
-                } else {
-                    0
+        for (invert, color) in [(false, [30, 60, 90]), (true, [225, 195, 165])] {
+            let image = texture(&overlay, invert);
+            let stride = image.size(0).width.0 as usize;
+            let texels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+            for (index, pixel) in texels.iter().enumerate() {
+                let column = index % stride;
+                let row = index / stride;
+                assert_eq!(
+                    pixel[3],
+                    if (column, row) == (TEXTURE_GUARD, TEXTURE_GUARD) {
+                        128
+                    } else {
+                        0
+                    }
+                );
+                if column.abs_diff(TEXTURE_GUARD) <= 1 && row.abs_diff(TEXTURE_GUARD) <= 1 {
+                    assert_eq!(pixel[..3], color);
                 }
-            );
-            if column.abs_diff(TEXTURE_GUARD) <= 1 && row.abs_diff(TEXTURE_GUARD) <= 1 {
-                assert_eq!(pixel[..3], [30, 60, 90]);
             }
         }
     }
