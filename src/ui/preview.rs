@@ -636,22 +636,11 @@ impl Editor {
                                     .flex_wrap()
                                     .justify_center()
                                     .gap(px(8.0))
-                                    .child(self.open_button(
-                                        "project-preview",
-                                        Open::Project,
-                                        false,
-                                        cx,
-                                    ))
-                                    .child(self.open_button(
-                                        "media-preview",
-                                        Open::Media,
-                                        false,
-                                        cx,
-                                    ))
+                                    .child(self.open_button("project-preview", Open::Project, cx))
+                                    .child(self.open_button("media-preview", Open::Media, cx))
                                     .child(self.open_button(
                                         "subtitles-preview",
                                         Open::Subtitles,
-                                        false,
                                         cx,
                                     )),
                             )

@@ -1451,15 +1451,9 @@ impl Editor {
         self.status(warnings.join(" · "), cx);
     }
 
-    fn open_button(
-        &self,
-        id: &'static str,
-        kind: Open,
-        toolbar: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn open_button(&self, id: &'static str, kind: Open, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let primary = !toolbar && matches!(kind, Open::Project);
+        let primary = matches!(kind, Open::Project);
         let foreground = if primary { p.on_accent } else { p.text };
         div()
             .flex_none()
@@ -1475,7 +1469,6 @@ impl Editor {
                 Button::new(id)
                     .icon(icon(kind.icon()).text_color(rgb(foreground)))
                     .child(button_label(kind.label(), foreground))
-                    .when(toolbar, Button::small)
                     .when(primary, Button::primary)
                     .disabled(self.media_job.is_some())
                     .on_click(cx.listener(move |editor, _, window, cx| {

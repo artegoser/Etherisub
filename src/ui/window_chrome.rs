@@ -531,7 +531,6 @@ impl Editor {
                         ))
                     })),
             )
-            .child(self.open_button("open-project-toolbar", Open::Project, true, cx))
             .child(
                 div()
                     .flex()
