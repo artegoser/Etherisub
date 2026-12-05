@@ -8,6 +8,7 @@ pub(crate) mod cue_tools;
 mod frame_grid;
 pub(crate) use frame_grid::FrameGrid;
 mod layers;
+pub(crate) use layers::CuePlacement;
 pub(crate) mod track_tools;
 pub mod vector;
 

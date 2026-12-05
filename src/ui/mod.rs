@@ -312,6 +312,7 @@ struct Editor {
     inline_edit: Option<preview::InlineEdit>,
     preview_tool: vector_preview::Tool,
     timeline_drag: Option<TimelineDrag>,
+    timeline_selection: timeline::Selection,
     timeline_motion: timeline::DragMotion,
     cue_range: Option<timeline::CueRangeDrag>,
     cue_popup: Option<CuePopup>,
@@ -450,6 +451,7 @@ impl Editor {
             inline_edit: None,
             preview_tool: Default::default(),
             timeline_drag: None,
+            timeline_selection: Default::default(),
             timeline_motion: Default::default(),
             cue_range: None,
             cue_popup: None,
@@ -546,6 +548,7 @@ impl Editor {
     }
 
     fn note_change(&mut self, cx: &mut Context<Self>) {
+        self.timeline_selection.keys.clear();
         if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
             self.leave_mask_edit();
         }
@@ -585,6 +588,7 @@ impl Editor {
         self.preview_drag = None;
         self.vector_gesture = None;
         self.timeline_drag = None;
+        self.timeline_selection = Default::default();
         self.timeline_motion = Default::default();
         self.cue_range = None;
         self.audio_timeline.cancel_drag();
@@ -630,6 +634,7 @@ impl Editor {
         self.leave_vector_edit();
         self.color_sample = None;
         self.selected = None;
+        self.timeline_selection = Default::default();
         self.cue_tools.clear_selection();
         self.selected_layer = None;
         self.loop_cue = false;
@@ -759,7 +764,9 @@ impl Editor {
 
     fn select(&mut self, id: u64, seek: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.skipped_playback_cue = None;
+        self.timeline_selection.clips.clear();
         if self.selected != Some(id) {
+            self.timeline_selection.keys.clear();
             self.color_sample = None;
             self.leave_vector_edit();
             self.finish_property_scrub(cx);
@@ -1603,6 +1610,7 @@ impl Editor {
             project
         };
         self.timeline_drag = None;
+        self.timeline_selection = Default::default();
         self.timeline_motion = Default::default();
         self.timeline_y = px(0.0);
         self.cue_list_rows.clear();
@@ -2188,16 +2196,27 @@ impl Editor {
                 "v" => self.choose_preview_tool(vector_preview::Tool::Select, window, cx),
                 "x" => self.choose_preview_tool(vector_preview::Tool::Split, window, cx),
                 "h" => self.choose_preview_tool(vector_preview::Tool::Pan, window, cx),
-                "escape" if self.key.is_some() || self.timeline_drag.is_some() => {
+                "escape"
+                    if self.key.is_some()
+                        || self.timeline_drag.is_some()
+                        || !self.timeline_selection.clips.is_empty()
+                        || !self.timeline_selection.keys.is_empty() =>
+                {
                     if matches!(
                         self.timeline_drag,
-                        Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
+                        Some(
+                            TimelineDrag::Clip { .. }
+                                | TimelineDrag::Layer { .. }
+                                | TimelineDrag::Group(_)
+                                | TimelineDrag::Marquee(_)
+                        )
                     ) {
                         self.cancel_placement_drag();
                     } else {
                         self.finish_timeline_drag(MouseButton::Left, window, cx);
                         self.finish_timeline_drag(MouseButton::Middle, window, cx);
                     }
+                    self.timeline_selection = Default::default();
                     self.key = None;
                     self.finish_history();
                     cx.notify();

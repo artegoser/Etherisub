@@ -1,8 +1,12 @@
 mod motion;
+mod selection;
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 pub(super) use motion::DragMotion;
+pub(super) use selection::Selection;
+use selection::{Area, DragTarget, GroupDrag, KeyId, Marquee, clip_hits, key_hits, key_points};
 
 use gpui::{prelude::*, *};
 
@@ -666,14 +670,9 @@ pub(super) enum TimelineDrag {
         index: usize,
         range: Range,
         press: Option<Point<Pixels>>,
-        time_only: bool,
     },
-    PathKey {
-        id: u64,
-        index: usize,
-        at: f64,
-        press: Pixels,
-    },
+    Group(GroupDrag),
+    Marquee(Marquee),
     Handle {
         index: usize,
         incoming: bool,
@@ -762,7 +761,14 @@ impl<'a> Graph<'a> {
             .flat_map(|index| [(index, false), (index, true)])
     }
 
-    fn paint(&self, axis: Axis, time: f64, window: &mut Window, p: Palette) {
+    fn paint(
+        &self,
+        axis: Axis,
+        time: f64,
+        selected: &BTreeSet<KeyId>,
+        window: &mut Window,
+        p: Palette,
+    ) {
         let from = axis.x(self.cue.start).max(axis.start_x());
         let to = axis.x(self.cue.end).min(axis.end_x());
         if to > from {
@@ -849,7 +855,12 @@ impl<'a> Graph<'a> {
                     window,
                     at,
                     6.0,
-                    if self.selected == Some(index) {
+                    if self.selected == Some(index)
+                        || selected.contains(&KeyId {
+                            property: Some(self.property),
+                            index,
+                        })
+                    {
                         p.playhead
                     } else {
                         p.accent
@@ -938,14 +949,23 @@ fn paint_trim_handle(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipStyle {
+    Normal,
+    Selected,
+    Trim,
+    Blocked,
+}
+
 fn cue_rect(
     window: &mut Window,
     cx: &mut App,
     axis: Axis,
     bounds: Bounds<Pixels>,
     clip: &Clip,
-    selected: bool,
+    style: ClipStyle,
 ) {
+    let selected = style != ClipStyle::Normal;
     let p = palette(cx);
     let bounds = snap_bounds(window, bounds);
     let radius = radii(cx).control / 2.0;
@@ -955,18 +975,22 @@ fn cue_rect(
         window.paint_quad(quad(
             bounds,
             radius,
-            rgb(if selected { p.accent } else { p.cue() }),
+            rgb(match style {
+                ClipStyle::Blocked => p.danger_bg(),
+                ClipStyle::Selected | ClipStyle::Trim => p.accent,
+                ClipStyle::Normal => p.cue(),
+            }),
             px(1.0),
-            rgb(if selected {
-                p.on_accent
-            } else {
-                p.cue_outline()
+            rgb(match style {
+                ClipStyle::Blocked => p.danger,
+                ClipStyle::Selected | ClipStyle::Trim => p.on_accent,
+                ClipStyle::Normal => p.cue_outline(),
             }),
             BorderStyle::Solid,
         ));
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        if selected {
+        if style == ClipStyle::Trim {
             for (edge, handle) in trim_handles(axis, clip, bounds) {
                 paint_trim_handle(window, handle, edge, radius, p.on_accent);
             }
@@ -1526,7 +1550,12 @@ impl Editor {
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let layers = self.project.layer_ids();
-        let mut visible = clips(&self.project, &layers, self.view);
+        let project = if matches!(self.timeline_drag, Some(TimelineDrag::Group(_))) {
+            self.timeline_preview_project()
+        } else {
+            &self.project
+        };
+        let mut visible = clips(project, &layers, self.view);
         let cue_lanes = layers.len();
         self.cue_lanes.set(cue_lanes);
         let names: Vec<_> = layers
@@ -1598,24 +1627,34 @@ impl Editor {
         let view = self.view;
         let time = self.displayed_playhead();
         let frames = self.project.frames.clone();
-        let selected = self.cue().cloned();
-        let trim_clip = selected
-            .as_ref()
-            .and_then(|cue| visible.iter().find(|clip| clip.id == cue.id))
+        let selected = project
+            .cues
+            .iter()
+            .find(|cue| Some(cue.id) == self.selected)
             .cloned();
+        let clip_selection = self.timeline_selection.clips.clone();
+        let key_selection = self.timeline_selection.keys.clone();
+        let blocked = self.timeline_selection.blocked;
+        let trim_clip = (clip_selection.len() < 2)
+            .then(|| visible.iter().find(|clip| Some(clip.id) == self.selected))
+            .flatten()
+            .cloned();
+        let trim_id = trim_clip.as_ref().map(|clip| clip.id);
         let has_cue = selected.is_some();
         let key_lanes = selected.as_ref().map_or(0, cue_key_lanes);
         let fps = self.project.fps;
         let show_playhead_keys = self.show_playhead_keys();
         let current_frame = show_playhead_keys.then(|| self.project.frame(time));
         let property = self.property;
-        let key = self.graph_key(show_playhead_keys);
+        let key = (key_selection.len() < 2)
+            .then(|| self.graph_key(show_playhead_keys))
+            .flatten();
         let drag = self.timeline_drag;
         let snap_line = match drag {
             Some(TimelineDrag::Clip {
                 draft: Some(draft), ..
             }) => draft.snap,
-            _ => None,
+            _ => self.timeline_selection.snap,
         };
         let editor = cx.entity().downgrade();
         let draft = self
@@ -1713,7 +1752,12 @@ impl Editor {
                         }
                         if matches!(
                             drag,
-                            Some(TimelineDrag::Clip { .. } | TimelineDrag::Layer { .. })
+                            Some(
+                                TimelineDrag::Clip { .. }
+                                    | TimelineDrag::Layer { .. }
+                                    | TimelineDrag::Group(_)
+                                    | TimelineDrag::Marquee(_)
+                            )
                         ) {
                             // Drop zones can extend over another pane's hitbox.
                             window.on_mouse_event(
@@ -1725,6 +1769,8 @@ impl Editor {
                                                 Some(
                                                     TimelineDrag::Clip { .. }
                                                         | TimelineDrag::Layer { .. }
+                                                        | TimelineDrag::Group(_)
+                                                        | TimelineDrag::Marquee(_)
                                                 )
                                             ) {
                                                 editor.move_timeline(event, window, cx);
@@ -1739,6 +1785,28 @@ impl Editor {
                             .as_ref()
                             .map(|cue| Graph::new(cue, property, key, drag, graph_range));
                         let curve_top = axis.y(axis.graph_top());
+                        let marquee = match drag {
+                            Some(TimelineDrag::Marquee(marquee)) => marquee
+                                .bounds(axis, viewport)
+                                .map(|bounds| (marquee, bounds)),
+                            _ => None,
+                        };
+                        let box_clips = marquee
+                            .filter(|(marquee, _)| marquee.area == Area::Clips)
+                            .map(|(_, bounds)| {
+                                clip_hits(axis, bounds, &visible).collect::<BTreeSet<_>>()
+                            });
+                        let mut marked_keys = key_selection;
+                        if let Some((marquee, bounds)) = marquee
+                            && marquee.area != Area::Clips
+                            && let Some(cue) = &selected
+                        {
+                            if !marquee.additive {
+                                marked_keys.clear();
+                            }
+                            let graph = graph.as_ref().filter(|_| marquee.area == Area::Curve);
+                            marked_keys.extend(key_hits(cue, axis, bounds, graph));
+                        }
                         window.with_content_mask(
                             Some(ContentMask { bounds: viewport }),
                             |window| {
@@ -1893,12 +1961,20 @@ impl Editor {
                                             );
                                         }
                                         let selected_id = selected.as_ref().map(|cue| cue.id);
+                                        let is_selected = |id| {
+                                            box_clips.as_ref().map_or_else(
+                                                || {
+                                                    Some(id) == selected_id
+                                                        || clip_selection.contains(&id)
+                                                },
+                                                |selected| selected.contains(&id),
+                                            )
+                                        };
                                         let normal = visible
                                             .iter()
                                             .filter(|clip| row_visible(position_of(clip)));
-                                        let unselected = normal
-                                            .clone()
-                                            .filter(|clip| Some(clip.id) != selected_id);
+                                        let unselected =
+                                            normal.clone().filter(|clip| !is_selected(clip.id));
                                         if axis.shows_cue_overview() {
                                             for (index, &row) in rows
                                                 .iter()
@@ -1934,15 +2010,18 @@ impl Editor {
                                                     axis,
                                                     clip_bounds_at(axis, clip, position_of(clip)),
                                                     clip,
-                                                    false,
+                                                    ClipStyle::Normal,
                                                 );
                                             }
                                         }
-                                        if !clip_draft.as_ref().is_some_and(|(_, allowed)| *allowed)
-                                            && let Some(clip) = visible
-                                                .iter()
-                                                .find(|clip| Some(clip.id) == selected_id)
+                                        for clip in
+                                            visible.iter().filter(|clip| is_selected(clip.id))
                                         {
+                                            if clip_draft.as_ref().is_some_and(
+                                                |(draft, allowed)| *allowed && draft.id == clip.id,
+                                            ) {
+                                                continue;
+                                            }
                                             let row = if clip_draft.is_some() {
                                                 rows[clip.lane]
                                             } else {
@@ -1955,7 +2034,15 @@ impl Editor {
                                                     axis,
                                                     clip_bounds_at(axis, clip, row),
                                                     clip,
-                                                    true,
+                                                    if blocked {
+                                                        ClipStyle::Blocked
+                                                    } else if trim_id == Some(clip.id)
+                                                        && box_clips.is_none()
+                                                    {
+                                                        ClipStyle::Trim
+                                                    } else {
+                                                        ClipStyle::Selected
+                                                    },
                                                 );
                                             }
                                         }
@@ -1968,7 +2055,14 @@ impl Editor {
                                                 .map_or(clip.lane as f32, |(_, row)| row);
                                             let bounds = clip_bounds_at(axis, clip, row);
                                             if *allowed {
-                                                cue_rect(window, cx, axis, bounds, clip, true);
+                                                cue_rect(
+                                                    window,
+                                                    cx,
+                                                    axis,
+                                                    bounds,
+                                                    clip,
+                                                    ClipStyle::Trim,
+                                                );
                                             } else {
                                                 window.paint_quad(quad(
                                                     snap_bounds(window, bounds),
@@ -2020,8 +2114,12 @@ impl Editor {
                                                     {
                                                         let at_frame = current_frame
                                                             == Some(frames.frame_at(at, fps));
-                                                        let focused =
-                                                            track == property && key == Some(index);
+                                                        let focused = (track == property
+                                                            && key == Some(index))
+                                                            || marked_keys.contains(&KeyId {
+                                                                property: Some(track),
+                                                                index,
+                                                            });
                                                         diamond(
                                                             window,
                                                             point(x, center),
@@ -2037,18 +2135,23 @@ impl Editor {
                                             }
                                             let row = animated_tracks(cue).count();
                                             let y = axis.y(axis.key_lane_top(row) + KEY_LANE / 2.0);
-                                            for key in path_keys(cue) {
+                                            for (index, key) in path_keys(cue).iter().enumerate() {
                                                 let at = cue.start + key.at;
                                                 let x = axis.x(at);
                                                 if at <= cue.end
                                                     && (axis.start_x()..=axis.end_x()).contains(&x)
                                                 {
-                                                    let active = current_frame
-                                                        == Some(frames.frame_at(at, fps));
+                                                    let selected = marked_keys.contains(&KeyId {
+                                                        property: None,
+                                                        index,
+                                                    });
+                                                    let active = selected
+                                                        || current_frame
+                                                            == Some(frames.frame_at(at, fps));
                                                     diamond(
                                                         window,
                                                         point(x, y),
-                                                        4.0,
+                                                        if selected { 5.0 } else { 4.0 },
                                                         if active { p.playhead } else { p.accent },
                                                     );
                                                 }
@@ -2094,7 +2197,9 @@ impl Editor {
                                             );
                                             window.with_content_mask(
                                                 Some(ContentMask { bounds }),
-                                                |window| graph.paint(axis, time, window, p),
+                                                |window| {
+                                                    graph.paint(axis, time, &marked_keys, window, p)
+                                                },
                                             );
                                         }
                                         if let Some(snap) = snap_line
@@ -2114,6 +2219,16 @@ impl Editor {
                                             );
                                         }
                                         playhead(axis, time, 2.0, window, p);
+                                        if let Some((_, bounds)) = marquee {
+                                            window.paint_quad(quad(
+                                                snap_bounds(window, bounds),
+                                                px(0.0),
+                                                rgba((p.accent << 8) | 0x28),
+                                                px(1.0),
+                                                rgb(p.accent),
+                                                BorderStyle::Solid,
+                                            ));
+                                        }
                                     },
                                 );
                                 if let Some(graph) = &graph {
@@ -2289,6 +2404,8 @@ impl Editor {
         }
         self.timeline_motion.restore_rows(now);
         self.timeline_motion.scene = None;
+        self.timeline_selection.blocked = false;
+        self.timeline_selection.snap = None;
         self.timeline_drag = None;
     }
 
@@ -2317,9 +2434,29 @@ impl Editor {
             && drag.button() == button
         {
             self.timeline_drag = None;
-            self.timeline_motion.scene = None;
+            let scene = self.timeline_motion.scene.take();
+            let blocked = std::mem::take(&mut self.timeline_selection.blocked);
+            self.timeline_selection.snap = None;
             match drag {
                 TimelineDrag::Scrub(_) => self.seek(self.time, window, cx),
+                TimelineDrag::Marquee(marquee) => self.finish_marquee(marquee, window, cx),
+                TimelineDrag::Group(_) => {
+                    if let Some(project) = scene {
+                        self.project = project;
+                        if let Some(cue) = self.cue() {
+                            self.selected_layer = Some(cue.layer);
+                        }
+                        let keys = std::mem::take(&mut self.timeline_selection.keys);
+                        self.note_change(cx);
+                        self.timeline_selection.keys = keys;
+                        self.inspector.sync(self.cue(), self.time, true, window, cx);
+                    } else if blocked {
+                        self.report(
+                            "Selected clips would overlap another clip on the same layer",
+                            cx,
+                        );
+                    }
+                }
                 TimelineDrag::Layer { from, to, .. } => {
                     let layers = self.project.layer_ids();
                     if let (Some(a), Some(b)) = (
@@ -2362,8 +2499,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(drag @ (TimelineDrag::Clip { .. } | TimelineDrag::PathKey { .. })) =
-            self.timeline_drag
+        if let Some(
+            drag @ (TimelineDrag::Clip { .. } | TimelineDrag::Group(_) | TimelineDrag::Marquee(_)),
+        ) = self.timeline_drag
             && drag.button() == event.button
         {
             self.update_timeline_drag(drag, event.position, window, cx);
@@ -2382,95 +2520,94 @@ impl Editor {
         if !contains(self.timeline_viewport.get(), at) {
             return;
         }
+        let toggle = event.modifiers.control || event.modifiers.platform;
+        let pan =
+            event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt);
+        let clip = (!pan && at.x >= axis.start_x())
+            .then(|| self.cue_at(axis, at))
+            .flatten();
+        if event.button == MouseButton::Left && toggle && clip.is_some() {
+            let id = clip.as_ref().unwrap().id;
+            if self.clock.is_some() {
+                self.toggle_play(window, cx);
+            }
+            if self.timeline_selection.clips.is_empty() {
+                self.timeline_selection.clips.extend(self.selected);
+            }
+            if self.timeline_selection.clips.remove(&id) {
+                if self.selected == Some(id) {
+                    if let Some(&next) = self.timeline_selection.clips.first() {
+                        self.select_timeline_clip(next, window, cx);
+                    } else {
+                        self.clear_cue_selection(cx);
+                    }
+                }
+            } else {
+                self.timeline_selection.clips.insert(id);
+                self.select_timeline_clip(id, window, cx);
+            }
+            self.focus.focus(window);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if event.button == MouseButton::Left
-            && (event.modifiers.control || event.modifiers.platform)
+            && toggle
+            && !pan
             && at.x >= axis.start_x()
             && at.y < axis.y(axis.key_lane_top(0))
         {
             self.begin_cue_range(event, axis, RangePane::Timeline, window, cx);
             return;
         }
-        let hit_lane = axis.key_lane_at(at.y).and_then(|row| {
-            let cue = self.cue()?;
-            let (property, track) = animated_tracks(cue).nth(row)?;
-            let index = track
-                .keys
-                .iter()
-                .enumerate()
-                .filter(|(_, key)| cue.start + key.at <= cue.end)
-                .min_by_key(|(_, key)| (axis.x(cue.start + key.at) - at.x).abs())
-                .filter(|(_, key)| {
-                    at.x >= axis.start_x() && (axis.x(cue.start + key.at) - at.x).abs() <= px(7.0)
-                })
-                .map(|(index, _)| index);
-            Some((property, index))
-        });
         if event.button == MouseButton::Left
-            && !(event.modifiers.shift && event.modifiers.alt)
+            && !pan
             && at.x >= axis.start_x()
-            && let Some(cue) = self.cue()
-            && axis.key_lane_at(at.y) == Some(animated_tracks(cue).count())
-            && !path_keys(cue).is_empty()
+            && let Some(row) = axis.key_lane_at(at.y)
         {
-            let id = cue.id;
-            let start = cue.start;
-            let nearest = path_keys(cue)
-                .iter()
-                .enumerate()
-                .map(|(index, key)| (index, key.at))
-                .filter(|(_, key)| start + key <= cue.end)
-                .min_by_key(|(_, key)| (axis.x(start + key) - at.x).abs())
-                .filter(|(_, key)| (axis.x(start + key) - at.x).abs() <= px(7.0));
+            let nearest = self.cue().and_then(|cue| {
+                key_points(cue, axis)
+                    .filter(|(_, position)| {
+                        (position.y - at.y).abs() <= px(KEY_LANE / 2.0)
+                            && (position.x - at.x).abs() <= px(7.0)
+                    })
+                    .min_by_key(|(_, position)| (position.x - at.x).abs())
+                    .map(|(key, _)| key)
+            });
+            self.focus.focus(window);
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
             }
-            self.focus.focus(window);
-            if let Some((index, key)) = nearest {
-                self.seek(start + key, window, cx);
-                self.timeline_drag = Some(TimelineDrag::PathKey {
-                    id,
-                    index,
-                    at: key,
-                    press: at.x,
-                });
+            if let Some(key) = nearest {
+                self.select_timeline_key(key, toggle, window, cx);
+                if !toggle {
+                    self.begin_group_drag(DragTarget::Keys(key), axis, at);
+                }
             } else if event.click_count > 1 {
                 let time = self.project.snap(axis.time(at.x));
-                self.toggle_path_key_at(time, cx);
+                let property = self
+                    .cue()
+                    .and_then(|cue| animated_tracks(cue).nth(row).map(|(p, _)| p));
+                if let Some(property) = property {
+                    self.choose_property(property, cx);
+                    self.toggle_key_at(property, time, cx);
+                } else {
+                    self.toggle_path_key_at(time, cx);
+                }
                 self.seek(time, window, cx);
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if event.button == MouseButton::Left
-            && !(event.modifiers.shift && event.modifiers.alt)
-            && let Some((property, index)) = hit_lane
-        {
-            self.focus.focus(window);
-            self.choose_property(property, cx);
-            if let Some(index) = index {
-                self.select_property_key(index, window, cx);
-                self.timeline_drag = Some(TimelineDrag::Key {
-                    index,
-                    range: Graph::new(
-                        self.cue().unwrap(),
-                        property,
-                        self.key,
-                        None,
-                        self.graph_range,
-                    )
-                    .range,
-                    press: Some(at),
-                    time_only: true,
-                });
+            } else {
+                self.timeline_drag = Some(TimelineDrag::Marquee(Marquee {
+                    origin: at,
+                    end: at,
+                    area: Area::Keys,
+                    additive: toggle,
+                }));
             }
             cx.stop_propagation();
             return;
         }
         if event.button == MouseButton::Left && self.cue().is_some() {
             let top = axis.y(axis.graph_top());
-            if (axis.y(axis.key_lane_top(axis.key_lanes))..top).contains(&at.y) {
-                return;
-            }
             if (top..top + px(CURVE_LABEL_HEIGHT)).contains(&at.y)
                 && at.x >= axis.end_x() - px(56.0)
                 && self.graph_range.take().is_some()
@@ -2511,7 +2648,9 @@ impl Editor {
                 let graph = Graph::new(
                     cue,
                     self.property,
-                    self.graph_key(self.show_playhead_keys()),
+                    (self.timeline_selection.keys.len() < 2)
+                        .then(|| self.graph_key(self.show_playhead_keys()))
+                        .flatten(),
                     self.timeline_drag,
                     self.graph_range,
                 );
@@ -2521,7 +2660,7 @@ impl Editor {
                 let handle = graph
                     .handles()
                     .find(|(index, incoming)| near(graph.handle(axis, *index, *incoming)));
-                if let Some((index, incoming)) = handle {
+                if !toggle && let Some((index, incoming)) = handle {
                     self.timeline_drag = Some(TimelineDrag::Handle {
                         index,
                         incoming,
@@ -2536,13 +2675,22 @@ impl Editor {
                     .find(|(i, _)| near(graph.point(axis, *i)))
                 {
                     let range = graph.range;
-                    self.select_property_key(index, window, cx);
-                    self.timeline_drag = Some(TimelineDrag::Key {
+                    let key = KeyId {
+                        property: Some(self.property),
                         index,
-                        range,
-                        press: Some(at),
-                        time_only: false,
-                    });
+                    };
+                    self.select_timeline_key(key, toggle, window, cx);
+                    if !toggle {
+                        if self.timeline_selection.keys.len() > 1 {
+                            self.begin_group_drag(DragTarget::Keys(key), axis, at);
+                        } else {
+                            self.timeline_drag = Some(TimelineDrag::Key {
+                                index,
+                                range,
+                                press: Some(at),
+                            });
+                        }
+                    }
                     cx.notify();
                     return;
                 }
@@ -2551,12 +2699,19 @@ impl Editor {
                     return;
                 }
             }
-        } else if let Some(clip) = self.cue_at(axis, at) {
+        } else if let Some(clip) = clip {
             let edge = trim_handles(axis, &clip, clip_bounds(axis, &clip))
                 .find_map(|(edge, bounds)| contains(bounds, at).then_some(edge))
                 .unwrap_or(0);
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
+            }
+            if self.timeline_selection.clips.len() > 1
+                && self.timeline_selection.clips.contains(&clip.id)
+            {
+                self.select_timeline_clip(clip.id, window, cx);
+                self.begin_group_drag(DragTarget::Clips(clip.id), axis, at);
+                return;
             }
             self.select(clip.id, false, window, cx);
             self.timeline_drag = Some(TimelineDrag::Clip {
@@ -2571,12 +2726,24 @@ impl Editor {
             });
             return;
         }
-        if at.y < axis.y(axis.key_lane_top(0)) {
-            self.clear_cue_selection(cx);
+        let area = if at.y < axis.y(axis.cue_lanes as f32 * axis.lane) || self.cue().is_none() {
+            Area::Clips
+        } else if at.y < axis.y(axis.graph_top()) {
+            Area::Keys
         } else {
-            self.key = None;
-            cx.notify();
+            Area::Curve
+        };
+        if self.clock.is_some() {
+            self.toggle_play(window, cx);
         }
+        self.timeline_drag = Some(TimelineDrag::Marquee(Marquee {
+            origin: at,
+            end: at,
+            area,
+            additive: toggle,
+        }));
+        cx.stop_propagation();
+        cx.notify();
     }
 
     pub(super) fn move_timeline(
@@ -2616,7 +2783,6 @@ impl Editor {
         let at = axis.time(position.x.clamp(axis.start_x(), axis.end_x()));
         let time = self.project.snap(at);
         let property = self.property;
-        let interval = 1.0 / self.project.fps;
         match drag {
             TimelineDrag::Scrub(_) => {
                 self.scrub_to(if self.has_video_preview() { at } else { time }, window, cx)
@@ -2742,44 +2908,19 @@ impl Editor {
                     cx.notify();
                 }
             }
-            TimelineDrag::PathKey {
-                id,
-                index,
-                at: original,
-                press,
-            } => {
-                let Some(cue) = self.cue().filter(|cue| cue.id == id) else {
-                    return;
-                };
-                let Some(shape) = cue.shape.as_ref() else {
-                    return;
-                };
-                let Some(key) = shape.keys.get(index) else {
-                    return;
-                };
-                if key.at == original && (position.x - press).abs() < px(4.0) {
-                    return;
-                }
-                let previous = index.checked_sub(1).map(|i| shape.keys[i].at);
-                let next = shape.keys.get(index + 1).map(|key| key.at);
-                let destination = retime_key(&self.project, cue, at, previous, next, interval);
-                if let Some(destination) = destination.filter(|&to| to - cue.start != key.at) {
-                    let local = destination - cue.start;
-                    self.cue_mut()
-                        .unwrap()
-                        .shape
-                        .as_mut()
-                        .unwrap()
-                        .retime_key(index, local);
-                    self.seek(destination, window, cx);
-                    self.note_change(cx);
-                }
+            TimelineDrag::Group(drag) => {
+                self.update_group_drag(drag, axis, position, window);
+                cx.notify();
+            }
+            TimelineDrag::Marquee(mut marquee) => {
+                marquee.end = position;
+                self.timeline_drag = Some(TimelineDrag::Marquee(marquee));
+                cx.notify();
             }
             TimelineDrag::Key {
                 index,
                 range,
                 press,
-                time_only,
             } => {
                 if let Some(press) = press {
                     if (position - press).magnitude() < 4.0 {
@@ -2789,7 +2930,6 @@ impl Editor {
                         index,
                         range,
                         press: None,
-                        time_only,
                     });
                 }
                 let Some(cue) = self.cue() else {
@@ -2806,7 +2946,7 @@ impl Editor {
                 let to = to - cue.start;
                 let track = self.cue_mut().unwrap().track_mut(property);
                 track.keys[index].at = to;
-                if !time_only && !property.is_color() {
+                if !property.is_color() {
                     track.set_key_value(index, Value::Scalar(range.value(axis, position.y)));
                 }
                 self.note_change(cx);

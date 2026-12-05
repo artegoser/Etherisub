@@ -4,6 +4,14 @@ use anyhow::{Result, ensure};
 
 use super::{Cue, Project};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CuePlacement {
+    pub id: u64,
+    pub layer: i32,
+    pub start: f64,
+    pub end: f64,
+}
+
 impl Project {
     /// Topmost compositing layer first, with empty layers still available.
     pub fn layer_ids(&self) -> Vec<i32> {
@@ -119,6 +127,50 @@ impl Project {
             self.use_native_layer_order(|cue| cue.id == id || Some(cue.id) == swap);
         }
         Ok(true)
+    }
+
+    pub(crate) fn place_cues(&mut self, placements: &[CuePlacement]) -> Result<()> {
+        let changes: BTreeMap<_, _> = placements.iter().map(|edit| (edit.id, edit)).collect();
+        let mut relayered = BTreeSet::new();
+        for edit in placements {
+            ensure!(
+                edit.start >= 0.0 && edit.end > edit.start && edit.end.is_finite(),
+                "Invalid clip timing"
+            );
+            let cue = self
+                .cues
+                .iter()
+                .find(|cue| cue.id == edit.id)
+                .ok_or_else(|| anyhow::anyhow!("A selected clip disappeared"))?;
+            if edit.layer != cue.layer {
+                relayered.insert(edit.id);
+            }
+            for other in self.cues.iter().filter(|other| other.id != edit.id) {
+                let (layer, start, end) = changes
+                    .get(&other.id)
+                    .map_or((other.layer, other.start, other.end), |other| {
+                        (other.layer, other.start, other.end)
+                    });
+                ensure!(
+                    edit.layer != layer || edit.start >= end - 1e-8 || start >= edit.end - 1e-8,
+                    "{} already has a clip at that time",
+                    self.layer_label(edit.layer),
+                );
+            }
+        }
+        for cue in &mut self.cues {
+            if let Some(edit) = changes.get(&cue.id) {
+                if cue.layer != edit.layer {
+                    self.layers.entry(cue.layer).or_default();
+                    self.layers.entry(edit.layer).or_default();
+                }
+                (cue.layer, cue.start, cue.end) = (edit.layer, edit.start, edit.end);
+            }
+        }
+        if !relayered.is_empty() {
+            self.use_native_layer_order(|cue| relayered.contains(&cue.id));
+        }
+        Ok(())
     }
 
     pub fn move_layer(&mut self, from: i32, to: i32) -> bool {
