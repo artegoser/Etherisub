@@ -8,7 +8,8 @@ use gpui_component::{
 };
 
 use super::{
-    Editor, Tab, button, button_base, button_label, theme::palette, window_chrome::menu_item,
+    Editor, Tab, button, button_base, button_label, icon_button, theme::palette,
+    window_chrome::menu_item,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -293,13 +294,15 @@ impl Editor {
                     .items_center()
                     .gap(px(4.0))
                     .flex_wrap()
-                    .child(button(
+                    .child(icon_button(
                         "cue-find",
+                        "search",
                         "Find / Replace",
                         self.cue_tools.find_open
                             || self.cue_tools.speaker.is_some()
                             || self.cue_tools.layer.is_some()
                             || !self.cue_tools.find.read(cx).value().is_empty(),
+                        true,
                         cx.listener(|this, _, window, cx| {
                             if this.cue_tools.find_open {
                                 this.cue_tools.close_find(window, cx);
@@ -311,10 +314,12 @@ impl Editor {
                         }),
                         cx,
                     ))
-                    .child(button(
+                    .child(icon_button(
                         "cue-batch",
+                        "adjustments",
                         "Batch edit",
                         self.cue_tools.batch_open,
+                        true,
                         cx.listener(|this, _, _, cx| {
                             this.cue_tools.batch_open = !this.cue_tools.batch_open;
                             if this.cue_tools.batch_open {
@@ -324,10 +329,12 @@ impl Editor {
                         }),
                         cx,
                     ))
-                    .child(button(
+                    .child(icon_button(
                         "cue-issues",
+                        "alert-triangle",
                         "Issues only",
                         self.cue_tools.issues_only,
+                        true,
                         cx.listener(|this, _, _, cx| {
                             this.cue_tools.issues_only = !this.cue_tools.issues_only;
                             cx.notify();
