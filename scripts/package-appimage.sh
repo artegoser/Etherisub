@@ -29,18 +29,22 @@ done
 
 install -m 755 scripts/appimage-launcher "$appdir/AppRun"
 
-cat > "$appdir/etherisub.desktop" <<'DESKTOP'
+app_id=com.artegoser.Etherisub
+cat > "$appdir/$app_id.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Etherisub
 Comment=Subtitle and motion editor
 Exec=etherisub
-Icon=etherisub
+Icon=$app_id
+StartupWMClass=$app_id
 Terminal=false
 Categories=AudioVideo;Video;
 DESKTOP
-install -m 644 assets/tabler/typography.svg "$appdir/etherisub.svg"
-desktop-file-validate "$appdir/etherisub.desktop"
+install -m 644 assets/etherisub.png "$appdir/$app_id.png"
+install -D -m 644 assets/etherisub.svg "$appdir/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+ln -s "$app_id.png" "$appdir/.DirIcon"
+desktop-file-validate "$appdir/$app_id.desktop"
 
 tool="$work/appimagetool"
 curl --fail --location --retry 2 \

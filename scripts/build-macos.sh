@@ -29,6 +29,16 @@ install -m 755 "$(brew --prefix libass)/lib/libass.9.dylib" "$macos/lib/libass.9
 install -m 644 LICENSE "$resources/LICENSE"
 install -m 644 assets/tabler/LICENSE "$resources/LICENSE-Tabler"
 tar -xOf "$archive" "ffmpeg-$version/COPYING.LGPLv2.1" > "$resources/LICENSE-FFmpeg"
+
+iconset="$work/Etherisub.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" assets/etherisub.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    retina=$((size * 2))
+    sips -z "$retina" "$retina" assets/etherisub.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$resources/Etherisub.icns"
+
 for formula in libass $(brew deps --installed libass); do
     for notice in "$(brew --prefix "$formula")"/{COPYING,LICENSE,LICENSE.txt}; do
         if [[ -f "$notice" ]]; then
@@ -56,6 +66,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleName</key><string>Etherisub</string>
     <key>CFBundleExecutable</key><string>etherisub</string>
+    <key>CFBundleIconFile</key><string>Etherisub.icns</string>
     <key>CFBundleIdentifier</key><string>io.github.artegoser.Etherisub</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>$bundle_version</string>

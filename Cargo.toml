@@ -25,6 +25,9 @@ tempfile = "3"
 ttf-parser = "0.25.1"
 unicode-segmentation = "1"
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["async-std", "raw_handle", "wayland"] }
 futures-lite = "2"

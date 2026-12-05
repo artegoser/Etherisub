@@ -8,6 +8,7 @@ DefaultDirName={autopf}\Etherisub
 PrivilegesRequired=lowest
 ArchitecturesAllowed={#TargetOs}
 ArchitecturesInstallIn64BitMode={#TargetOs}
+SetupIconFile=..\assets\etherisub.ico
 UninstallDisplayIcon={app}\etherisub.exe
 WizardStyle=modern
 Compression=lzma2

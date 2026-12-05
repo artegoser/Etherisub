@@ -1836,6 +1836,7 @@ dependencies = [
  "ciborium",
  "clap",
  "cpal",
+ "embed-resource",
  "ffmpeg-next",
  "futures-lite 2.6.1",
  "gpui",
