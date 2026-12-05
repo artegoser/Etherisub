@@ -330,7 +330,7 @@ struct Editor {
     info: Option<media::Info>,
     waveform: media::Waveform,
     picture: Option<media::PreviewFrame>,
-    scrub_preview: preview::ScrubPreview,
+    pending_preview: preview::PendingPreview,
     media_epoch: u64,
     loading: bool,
     waiting_picture: bool,
@@ -467,7 +467,7 @@ impl Editor {
             info: None,
             waveform: Default::default(),
             picture: None,
-            scrub_preview: Default::default(),
+            pending_preview: Default::default(),
             media_epoch: 0,
             loading: false,
             waiting_picture: false,
@@ -661,6 +661,9 @@ impl Editor {
     fn set_time(&mut self, time: f64, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let time = time.clamp(0.0, self.range_end());
         self.time = time;
+        if explicit {
+            self.pending_preview = Default::default();
+        }
         if explicit && self.clock.is_some() {
             self.clock = Some((Instant::now(), time));
         }
@@ -712,7 +715,6 @@ impl Editor {
     }
 
     fn start_scrub(&mut self, at: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.scrub_preview = Default::default();
         self.finish_inline(false, window, cx);
         self.seek(at, window, cx);
         self.ensure_task(window, cx);
@@ -1405,7 +1407,7 @@ impl Editor {
     }
 
     fn clear_picture(&mut self, window: &mut Window) {
-        self.scrub_preview = Default::default();
+        self.pending_preview = Default::default();
         if let Some(image) = self.ass_preview.borrow_mut().clear_video(window)
             && !self.has_cached_picture(&image)
         {
