@@ -23,7 +23,6 @@ const FORM_WIDTH: f32 = 420.0;
 const FORM_PADDING: f32 = 12.0;
 const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
-pub(super) const TEXT_TOOLBAR_HEIGHT: f32 = 38.0;
 const VALUE_WIDTH: f32 = 92.0;
 const KEY_BUTTON_WIDTH: f32 = 20.0;
 
@@ -1463,21 +1462,20 @@ impl Editor {
         }
     }
 
-    pub(super) fn text_toolbar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn text_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let cue = self.cue().filter(|cue| !ass_drawing::is_drawing(cue))?;
         let p = palette(cx);
         let toolbar = div()
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
             .flex_none()
-            .h(px(TEXT_TOOLBAR_HEIGHT))
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(6.0))
             .bg(rgb(p.panel))
             .border_b_1()
             .border_color(rgb(p.line));
-        let Some(cue) = self.cue().filter(|cue| !ass_drawing::is_drawing(cue)) else {
-            return toolbar.child(field_label("Select a subtitle to style it", p));
-        };
         let emphasis =
             |style: Emphasis, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
                 let active = self
@@ -1527,66 +1525,75 @@ impl Editor {
         if !(100..=900).contains(&weight) || !weight.is_multiple_of(100) {
             weights.push(Choice::new(weight, weight.to_string()));
         }
-        let separator = || div().w(px(1.0)).h(px(20.0)).flex_none().bg(rgb(p.line));
         let alignment = cue_alignment(cue);
         let horizontal = (alignment / 3) * 3;
-        toolbar
-            .child(
-                div().w(px(180.0)).flex_none().child(
-                    self.inspector
-                        .font
-                        .view(self.inspector.font_family(cue), cx),
-                ),
-            )
-            .child(
-                Selector::new(
-                    "subtitle-font-weight",
-                    "Regular",
-                    cx.entity().downgrade(),
-                    move |weight, editor, _, cx| {
-                        editor.set_font_weight(id, weight, cx);
-                    },
+        let group = || div().flex().flex_none().items_center().gap(px(6.0));
+        Some(
+            toolbar
+                .child(
+                    group()
+                        .child(
+                            div().w(px(180.0)).flex_none().child(
+                                self.inspector
+                                    .font
+                                    .view(self.inspector.font_family(cue), cx),
+                            ),
+                        )
+                        .child(
+                            Selector::new(
+                                "subtitle-font-weight",
+                                "Regular",
+                                cx.entity().downgrade(),
+                                move |weight, editor, _, cx| {
+                                    editor.set_font_weight(id, weight, cx);
+                                },
+                            )
+                            .width(px(126.0))
+                            .group("", weights)
+                            .selected(Some(weight))
+                            .disabled(cue.text.is_empty()),
+                        )
+                        .child(
+                            div().w(px(82.0)).flex_none().child(
+                                self.numeric_field(
+                                    Field::Value(Property::Size),
+                                    "toolbar-font-size",
+                                    cx,
+                                )
+                                .h(px(26.0)),
+                            ),
+                        ),
                 )
-                .width(px(126.0))
-                .group("", weights)
-                .selected(Some(weight))
-                .disabled(cue.text.is_empty()),
-            )
-            .child(
-                div().w(px(82.0)).flex_none().child(
-                    self.numeric_field(Field::Value(Property::Size), "toolbar-font-size", cx)
-                        .h(px(26.0)),
+                .child(div().flex().items_center().gap(px(4.0)).children([
+                    emphasis(Emphasis::Bold, weight >= 600, |cue| &mut cue.bold, cx),
+                    emphasis(Emphasis::Italic, cue.italic, |cue| &mut cue.italic, cx),
+                    emphasis(
+                        Emphasis::Underline,
+                        cue.underline,
+                        |cue| &mut cue.underline,
+                        cx,
+                    ),
+                    emphasis(Emphasis::Strike, cue.strike, |cue| &mut cue.strike, cx),
+                ]))
+                .child(
+                    group()
+                        .child(
+                            div()
+                                .w(px(92.0))
+                                .flex_none()
+                                .child(self.inspector.colors[0].clone()),
+                        )
+                        .child(self.alignment_buttons(
+                            alignment,
+                            [
+                                ("align-left", horizontal),
+                                ("align-center", horizontal + 1),
+                                ("align-right", horizontal + 2),
+                            ],
+                            cx,
+                        )),
                 ),
-            )
-            .child(separator())
-            .child(div().flex().items_center().gap(px(4.0)).children([
-                emphasis(Emphasis::Bold, weight >= 600, |cue| &mut cue.bold, cx),
-                emphasis(Emphasis::Italic, cue.italic, |cue| &mut cue.italic, cx),
-                emphasis(
-                    Emphasis::Underline,
-                    cue.underline,
-                    |cue| &mut cue.underline,
-                    cx,
-                ),
-                emphasis(Emphasis::Strike, cue.strike, |cue| &mut cue.strike, cx),
-            ]))
-            .child(separator())
-            .child(
-                div()
-                    .w(px(92.0))
-                    .flex_none()
-                    .child(self.inspector.colors[0].clone()),
-            )
-            .child(separator())
-            .child(self.alignment_buttons(
-                alignment,
-                [
-                    ("align-left", horizontal),
-                    ("align-center", horizontal + 1),
-                    ("align-right", horizontal + 2),
-                ],
-                cx,
-            ))
+        )
     }
 
     fn appearance_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {

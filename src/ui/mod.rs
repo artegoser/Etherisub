@@ -2517,8 +2517,7 @@ impl Render for Editor {
         let compact = width < 1050.0;
         let workspace_height =
             f32::from(viewport.height - paddings.top - paddings.bottom - TITLE_BAR_HEIGHT)
-                - STATUS_HEIGHT
-                - inspector::TEXT_TOOLBAR_HEIGHT;
+                - STATUS_HEIGHT;
         let properties_width = (width * 0.30).clamp(
             MIN_PROPERTIES_WIDTH,
             (width - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),
@@ -2648,60 +2647,66 @@ impl Render for Editor {
                 this.move_cue_range(event, cx);
             }))
             .child(self.window_bar(client_title_bar, corners, window, cx))
-            .child(self.text_toolbar(cx))
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("workspace-columns")
-                        .child(
-                            resizable_panel()
-                                .size(px(width - properties_width))
-                                .size_range(px(MIN_EDITOR_WIDTH)..Pixels::MAX)
-                                .child(
-                                    v_resizable(splitter)
-                                        .child(
-                                            resizable_panel()
-                                                .size(px(player_height))
-                                                .size_range(px(MIN_PLAYER_HEIGHT)..Pixels::MAX)
-                                                .child(self.preview(window, cx)),
-                                        )
-                                        .child(
-                                            resizable_panel()
-                                                .size(px(workspace_height - player_height))
-                                                .size_range(px(min_workspace_panel)..Pixels::MAX)
-                                                .child(
-                                                    div()
-                                                        .size_full()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .child(self.transport(compact, cx))
-                                                        .child(self.time_ruler(cx))
-                                                        .child(self.waveform_view(cx))
-                                                        .child(
-                                                            div()
-                                                                .h(px(1.0))
-                                                                .flex_none()
-                                                                .bg(rgb(p.line)),
-                                                        )
-                                                        .child(match self.tab {
-                                                            Tab::Timeline => {
-                                                                self.timeline(cx).into_any_element()
-                                                            }
-                                                            Tab::Cues => self
-                                                                .cue_list(window, cx)
-                                                                .into_any_element(),
-                                                        })
-                                                        .child(self.workspace_tabs(cx)),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size(px(properties_width))
-                                .size_range(px(MIN_PROPERTIES_WIDTH)..px(inspector::MAX_WIDTH))
-                                .child(self.inspector_view(cx)),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        h_resizable("workspace-columns")
+                            .child(
+                                resizable_panel()
+                                    .size(px(width - properties_width))
+                                    .size_range(px(MIN_EDITOR_WIDTH)..Pixels::MAX)
+                                    .child(
+                                        v_resizable(splitter)
+                                            .child(
+                                                resizable_panel()
+                                                    .size(px(player_height))
+                                                    .size_range(px(MIN_PLAYER_HEIGHT)..Pixels::MAX)
+                                                    .child(self.preview(window, cx)),
+                                            )
+                                            .child(
+                                                resizable_panel()
+                                                    .size(px(workspace_height - player_height))
+                                                    .size_range(
+                                                        px(min_workspace_panel)..Pixels::MAX,
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .size_full()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .child(self.transport(compact, cx))
+                                                            .child(self.time_ruler(cx))
+                                                            .child(self.waveform_view(cx))
+                                                            .child(
+                                                                div()
+                                                                    .h(px(1.0))
+                                                                    .flex_none()
+                                                                    .bg(rgb(p.line)),
+                                                            )
+                                                            .child(match self.tab {
+                                                                Tab::Timeline => self
+                                                                    .timeline(cx)
+                                                                    .into_any_element(),
+                                                                Tab::Cues => self
+                                                                    .cue_list(window, cx)
+                                                                    .into_any_element(),
+                                                            })
+                                                            .child(self.workspace_tabs(cx)),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(px(properties_width))
+                                    .size_range(px(MIN_PROPERTIES_WIDTH)..px(inspector::MAX_WIDTH))
+                                    .child(self.inspector_view(cx)),
+                            ),
+                    )
+                    .child(pane_cursor::limits(self.preview_area.clone())),
             )
             .child(
                 div()
@@ -2777,10 +2782,6 @@ impl Render for Editor {
             .when(self.ass_source.is_some(), |editor| {
                 editor.child(self.ass_source_dialog(corners, cx))
             })
-            .child(pane_cursor::limits(
-                self.preview_area.clone(),
-                size(px(width), px(workspace_height)),
-            ))
             .children(client_frame(window, corners, cx))
             .child(number_input::capture(
                 cx.entity().downgrade(),

@@ -4,17 +4,14 @@ use gpui::{prelude::*, *};
 
 use super::{MIN_EDITOR_WIDTH, MIN_PLAYER_HEIGHT, MIN_PROPERTIES_WIDTH, MIN_TIMELINE_HEIGHT};
 
-pub(super) fn limits(
-    preview: Rc<Cell<Bounds<Pixels>>>,
-    workspace: Size<Pixels>,
-) -> impl IntoElement {
+pub(super) fn limits(preview: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     canvas(
-        move |_, window, _| {
+        move |workspace, window, _| {
             let preview = preview.get();
             let left = preview.size.width;
-            let right = workspace.width - left;
-            let top = preview.size.height;
-            let bottom = workspace.height - top;
+            let right = workspace.right() - preview.right();
+            let top = preview.bottom() - workspace.top();
+            let bottom = workspace.bottom() - preview.bottom();
             let tolerance = px(1.0);
             let horizontal = direction(
                 left > px(MIN_EDITOR_WIDTH) + tolerance
@@ -34,8 +31,8 @@ pub(super) fn limits(
             [
                 horizontal.map(|style| {
                     let bounds = Bounds::new(
-                        point(preview.right() - px(4.0), preview.top()),
-                        size(px(9.0), workspace.height),
+                        point(preview.right() - px(4.0), workspace.top()),
+                        size(px(9.0), workspace.size.height),
                     );
                     (style, window.insert_hitbox(bounds, HitboxBehavior::Normal))
                 }),
@@ -55,6 +52,8 @@ pub(super) fn limits(
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 

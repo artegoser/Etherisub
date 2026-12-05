@@ -694,14 +694,41 @@ impl Editor {
     }
 
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let gutter = px(8.0);
+        let tools_width = px(42.0);
+        let controls_left = gutter * 2.0 + tools_width;
         div()
             .size_full()
             .flex()
-            .child(self.preview_toolbar(window, cx))
-            .child(self.preview_stage(window, cx))
+            .flex_col()
+            .children(self.text_toolbar(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.preview_stage(controls_left, window, cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gutter)
+                            .top(gutter)
+                            .bottom(gutter)
+                            .w(tools_width)
+                            .flex()
+                            .items_start()
+                            .child(self.preview_toolbar(window, cx)),
+                    ),
+            )
     }
 
-    fn preview_stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn preview_stage(
+        &self,
+        controls_left: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let sync = self.preview_sync();
         let presentation = self.ass_preview.borrow();
         let video = presentation.presented_video();
@@ -980,20 +1007,24 @@ impl Editor {
             )
             .when_some(inline, |preview, editor| preview.child(editor))
             .when(!empty && !loading, |preview| {
-                preview.child(self.preview_controls(cx))
-            })
-            .when_some(
-                if sampling_color {
+                let preview = preview.child(self.preview_controls(cx));
+                let hint = if sampling_color {
                     Some("Click the video to sample a color · Esc to cancel")
                 } else {
-                    self.preview_tool.hint().filter(|_| !loading)
-                },
-                |preview, hint| {
+                    self.preview_tool.hint().or_else(|| {
+                        self.info
+                            .as_ref()
+                            .filter(|info| !info.video)
+                            .map(|_| "Audio preview")
+                    })
+                };
+                preview.when_some(hint, |preview, hint| {
                     preview.child(
                         div()
                             .absolute()
-                            .bottom(px(10.0))
-                            .left(px(10.0))
+                            .bottom(px(8.0))
+                            .left(controls_left)
+                            .max_w(relative(0.82))
                             .bg(rgb(p.panel))
                             .border_1()
                             .border_color(rgb(p.line))
@@ -1004,8 +1035,8 @@ impl Editor {
                             .text_color(rgb(p.text))
                             .child(hint),
                     )
-                },
-            )
+                })
+            })
             .when(empty || loading, |preview| {
                 preview.child(
                     div()
@@ -1050,24 +1081,6 @@ impl Editor {
                         }),
                 )
             })
-            .when(
-                !empty && self.info.as_ref().is_some_and(|info| !info.video),
-                |preview| {
-                    preview.child(
-                        div()
-                            .absolute()
-                            .top(px(22.0))
-                            .left(px(22.0))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .bg(rgb(p.panel))
-                            .rounded(corners.compact)
-                            .text_size(px(11.0))
-                            .text_color(rgb(p.muted))
-                            .child("Audio preview"),
-                    )
-                },
-            )
     }
 
     fn rotate_handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -1272,15 +1285,19 @@ impl Editor {
         div()
             .id("preview-tools")
             .relative()
-            .h_full()
-            .flex_none()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_h_full()
+            .occlude()
             .bg(rgb(p.panel))
-            .border_r_1()
+            .rounded(radii(cx).control)
+            .border_1()
             .border_color(rgb(p.line))
             .child(
                 div()
                     .id("preview-tool-list")
-                    .h_full()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(scroll)
                     .child(tools),
@@ -1297,8 +1314,8 @@ impl Editor {
         let padding = px(3.0);
         div()
             .absolute()
-            .top(px(10.0))
-            .right(px(10.0))
+            .top(px(8.0))
+            .right(px(8.0))
             .flex()
             .items_center()
             .gap(px(3.0))
