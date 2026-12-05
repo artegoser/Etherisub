@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Bezier, Keyframe, Project, Property, Track, Value};
+use super::{Bezier, Cue, Keyframe, Project, Property, Track, Value};
 
 pub const READING_TARGET: f64 = 17.0;
 pub const READING_LIMIT: f64 = 20.0;
@@ -45,19 +45,15 @@ fn phrase_break(text: &str, total: usize) -> Option<usize> {
 }
 
 impl Project {
-    pub fn split_cue(&mut self, id: u64, caret: Option<usize>) -> Result<u64> {
-        let index = self
-            .cues
-            .iter()
-            .position(|cue| cue.id == id)
-            .context("Cue disappeared")?;
-        let cue = &self.cues[index];
-        let total = character_count(&cue.text);
-        let at = caret
-            .or_else(|| phrase_break(&cue.text, total))
-            .context("This cue has no word boundary to split at")?;
+    pub fn split_point<'a>(&self, cue: &'a Cue, at: usize) -> Result<(f64, &'a str, &'a str)> {
         ensure!(
-            at <= cue.text.len() && cue.text.is_char_boundary(at),
+            cue.shape.is_none() && crate::formats::ass_drawing::spans(cue).next().is_none(),
+            "Choose a text cue to split"
+        );
+        ensure!(
+            cue.text
+                .grapheme_indices(true)
+                .any(|(index, _)| index == at),
             "Invalid split position"
         );
         let first = cue.text[..at].trim_end();
@@ -79,6 +75,20 @@ impl Project {
         let time = self
             .snap(cue.start + (cue.end - cue.start) * fraction)
             .clamp(earliest, latest);
+        Ok((time, first, rest))
+    }
+
+    pub fn split_cue(&mut self, id: u64, caret: Option<usize>) -> Result<u64> {
+        let index = self
+            .cues
+            .iter()
+            .position(|cue| cue.id == id)
+            .context("Cue disappeared")?;
+        let cue = &self.cues[index];
+        let at = caret
+            .or_else(|| phrase_break(&cue.text, character_count(&cue.text)))
+            .context("This cue has no word boundary to split at")?;
+        let (time, first, rest) = self.split_point(cue, at)?;
 
         let mut left = cue.clone();
         let mut right = cue.clone();
@@ -260,5 +270,18 @@ mod tests {
         let before = project.cues.clone();
         assert!(project.split_cue(id, None).is_err());
         assert_eq!(project.cues, before);
+    }
+
+    #[test]
+    fn precise_split_uses_graphemes_and_equalizes_reading_speed() -> Result<()> {
+        let mut project = Project::default();
+        let id = project.add(1.0, 7.0, "а👩‍💻бвгд");
+        assert!(project.split_cue(id, Some("а👩".len())).is_err());
+        project.split_cue(id, Some("а👩‍💻".len()))?;
+        assert_eq!(project.cues[0].text, "а👩‍💻");
+        assert_eq!(project.cues[1].text, "бвгд");
+        assert_eq!(project.cues[0].end, 3.0);
+        assert_eq!(project.cues[1].start, 3.0);
+        Ok(())
     }
 }

@@ -78,12 +78,14 @@ impl PreviewOverlay {
 struct HitMask {
     bounds: [u32; 4],
     alpha: Vec<u8>,
+    ink: Vec<[u32; 4]>,
 }
 
 impl HitMask {
     fn new(overlay: &libass::Overlay) -> Self {
         Self {
             bounds: [overlay.x, overlay.y, overlay.width, overlay.height],
+            ink: overlay.ink_bands.clone(),
             alpha: overlay
                 .bgra
                 .as_chunks::<4>()
@@ -285,23 +287,34 @@ impl Renderer {
             .filter(|_| self.matches_current_scene(frame))
     }
 
-    pub fn ink_bands(&self, frame: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
-        self.frame
-            .as_ref()
-            .and_then(|rendered| self.raster(rendered))
-            .map_or_else(Vec::new, |raster| {
-                raster
-                    .ink
-                    .iter()
-                    .map(|&[left, top, right, bottom]| {
-                        display_bounds(
-                            frame,
-                            raster.dimensions,
-                            [left, top, right - left, bottom - top],
-                        )
-                    })
-                    .collect()
+    pub fn ink_bands(&self, frame: Bounds<Pixels>, cue_id: u64) -> Vec<Bounds<Pixels>> {
+        let Some(rendered) = &self.frame else {
+            return Vec::new();
+        };
+        let Some(raster) = self.raster(rendered) else {
+            return Vec::new();
+        };
+        let ink = match rendered.scene.project.cues.as_slice() {
+            [cue] if cue.id == cue_id => raster.ink.as_slice(),
+            _ => raster
+                .hits
+                .as_ref()
+                .and_then(|hits| {
+                    hits.iter()
+                        .find(|(id, _)| *id == cue_id)
+                        .map(|(_, hit)| hit.ink.as_slice())
+                })
+                .unwrap_or_default(),
+        };
+        ink.iter()
+            .map(|&[left, top, right, bottom]| {
+                display_bounds(
+                    frame,
+                    raster.dimensions,
+                    [left, top, right - left, bottom - top],
+                )
             })
+            .collect()
     }
 
     pub fn pick(&self, frame: Bounds<Pixels>, position: Point<Pixels>) -> Option<u64> {

@@ -90,7 +90,7 @@ impl CaptionInk {
         frame: Bounds<Pixels>,
     ) -> Option<Self> {
         let (id, text) = cue?;
-        let bands = renderer.ink_bands(frame);
+        let bands = renderer.ink_bands(frame, *id);
         let bounds = bands.iter().copied().reduce(|a, b| a.union(&b))?;
         Some(Self {
             id: *id,
@@ -143,6 +143,13 @@ struct Caption {
     strike: bool,
     alignment: u8,
     wrap: u8,
+}
+
+struct SplitTarget {
+    cue: u64,
+    byte: usize,
+    caret: Point<Pixels>,
+    height: Pixels,
 }
 
 impl Caption {
@@ -441,6 +448,7 @@ impl Editor {
             Vec::new()
         };
         let show_selection = !selection.is_empty();
+        let split = self.split_target(window.mouse_position(), window);
 
         div()
             .h_full()
@@ -452,9 +460,10 @@ impl Editor {
             .when(self.preview_tool == Tool::Text, |element| {
                 element.cursor_text()
             })
-            .when(self.preview_tool.draws(), |element| {
-                element.cursor(CursorStyle::Crosshair)
-            })
+            .when(
+                self.preview_tool.draws() || self.preview_tool == Tool::Split,
+                |element| element.cursor(CursorStyle::Crosshair),
+            )
             .when(
                 self.preview_tool == Tool::Pan || self.preview_pan.is_some(),
                 |element| {
@@ -570,6 +579,11 @@ impl Editor {
                             }
                             if let Some(draft) = draft.as_ref() {
                                 draft.paint(frame, p.accent_text(), window);
+                            }
+                            if let Some(split) = &split {
+                                let bottom = split.caret + point(px(0.0), split.height);
+                                line(window, split.caret, bottom, p.base, 4.0);
+                                line(window, split.caret, bottom, p.playhead, 2.0);
                             }
                         });
                     },
@@ -784,6 +798,13 @@ impl Editor {
                 "Place text (T)",
                 cx,
             ))
+            .child(button(
+                Tool::Split,
+                "preview-split",
+                "scissors",
+                "Split subtitle (X)",
+                cx,
+            ))
             .child(div().h(px(1.0)).w(px(22.0)).flex_none().bg(rgb(p.line)))
             .child(button(
                 Tool::Draw(Kind::Rectangle),
@@ -961,11 +982,20 @@ impl Editor {
     }
 
     fn inline_layout(&self, cue: &Cue, window: &Window) -> (TextLayout, Bounds<Pixels>) {
-        let frame = self.preview_bounds.get();
         let ink = self.inline_ink.borrow();
         let ink = ink
             .as_ref()
             .filter(|ink| ink.id == cue.id && ink.text.as_ref() == cue.text);
+        self.caption_layout(cue, ink, window)
+    }
+
+    fn caption_layout(
+        &self,
+        cue: &Cue,
+        ink: Option<&CaptionInk>,
+        window: &Window,
+    ) -> (TextLayout, Bounds<Pixels>) {
+        let frame = self.preview_bounds.get();
         let mut caption = Caption::new(cue, self.time);
         let wrap = ink
             .filter(|_| caption.wrap != 2)
@@ -990,6 +1020,49 @@ impl Editor {
             .dilate(px(5.0))
             .intersect(&frame.intersect(&self.preview_area.get()));
         (layout, bounds)
+    }
+
+    fn split_target(&self, position: Point<Pixels>, window: &Window) -> Option<SplitTarget> {
+        if self.preview_tool != Tool::Split || self.clock.is_some() || self.loading {
+            return None;
+        }
+        let frame = self.preview_bounds.get();
+        if !frame
+            .intersect(&self.preview_area.get())
+            .contains(&position)
+        {
+            return None;
+        }
+
+        let renderer = self.ass_preview.borrow();
+        let picked = renderer.pick(frame, position);
+        let cue = self
+            .project
+            .cues
+            .iter()
+            .filter(|cue| {
+                cue.contains(self.time)
+                    && cue.shape.is_none()
+                    && ass_drawing::spans(cue).next().is_none()
+            })
+            .max_by_key(|cue| {
+                (
+                    picked == Some(cue.id),
+                    self.selected == Some(cue.id),
+                    cue.render_layer(),
+                    cue.id,
+                )
+            })?;
+        let ink = CaptionInk::measure(&renderer, Some(&(cue.id, cue.text.clone().into())), frame);
+        let (layout, _) = self.caption_layout(cue, ink.as_ref(), window);
+        let (byte, caret, height) = layout.split_hit(position)?;
+        self.project.split_point(cue, byte).ok()?;
+        Some(SplitTarget {
+            cue: cue.id,
+            byte,
+            caret,
+            height,
+        })
     }
 
     fn inline_editor(&self, cue: &Cue, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1133,6 +1206,15 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
+        if self.preview_tool == Tool::Split {
+            if event.click_count == 1
+                && let Some(split) = self.split_target(event.position, window)
+            {
+                self.split_cue(split.cue, Some(split.byte), window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         let picked = if self.preview_tool == Tool::Select {
             self.ass_preview.borrow().pick(frame, event.position)
         } else {
@@ -1253,6 +1335,10 @@ impl Editor {
             return;
         }
         if self.move_vector(point, cx) {
+            return;
+        }
+        if self.preview_tool == Tool::Split && self.clock.is_none() {
+            cx.notify();
             return;
         }
         let Some(drag) = &self.preview_drag else {

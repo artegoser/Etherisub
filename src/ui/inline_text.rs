@@ -183,6 +183,22 @@ impl TextLayout {
         (self.closest(row, position.x), row)
     }
 
+    pub fn split_hit(&self, position: Point<Pixels>) -> Option<(usize, Point<Pixels>, Pixels)> {
+        let (byte, index) = self.hit(position);
+        let row = self.rows.get(index)?;
+        let left = row.stops.iter().map(|(_, x)| *x).min()?;
+        let right = row.stops.iter().map(|(_, x)| *x).max()?;
+        let at = position - row.origin;
+        if right <= left
+            || !(left - px(3.0)..=right + px(3.0)).contains(&at.x)
+            || !(px(0.0)..=self.line_height).contains(&at.y)
+        {
+            return None;
+        }
+        let (caret, height) = self.caret(byte, Some(index))?;
+        Some((byte, caret, height))
+    }
+
     fn closest(&self, row: usize, x: Pixels) -> usize {
         let row = &self.rows[row];
         row.stops

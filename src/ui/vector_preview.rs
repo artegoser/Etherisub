@@ -298,6 +298,7 @@ pub(super) enum Tool {
     Select,
     Pan,
     Text,
+    Split,
     Draw(Kind),
     Mask,
     EditMask,
@@ -312,6 +313,7 @@ impl Tool {
         match self {
             Self::Select | Self::Pan | Self::EditMask => None,
             Self::Text => Some("Click to place text"),
+            Self::Split => Some("Click between characters to split the cue"),
             Self::Draw(Kind::Polygon) | Self::Mask => {
                 Some("Add points · Double-click, click first point, or press Enter to close")
             }
@@ -434,6 +436,9 @@ impl Editor {
         }
         self.finish_inline(false, window, cx);
         self.finish_vector(true, window, cx);
+        if tool == Tool::Split && self.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
         self.focus.focus(window);
         self.preview_tool = tool;
         cx.notify();

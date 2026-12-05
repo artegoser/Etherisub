@@ -1896,6 +1896,7 @@ impl Editor {
         if key.key == "escape"
             && (self.preview_tool.draws()
                 || self.preview_tool == vector_preview::Tool::EditMask
+                || self.preview_tool == vector_preview::Tool::Split
                 || self.vector_gesture.is_some())
         {
             self.finish_vector(true, window, cx);
@@ -1992,6 +1993,7 @@ impl Editor {
                     self.choose_preview_tool(tool, window, cx);
                 }
                 "v" => self.choose_preview_tool(vector_preview::Tool::Select, window, cx),
+                "x" => self.choose_preview_tool(vector_preview::Tool::Split, window, cx),
                 "h" => self.choose_preview_tool(vector_preview::Tool::Pan, window, cx),
                 "escape" if self.key.is_some() || self.timeline_drag.is_some() => {
                     if matches!(
