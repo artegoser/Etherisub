@@ -19,8 +19,6 @@
 - Import and export ASS, SRT, and WebVTT. Save editable projects as `.ether`.
 - Manage embedded audio and subtitle tracks, or render subtitles into the video.
 
-Release packages include FFmpeg and libass.
-
 ## Build from source
 
 You’ll need stable Rust, FFmpeg development libraries, and libass. Platform setup is in the [release workflow](.github/workflows/release.yml).

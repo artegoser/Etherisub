@@ -51,24 +51,29 @@ jq -r '.body // ""' "$work/release.json" |
     awk -v begin="$begin" -v end="$end" '
         $0 == begin { managed = 1; next }
         $0 == end { managed = 0; next }
-        !managed && /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
-        !managed { printf "%s", blank; print; blank = "" }
-    ' > "$work/notes"
+        !managed && /^[[:space:]]*$/ { if (seen) blank = blank $0 "\n"; next }
+        !managed { printf "%s", blank; print; blank = ""; seen = 1 }
+    ' > "$work/custom-notes"
 
-range="$GITHUB_SHA"
-if previous="$(git describe --tags --abbrev=0 --first-parent "${GITHUB_SHA}^" 2>/dev/null)"; then
-    range="$previous..$GITHUB_SHA"
-fi
+repo_url="${GITHUB_SERVER_URL:-https://github.com}/$repo"
+tag_url="$(jq -rn --arg tag "$RELEASE_TAG" '$tag | @uri')"
 {
-    printf '\n%s\n## Changes\n\n' "$begin"
-    git log --no-merges --format='- %s (%h)' "$range" --
-    printf '\n## Downloads\n\n'
+    printf '%s\n## Downloads\n\n' "$begin"
     for i in "${!files[@]}"; do
-        url="$(jq -er --arg file "${files[i]}" '.assets[] | select(.name == $file and .state == "uploaded") | .browser_download_url' "$work/release.json")"
-        printf -- '- [%s](<%s>)\n' "${labels[i]}" "$url"
+        jq -e --arg file "${files[i]}" 'any(.assets[]; .name == $file and .state == "uploaded")' \
+            "$work/release.json" > /dev/null
+        printf -- '- [%s](<%s/releases/download/%s/%s>)\n' "${labels[i]}" "$repo_url" "$tag_url" "${files[i]}"
     done
+    if previous="$(git describe --tags --abbrev=0 --first-parent --match 'v[0-9]*' "${GITHUB_SHA}^" 2>/dev/null)"; then
+        previous_url="$(jq -rn --arg tag "$previous" '$tag | @uri')"
+        printf '\n[Full changelog](<%s/compare/%s...%s>)\n' "$repo_url" "$previous_url" "$tag_url"
+    fi
     printf '\n%s\n' "$end"
-} >> "$work/notes"
+    if [[ -s "$work/custom-notes" ]]; then
+        printf '\n'
+        cat "$work/custom-notes"
+    fi
+} > "$work/notes"
 
 jq --rawfile body "$work/notes" -n '{body: $body}' |
     gh api --method PATCH "$endpoint" --input - --silent
