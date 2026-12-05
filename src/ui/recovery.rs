@@ -115,6 +115,14 @@ impl Recovery {
     pub fn available(&self) -> bool {
         self.pending.is_some()
     }
+
+    pub fn persist_session(&self, update: super::session::Update) {
+        let _ = self.worker.send(Box::new(move |_| {
+            if let Err(error) = update.persist() {
+                eprintln!("Save Etherisub session: {error:#}");
+            }
+        }));
+    }
 }
 
 impl Store {
@@ -294,6 +302,9 @@ impl Editor {
     pub(super) fn dismiss_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recovery.open = false;
         self.focus.focus(window);
+        if std::mem::take(&mut self.reopen_after_recovery) {
+            self.open_recent_project(window, cx);
+        }
         cx.notify();
     }
 
@@ -411,6 +422,7 @@ impl Editor {
             }
             false
         } else {
+            self.remember_playhead();
             self.autosave(cx);
             true
         }
@@ -473,6 +485,7 @@ impl Editor {
                             "Recover",
                             true,
                             cx.listener(|editor, _, window, cx| {
+                                editor.reopen_after_recovery = false;
                                 editor.dismiss_recovery(window, cx);
                                 if editor.dirty {
                                     editor.confirm_unsaved(unsaved::Target::Recover, window, cx);

@@ -18,6 +18,7 @@ mod preview;
 mod recovery;
 mod scrolling;
 mod selector;
+mod session;
 mod settings;
 mod speakers;
 mod text_input;
@@ -75,6 +76,7 @@ pub fn run(path: Option<PathBuf>) {
     });
     let debug = debug_log::start();
     let settings = settings::load();
+    let session = session::Session::load();
     let (recovery, recovery_worker) = recovery::Recovery::new();
     debug_log::event(
         "app.started",
@@ -155,7 +157,7 @@ pub fn run(path: Option<PathBuf>) {
             };
             let result = cx.open_window(options, move |window, cx| {
                 window.set_rem_size(px(13.0));
-                let editor = cx.new(|cx| Editor::new(path, recovery, window, cx));
+                let editor = cx.new(|cx| Editor::new(path, recovery, session, window, cx));
                 cx.new(|cx| Root::new(editor, window, cx))
             });
             match result {
@@ -269,6 +271,8 @@ struct Editor {
     unsaved_focus: FocusHandle,
     dirty: bool,
     recovery: recovery::Recovery,
+    session: session::Session,
+    reopen_after_recovery: bool,
     selected: Option<u64>,
     selected_layer: Option<i32>,
     layer_edit: Option<layers::LayerEdit>,
@@ -327,6 +331,7 @@ struct Editor {
     media_epoch: u64,
     loading: bool,
     waiting_picture: bool,
+    clamp_restored_playhead: bool,
     fit_on_open: bool,
     status: Option<(String, bool)>,
     task: Option<Task<()>>,
@@ -336,6 +341,7 @@ impl Editor {
     fn new(
         path: Option<PathBuf>,
         recovery: recovery::Recovery,
+        session: session::Session,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -398,6 +404,8 @@ impl Editor {
             unsaved_focus: cx.focus_handle(),
             dirty: false,
             recovery,
+            session,
+            reopen_after_recovery: false,
             selected: None,
             selected_layer: None,
             layer_edit: None,
@@ -456,20 +464,22 @@ impl Editor {
             media_epoch: 0,
             loading: false,
             waiting_picture: false,
+            clamp_restored_playhead: false,
             fit_on_open: false,
             status: None,
             task: None,
         };
-        let recover_on_start = path.is_none();
         if let Some(path) = path {
             if Format::from_path(&path).is_ok() {
-                editor.open_subtitle_path(path, window, cx);
+                editor.open_subtitle_path(path, None, window, cx);
             } else {
                 editor.load_media(path, true, window, cx);
             }
-        }
-        if recover_on_start {
+        } else if editor.recovery.available() {
+            editor.reopen_after_recovery = true;
             editor.show_recovery(window, cx);
+        } else {
+            editor.open_recent_project(window, cx);
         }
         editor.start_recovery_timer(cx);
         let weak = cx.entity().downgrade();
@@ -660,6 +670,7 @@ impl Editor {
     }
 
     fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.clamp_restored_playhead = false;
         self.set_time(time, true, window, cx);
     }
 
@@ -1247,7 +1258,14 @@ impl Editor {
                     if let Some(track) = preferred {
                         self.open_track(track, window, cx);
                     }
-                    if self.fit_on_open {
+                    if std::mem::take(&mut self.clamp_restored_playhead) {
+                        let duration = self.duration();
+                        self.view.fit(duration);
+                        if duration > 0.0 && self.time > duration {
+                            self.seek(duration, window, cx);
+                            self.deselect(cx);
+                        }
+                    } else if self.fit_on_open {
                         self.view.fit(self.duration());
                     }
                 }
@@ -1390,7 +1408,7 @@ impl Editor {
 
     fn install_project(
         &mut self,
-        project: Project,
+        mut project: Project,
         path: Option<PathBuf>,
         importing: bool,
         warnings: Vec<&'static str>,
@@ -1403,6 +1421,7 @@ impl Editor {
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."))
             .to_owned();
+        let playhead = project.playhead.take();
         self.project = if importing {
             let mut project = project;
             project.media = self.project.media.clone();
@@ -1437,12 +1456,18 @@ impl Editor {
         } else {
             self.ass_preview.borrow_mut().reset(window);
         }
-        self.time = 0.0;
+        self.clamp_restored_playhead = false;
+        self.time = playhead.unwrap_or(0.0);
         if !importing && let Some(media) = self.project.media.clone() {
             self.load_media(parent.join(media), false, window, cx);
         }
-        self.view.fit(self.duration());
-        if let Some(id) = self.project.sorted().first().map(|cue| cue.id) {
+        self.view.fit(self.duration().max(self.time));
+        if playhead.is_some() {
+            self.clamp_restored_playhead = self.loading;
+            if let Some(id) = self.playback_cue() {
+                self.select(id, false, window, cx);
+            }
+        } else if let Some(id) = self.project.sorted().first().map(|cue| cue.id) {
             self.select(id, true, window, cx);
         } else {
             self.seek(0.0, window, cx);
@@ -1547,7 +1572,7 @@ impl Editor {
                                     cx,
                                 );
                             } else {
-                                editor.open_subtitle_path(path, window, cx);
+                                editor.open_subtitle_path(path, None, window, cx);
                             }
                         }
                         Open::Media => editor.load_media(path, true, window, cx),
@@ -1557,7 +1582,22 @@ impl Editor {
         );
     }
 
-    fn open_subtitle_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_recent_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.session.recent_project() {
+            let playhead = project
+                .playhead
+                .filter(|time| time.is_finite() && *time >= 0.0);
+            self.open_subtitle_path(project.path, playhead, window, cx);
+        }
+    }
+
+    fn open_subtitle_path(
+        &mut self,
+        path: PathBuf,
+        resume: Option<f64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.media_job.is_some() {
             return;
         }
@@ -1572,6 +1612,7 @@ impl Editor {
         };
         self.media_job = Some(media_workflows::MediaJob::new(caption));
         let task = cx.background_spawn(async move {
+            let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|format| {
                 let (mut project, warnings) = formats::read(&path)?;
                 project.separate_layer_overlaps();
@@ -1603,7 +1644,9 @@ impl Editor {
                     {
                         editor.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);
                     }
-                    Ok((project, importing, warnings)) => {
+                    Ok((mut project, importing, warnings)) => {
+                        project.playhead = resume.or(project.playhead);
+                        let playhead = project.playhead;
                         editor.discard_current_recovery(cx);
                         editor.install_project(
                             project,
@@ -1613,8 +1656,12 @@ impl Editor {
                             window,
                             cx,
                         );
+                        if !importing {
+                            editor.remember_project(playhead);
+                        }
                     }
                     Err(error) => {
+                        editor.update_session(session::Update::ForgetProject(path));
                         debug_log::event("subtitles.import.failed", format_args!("{error:#}"));
                         editor.report(format!("{error:#}"), cx);
                     }
@@ -1626,6 +1673,9 @@ impl Editor {
     }
 
     fn file_directory(&self, prefer_media: bool) -> PathBuf {
+        if let Some(directory) = self.session.directory() {
+            return directory.to_owned();
+        }
         let project = self.path.as_deref();
         let media = self.project.media.as_deref();
         let path = if prefer_media {
@@ -1714,8 +1764,10 @@ impl Editor {
             "Exporting subtitles…"
         };
         self.media_job = Some(media_workflows::MediaJob::new(description));
-        let snapshot = self.project.clone();
+        let mut snapshot = self.project.clone();
+        snapshot.playhead = saving_project.then_some(self.time);
         let task = cx.background_spawn(async move {
+            let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|actual| {
                 anyhow::ensure!(
                     actual == format,
@@ -1723,16 +1775,18 @@ impl Editor {
                 );
                 formats::write(&snapshot, &path)
             });
-            (path, snapshot, result)
+            let playhead = snapshot.playhead.take();
+            (path, snapshot, playhead, result)
         });
         cx.spawn_in(window, async move |editor, cx| {
-            let (path, snapshot, result) = task.await;
+            let (path, snapshot, playhead, result) = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 match result {
                     Ok(warnings) => {
                         if saving_project {
                             editor.path = Some(path.clone());
+                            editor.remember_project(playhead);
                             editor.history.saved(&snapshot);
                             editor.dirty = editor.history.dirty(&editor.project);
                             if !editor.dirty {

@@ -782,6 +782,8 @@ pub struct Project {
     pub fps: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playhead: Option<f64>,
     pub cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layers: std::collections::BTreeMap<i32, String>,
@@ -801,6 +803,7 @@ impl Default for Project {
             height: 1080,
             fps: 24.0,
             media: None,
+            playhead: None,
             cues: Vec::new(),
             layers: Default::default(),
             speakers: Default::default(),
@@ -846,6 +849,11 @@ impl Project {
             "Invalid canvas dimensions"
         );
         ensure!((0.01..=480.0).contains(&self.fps), "Invalid frame rate");
+        ensure!(
+            self.playhead
+                .is_none_or(|time| time.is_finite() && time >= 0.0),
+            "Invalid saved playhead position"
+        );
         let mut ids = std::collections::HashSet::new();
         for cue in &self.cues {
             ensure!(

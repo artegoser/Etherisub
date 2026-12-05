@@ -600,6 +600,7 @@ mod tests {
     fn project_round_trip_keeps_bezier_handles_and_reports_loss_in_srt() {
         use crate::model::{Property, Value};
         let mut project = Project::default();
+        project.playhead = Some(2.375);
         project.add(0.0, 4.0, "Hello");
         let track = project.cues[0].track_mut(Property::X);
         track.set_key(0.0, Value::Scalar(0.25));

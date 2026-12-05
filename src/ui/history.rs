@@ -70,6 +70,12 @@ impl History {
         self.saved.as_ref() != Some(project)
     }
 
+    pub fn has_saved_media(&self, project: &Project) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| saved.media == project.media)
+    }
+
     pub fn subtitles_dirty(&self, project: &Project) -> bool {
         self.saved.as_ref().map_or_else(
             || {

@@ -172,11 +172,15 @@ impl Editor {
                     let path =
                         result.and_then(|path| apply_extension(path, request.output.as_ref()))?;
                     Ok::<_, anyhow::Error>(path.map(|path| {
-                        if request.output.is_none() && matches!(request.filter, Filter::Any) {
-                            path.canonicalize().unwrap_or(path)
-                        } else {
-                            path
-                        }
+                        let path = std::path::absolute(&path).unwrap_or(path);
+                        let directory = path.parent().map(Path::to_owned);
+                        let path =
+                            if request.output.is_none() && matches!(request.filter, Filter::Any) {
+                                path.canonicalize().unwrap_or(path)
+                            } else {
+                                path
+                            };
+                        (path, directory)
                     }))
                 })
                 .await;
@@ -184,7 +188,13 @@ impl Editor {
                 editor.file_picker.take();
                 cx.notify();
                 let path = match result {
-                    Ok(path) => {
+                    Ok(selection) => {
+                        let path = selection.map(|(path, directory)| {
+                            if let Some(directory) = directory {
+                                editor.update_session(super::session::Update::Directory(directory));
+                            }
+                            path
+                        });
                         debug_log::event(
                             "file.picker.finish",
                             format_args!("title={title:?} result={path:?}"),
