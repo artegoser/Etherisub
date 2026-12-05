@@ -16,6 +16,52 @@ const MAX_ZOOM: f32 = 6.0;
 const ZOOM_STEP: f32 = 1.10;
 const WHEEL_LINES_PER_DOUBLE: f32 = 12.0; // Four standard three-line notches.
 const TRACKPAD_PIXELS_PER_DOUBLE: f32 = 150.0;
+const ROTATION_HIT_SIZE: Pixels = px(24.0);
+const ROTATION_STEM: Pixels = px(19.0);
+
+fn rotation_grip(
+    selection: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let radius = ROTATION_HIT_SIZE / 2.0;
+    if selection.intersect(&visible).is_empty() || visible.size.width < ROTATION_HIT_SIZE {
+        return None;
+    }
+    let x = selection
+        .center()
+        .x
+        .clamp(visible.left() + radius, visible.right() - radius);
+    if !(selection.left()..=selection.right()).contains(&x) {
+        return None;
+    }
+    let (edge, center) = if selection.top() - ROTATION_STEM - radius >= visible.top() {
+        (selection.top(), selection.top() - ROTATION_STEM)
+    } else if selection.bottom() + ROTATION_STEM + radius <= visible.bottom() {
+        (selection.bottom(), selection.bottom() + ROTATION_STEM)
+    } else {
+        return None;
+    };
+    Some((point(x, edge), point(x, center)))
+}
+
+fn shape_rotation_grip(
+    corners: [Point<Pixels>; 4],
+    visible: Bounds<Pixels>,
+) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let pivot = (corners[0] + corners[1] + corners[2] + corners[3]) / 4.0;
+    let radius = point(ROTATION_HIT_SIZE, ROTATION_HIT_SIZE) / 2.0;
+    [0, 2, 1, 3].into_iter().find_map(|index| {
+        let edge = (corners[index] + corners[(index + 1) % 4]) / 2.0;
+        let outward = edge - pivot;
+        let length = outward.magnitude();
+        if length < 1e-3 || !visible.contains(&edge) {
+            return None;
+        }
+        let center = edge + outward * f32::from(ROTATION_STEM) / length as f32;
+        (visible.contains(&(center - radius)) && visible.contains(&(center + radius)))
+            .then_some((edge, center))
+    })
+}
 
 fn wheel_zoom(delta: ScrollDelta) -> f32 {
     match delta {
@@ -543,7 +589,7 @@ impl Editor {
             }))
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         let raster = fit(bounds, ratio);
                         let frame = camera.frame(raster);
                         area.set(bounds);
@@ -571,15 +617,44 @@ impl Editor {
                                         ink.controls(caption.bounds, caption.height)
                                     })
                             });
+                        let shapes = vector.as_ref().map_or_else(Vec::new, |cue| {
+                            if editing_mask {
+                                VectorShape::clips(cue, frame, script).collect()
+                            } else {
+                                VectorShape::all(cue, frame, script, time)
+                            }
+                        });
+                        let rotation = (|| {
+                            let mut handle = rotate_handle?.into_any_element();
+                            let visible = frame.intersect(&bounds);
+                            let (edge, center) = controls
+                                .and_then(|selection| rotation_grip(selection, visible))
+                                .or_else(|| {
+                                    shapes.iter().find_map(|shape| {
+                                        shape_rotation_grip(shape.transform_corners(), visible)
+                                    })
+                                })?;
+                            let available = AvailableSpace::Definite(ROTATION_HIT_SIZE);
+                            handle.layout_as_root(size(available, available), window, cx);
+                            window.defer_draw(
+                                handle,
+                                center - point(ROTATION_HIT_SIZE, ROTATION_HIT_SIZE) / 2.0,
+                                0,
+                            );
+                            Some((edge, center))
+                        })();
                         let mut ink = ink.borrow_mut();
                         let ink_changed = *ink != measurement;
                         *ink = measurement;
                         if edit_id.is_some() && (ink_changed || frame_changed) {
                             window.request_animation_frame();
                         }
-                        (frame, text, overlay, inverted, controls)
+                        (frame, text, overlay, inverted, controls, rotation, shapes)
                     },
-                    move |stage, (frame, text, overlay, inverted, controls), window, cx| {
+                    move |stage,
+                          (frame, text, overlay, inverted, controls, rotation, shapes),
+                          window,
+                          cx| {
                         let visible = frame.intersect(&stage);
                         if picture.is_none() && !empty && !loading {
                             fill_rect(window, visible, rgb(p.canvas()));
@@ -625,15 +700,14 @@ impl Editor {
                                     window,
                                 );
                             }
-                            if let Some(cue) = &vector {
+                            if let Some((edge, center)) = rotation {
+                                line(window, edge, center, p.accent_text(), 1.0);
+                            }
+                            for shape in &shapes {
                                 if editing_mask {
-                                    for shape in VectorShape::clips(cue, frame, script) {
-                                        shape.paint(window, p.playhead, ShapeControls::Mask);
-                                    }
+                                    shape.paint(window, p.playhead, ShapeControls::Mask);
                                 } else {
-                                    for shape in VectorShape::all(cue, frame, script, time) {
-                                        shape.paint(window, p.accent_text(), shape_controls);
-                                    }
+                                    shape.paint(window, p.accent_text(), shape_controls);
                                 }
                             }
                             if let Some(draft) = draft.as_ref() {
@@ -650,7 +724,6 @@ impl Editor {
                 .size_full(),
             )
             .when_some(inline, |preview, editor| preview.child(editor))
-            .children(rotate_handle)
             .when(show_selection, |preview| {
                 preview.child(self.inline_format_bar(cx))
             })
@@ -747,6 +820,7 @@ impl Editor {
 
     fn rotate_handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.clock.is_some()
+            || self.loading
             || self.preview_tool != Tool::Select
             || self.inline_edit.is_some()
             || self.preview_drag.is_some()
@@ -756,56 +830,30 @@ impl Editor {
         {
             return None;
         }
-        let cue = self.cue().filter(|cue| {
-            cue.contains(self.time) && !cue.text.is_empty() && !ass_drawing::is_drawing(cue)
+        self.cue().filter(|cue| {
+            cue.contains(self.time) && (cue.shape.is_some() || !cue.text.is_empty())
         })?;
-        let area = self.preview_area.get();
-        let frame = self.camera.frame(fit(area, self.preview_ratio()));
-        let visible = frame.intersect(&area);
-        let ink = self
-            .ass_preview
-            .borrow()
-            .ink_bands(frame, cue.id)
-            .into_iter()
-            .reduce(|first, second| first.union(&second))?;
-        let control = px(24.0);
-        if ink.intersect(&visible).is_empty()
-            || visible.size.width < control
-            || visible.size.height < control
-        {
-            return None;
-        }
-        let left =
-            (ink.center().x - control / 2.0).clamp(visible.left(), visible.right() - control);
-        let above = ink.top() - control - px(6.0);
-        let top = if above >= visible.top() {
-            above
-        } else {
-            ink.bottom() + px(6.0)
-        }
-        .clamp(visible.top(), visible.bottom() - control);
         let p = palette(cx);
+        const GROUP: &str = "rotation-grip";
         Some(
             div()
                 .id("rotate-subtitle")
-                .absolute()
-                .left(left - area.left())
-                .top(top - area.top())
-                .size(control)
+                .size(ROTATION_HIT_SIZE)
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(radii(cx).compact)
-                .bg(rgb(p.panel))
-                .border_1()
-                .border_color(rgb(p.cue_outline()))
+                .group(GROUP)
                 .occlude()
                 .cursor(CursorStyle::OpenHand)
-                .hover(|style| style.bg(rgb(p.selected_hover())))
                 .child(
-                    super::icon("rotate-clockwise")
-                        .xsmall()
-                        .text_color(rgb(p.accent_text())),
+                    div()
+                        .id("rotation-grip-dot")
+                        .size(px(10.0))
+                        .rounded_full()
+                        .bg(rgb(p.canvas()))
+                        .border_1()
+                        .border_color(rgb(p.accent_text()))
+                        .group_hover(GROUP, move |style| style.bg(rgb(p.accent_text()))),
                 )
                 .tooltip(|_, cx| {
                     cx.new(|_| {
@@ -817,8 +865,13 @@ impl Editor {
                 })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
-                        editor.begin_rotation(frame, event.position, window, cx);
+                    cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                        editor.begin_rotation(
+                            editor.preview_bounds.get(),
+                            event.position,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 ),
@@ -1554,7 +1607,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        if self.move_vector(point, cx) {
+        if self.move_vector(point, window.modifiers(), cx) {
             return;
         }
         if self.preview_tool == Tool::Split && self.clock.is_none() {
@@ -1626,8 +1679,29 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Camera, RotateDrag, wheel_zoom};
+    use super::{Camera, RotateDrag, rotation_grip, shape_rotation_grip, wheel_zoom};
     use gpui::{Bounds, ScrollDelta, point, px, size};
+
+    #[test]
+    fn rotation_grips_attach_to_visible_transform_edges() {
+        let visible = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(300.0)));
+        let at = |x, y| point(px(x), px(y));
+        let caption = Bounds::new(at(10.0, 5.0), size(px(120.0), px(30.0)));
+        assert_eq!(
+            rotation_grip(caption, visible),
+            Some((at(70.0, 35.0), at(70.0, 54.0)))
+        );
+        let rotated = [
+            at(180.0, 70.0),
+            at(180.0, 170.0),
+            at(120.0, 170.0),
+            at(120.0, 70.0),
+        ];
+        assert_eq!(
+            shape_rotation_grip(rotated, visible),
+            Some((at(180.0, 120.0), at(199.0, 120.0)))
+        );
+    }
 
     #[test]
     fn rotation_crosses_the_angle_seam_and_snaps_to_steps() {

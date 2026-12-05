@@ -81,7 +81,6 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("pointer"),
     tabler!("polygon"),
     tabler!("repeat"),
-    tabler!("rotate-clockwise"),
     tabler!("scissors"),
     tabler!("search"),
     tabler!("square"),

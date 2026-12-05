@@ -137,7 +137,50 @@ impl Projection {
 enum Handle {
     Body,
     Vertex(usize),
-    Side { axis: usize, upper: bool },
+    Resize([Option<bool>; 2]),
+}
+
+fn resize_vertices(
+    points: &mut [[f64; 2]],
+    [min, max]: [[f64; 2]; 2],
+    sides: [Option<bool>; 2],
+    delta: [f64; 2],
+    modifiers: Modifiers,
+) {
+    let mut pivots = [0.0; 2];
+    let mut factors = [1.0; 2];
+    for (axis, side) in sides.into_iter().enumerate() {
+        let Some(upper) = side else { continue };
+        let (edge, opposite) = if upper {
+            (max[axis], min[axis])
+        } else {
+            (min[axis], max[axis])
+        };
+        let pivot = if modifiers.alt {
+            (edge + opposite) / 2.0
+        } else {
+            opposite
+        };
+        let distance = edge - pivot;
+        if distance.abs() > 1e-8 {
+            pivots[axis] = pivot;
+            factors[axis] = (1.0 + delta[axis] / distance).clamp(0.001, 10_000.0);
+        }
+    }
+    if modifiers.shift && sides.iter().all(Option::is_some) {
+        let [x, y] = factors;
+        factors.fill(if (x - 1.0).abs() >= (y - 1.0).abs() {
+            x
+        } else {
+            y
+        });
+    }
+    for point in points {
+        for axis in 0..2 {
+            let pivot = pivots[axis];
+            point[axis] = pivot + (point[axis] - pivot) * factors[axis];
+        }
+    }
 }
 
 pub(super) struct Shape {
@@ -180,40 +223,27 @@ impl Shape {
         [[left, top], [right, top], [right, bottom], [left, bottom]]
     }
 
+    pub fn transform_corners(&self) -> [Point<Pixels>; 4] {
+        self.corners().map(|point| self.projection.project(point))
+    }
+
     fn sides(&self) -> [(Handle, [f64; 2]); 4] {
         let [[left, top], [right, bottom]] = self.drawing.path.bounds();
         let mid_x = (left + right) * 0.5;
         let mid_y = (top + bottom) * 0.5;
         [
-            (
-                Handle::Side {
-                    axis: 0,
-                    upper: false,
-                },
-                [left, mid_y],
-            ),
-            (
-                Handle::Side {
-                    axis: 0,
-                    upper: true,
-                },
-                [right, mid_y],
-            ),
-            (
-                Handle::Side {
-                    axis: 1,
-                    upper: false,
-                },
-                [mid_x, top],
-            ),
-            (
-                Handle::Side {
-                    axis: 1,
-                    upper: true,
-                },
-                [mid_x, bottom],
-            ),
+            (Handle::Resize([Some(false), None]), [left, mid_y]),
+            (Handle::Resize([Some(true), None]), [right, mid_y]),
+            (Handle::Resize([None, Some(false)]), [mid_x, top]),
+            (Handle::Resize([None, Some(true)]), [mid_x, bottom]),
         ]
+    }
+
+    fn resize_corners(&self) -> impl Iterator<Item = (Handle, [f64; 2])> {
+        self.corners()
+            .into_iter()
+            .zip([[false, false], [true, false], [true, true], [false, true]])
+            .map(|(point, sides)| (Handle::Resize(sides.map(Some)), point))
     }
 
     pub fn contains(&self, position: Point<Pixels>) -> bool {
@@ -251,6 +281,10 @@ impl Shape {
                     .into_iter()
                     .filter(|_| controls != ShapeControls::Path),
             )
+            .chain(
+                self.resize_corners()
+                    .filter(|_| controls == ShapeControls::Transform),
+            )
             .filter_map(|(handle, point)| {
                 let d = (self.projection.project(point) - at).magnitude();
                 (d <= NODE_TARGET).then_some((handle, d))
@@ -262,7 +296,7 @@ impl Shape {
     pub fn paint(&self, window: &mut Window, color: u32, controls: ShapeControls) {
         let project = |at| self.projection.project(at);
         if controls != ShapeControls::Path {
-            let frame = self.corners().map(project);
+            let frame = self.transform_corners();
             for (start, end) in frame.into_iter().zip(frame.into_iter().cycle().skip(1)) {
                 line(window, start, end, color, 1.0);
             }
@@ -276,6 +310,9 @@ impl Shape {
             }
         }
         if controls == ShapeControls::Transform {
+            for (_, at) in self.resize_corners() {
+                paint_node(window, project(at), 3.5, false, color);
+            }
             return;
         }
         let vertices = &self.drawing.path.vertices;
@@ -627,7 +664,12 @@ impl Editor {
         true
     }
 
-    pub(super) fn move_vector(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn move_vector(
+        &mut self,
+        at: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let frame = self.preview_bounds.get();
         match self.vector_gesture.as_mut() {
             None => false,
@@ -663,19 +705,13 @@ impl Editor {
                             points[index][i] += delta[i];
                         }
                     }
-                    Handle::Side { axis, upper } => {
-                        let [min, max] = edit.drawing.path.bounds();
-                        let size = max[axis] - min[axis];
-                        if size.abs() < 1e-8 {
-                            return true;
-                        }
-                        let sign = if upper { 1.0 } else { -1.0 };
-                        let fixed = if upper { min[axis] } else { max[axis] };
-                        let factor = (1.0 + sign * delta[axis] / size).clamp(0.001, 10_000.0);
-                        for point in &mut points {
-                            point[axis] = fixed + (point[axis] - fixed) * factor;
-                        }
-                    }
+                    Handle::Resize(sides) => resize_vertices(
+                        &mut points,
+                        edit.drawing.path.bounds(),
+                        sides,
+                        delta,
+                        modifiers,
+                    ),
                 }
                 let mut next = edit.cue.clone();
                 edit.drawing
@@ -949,8 +985,8 @@ pub(super) fn translate_clipping(
 
 #[cfg(test)]
 mod tests {
-    use super::{Property, Shape, point_bounds, translate_clipping};
-    use gpui::{Bounds, point, px, size};
+    use super::{Property, Shape, point_bounds, resize_vertices, translate_clipping};
+    use gpui::{Bounds, Modifiers, point, px, size};
 
     #[test]
     fn moving_imported_shape_keeps_its_script_space_mask_attached() -> anyhow::Result<()> {
@@ -1027,6 +1063,35 @@ mod tests {
                     "alignment {alignment}, rotation {rotation}, expected {expected}, actual {actual}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn corner_scaling_can_keep_the_opposite_corner_or_center_fixed() {
+        let bounds = [[0.0, 0.0], [100.0, 50.0]];
+        let mut vertices = bounds;
+        resize_vertices(
+            &mut vertices,
+            bounds,
+            [Some(true), Some(true)],
+            [20.0, 10.0],
+            Modifiers::default(),
+        );
+        assert_eq!(vertices, [[0.0, 0.0], [120.0, 60.0]]);
+        let mut vertices = bounds;
+        resize_vertices(
+            &mut vertices,
+            bounds,
+            [Some(true), Some(true)],
+            [20.0, 0.0],
+            Modifiers {
+                alt: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        for (actual, expected) in vertices.iter().flatten().zip([-20.0, -10.0, 120.0, 60.0]) {
+            assert!((actual - expected).abs() < 1e-8);
         }
     }
 }

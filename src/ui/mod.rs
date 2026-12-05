@@ -2335,11 +2335,13 @@ impl Render for Editor {
                 }
             }))
             .on_key_down(cx.listener(Self::shortcuts))
-            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
-                if this.preview_tool.draws() && this.vector_gesture.is_some() {
-                    cx.notify();
-                }
-            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    if this.vector_gesture.is_some() {
+                        this.move_vector(window.mouse_position(), event.modifiers, cx);
+                    }
+                }),
+            )
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.wheel_scroll.cancel();
                 this.finish_property_scrub(cx);
