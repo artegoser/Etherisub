@@ -9,18 +9,18 @@ assets_dir="${1:?Pass the directory containing the release packages}"
 files=(
     Etherisub-linux-x86_64.AppImage
     Etherisub-linux-aarch64.AppImage
-    Etherisub-macos-x86_64.zip
-    Etherisub-macos-arm64.zip
-    Etherisub-windows-x64.zip
-    Etherisub-windows-arm64.zip
+    Etherisub-macos-x86_64.dmg
+    Etherisub-macos-arm64.dmg
+    Etherisub-windows-x64-setup.exe
+    Etherisub-windows-arm64-setup.exe
 )
 labels=(
     'Linux x86_64 AppImage'
     'Linux ARM64 AppImage'
-    'macOS Intel'
-    'macOS Apple Silicon'
-    'Windows x64'
-    'Windows ARM64'
+    'macOS Intel DMG'
+    'macOS Apple Silicon DMG'
+    'Windows x64 installer'
+    'Windows ARM64 installer'
 )
 gh api "$endpoint" > "$work/release.json"
 jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag' "$work/release.json" > /dev/null

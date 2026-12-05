@@ -5,9 +5,9 @@
 <p align="center">
   <strong>Linux</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-linux-x86_64.AppImage">x86-64</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-linux-aarch64.AppImage">ARM64</a>
   &nbsp;·&nbsp;
-  <strong>macOS</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-macos-arm64.zip">Apple Silicon</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-macos-x86_64.zip">Intel</a>
+  <strong>macOS</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-macos-arm64.dmg">Apple Silicon</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-macos-x86_64.dmg">Intel</a>
   &nbsp;·&nbsp;
-  <strong>Windows</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-windows-x64.zip">x64</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-windows-arm64.zip">ARM64</a>
+  <strong>Windows</strong>&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-windows-x64-setup.exe">x64</a>&nbsp;/&nbsp;<a href="https://github.com/artegoser/Etherisub/releases/latest/download/Etherisub-windows-arm64-setup.exe">ARM64</a>
 </p>
 
 ![Etherisub editing Spring with styled subtitles, a waveform, layered clips, and animation keyframes](assets/readme/editor.webp)

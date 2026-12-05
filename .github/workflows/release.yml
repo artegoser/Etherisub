@@ -29,18 +29,18 @@ jobs:
             package: Etherisub-linux-aarch64.AppImage
           - runner: macos-15-intel
             platform: macos
-            package: Etherisub-macos-x86_64.zip
+            package: Etherisub-macos-x86_64.dmg
           - runner: macos-15
             platform: macos
-            package: Etherisub-macos-arm64.zip
+            package: Etherisub-macos-arm64.dmg
           - runner: windows-2025
             platform: windows
             arch: x64
-            package: Etherisub-windows-x64.zip
+            package: Etherisub-windows-x64-setup.exe
           - runner: windows-11-arm
             platform: windows
             arch: arm64
-            package: Etherisub-windows-arm64.zip
+            package: Etherisub-windows-arm64-setup.exe
 
     steps:
       - uses: actions/checkout@v6
@@ -77,14 +77,14 @@ jobs:
           fi
           rustup toolchain install stable --profile minimal --no-self-update
 
-      - name: Build and verify macOS app
+      - name: Build and verify macOS disk image
         if: matrix.platform == 'macos'
         env:
           RUSTUP_TOOLCHAIN: stable
           MACOSX_DEPLOYMENT_TARGET: "15.0"
         run: bash scripts/build-macos.sh
 
-      - name: Build and verify Windows package
+      - name: Build and verify Windows installer
         if: matrix.platform == 'windows'
         shell: pwsh
         env:

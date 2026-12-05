@@ -8,6 +8,18 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Join-Path $PSScriptRoot '..')
 
+$compilerSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+$compilerDir = Join-Path $env:RUNNER_TEMP 'etherisub-inno-setup'
+$compilerUrl = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+$compilerHash = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+Invoke-WebRequest -Uri $compilerUrl -OutFile $compilerSetup
+if ((Get-FileHash $compilerSetup -Algorithm SHA256).Hash -ne $compilerHash) {
+    throw 'The Inno Setup download does not match its release checksum.'
+}
+$compilerInstall = Start-Process -FilePath $compilerSetup -Wait -PassThru `
+    -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$compilerDir`""
+if ($compilerInstall.ExitCode -ne 0) { throw "Inno Setup installation failed ($($compilerInstall.ExitCode))." }
+
 $rustArch = if ($Architecture -eq 'x64') { 'x86_64' } else { 'aarch64' }
 $toolchain = "stable-$rustArch-pc-windows-msvc"
 rustup toolchain install $toolchain --profile minimal --no-self-update
@@ -81,4 +93,28 @@ if (-not (Get-ChildItem $bundle -Filter '*ass*.dll')) { throw 'The package is mi
 
 $env:Path = $originalPath
 & (Join-Path $bundle 'etherisub.exe') --version
-Compress-Archive -Path $bundle.FullName -DestinationPath (Join-Path $dist "Etherisub-windows-$Architecture.zip") -Force
+
+$appVersion = (cargo "+$toolchain" metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
+$targetOs = if ($Architecture -eq 'x64') { 'x64os' } else { 'arm64' }
+$installerName = "Etherisub-windows-$Architecture-setup"
+& (Join-Path $compilerDir 'ISCC.exe') "/DAppVersion=$appVersion" "/DTargetOs=$targetOs" `
+    "/DBundleDir=$($bundle.FullName)" "/O$($dist.FullName)" "/F$installerName" `
+    (Join-Path $PSScriptRoot 'windows-installer.iss')
+
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $installer = Join-Path $dist "$installerName.exe"
+    $installDir = Join-Path $env:RUNNER_TEMP 'Etherisub installed'
+    $silentOptions = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    $install = Start-Process -FilePath $installer -Wait -PassThru `
+        -ArgumentList "$silentOptions /DIR=`"$installDir`""
+    if ($install.ExitCode -ne 0) { throw "Etherisub installation failed ($($install.ExitCode))." }
+    try {
+        if (-not (Get-ChildItem $installDir -Filter '*ass*.dll')) { throw 'The installed app is missing libass.' }
+        & (Join-Path $installDir 'etherisub.exe') --version
+    } finally {
+        $uninstall = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -Wait -PassThru `
+            -ArgumentList $silentOptions
+        if ($uninstall.ExitCode -ne 0) { throw "Etherisub uninstall failed ($($uninstall.ExitCode))." }
+    }
+    if (Test-Path (Join-Path $installDir 'etherisub.exe')) { throw 'The uninstaller left the executable installed.' }
+}

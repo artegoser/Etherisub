@@ -15,8 +15,16 @@ cargo build --release --locked --features static-ffmpeg
 
 arch="$(uname -m)"
 work="$(mktemp -d)"
-trap 'rm -rf -- "$work"' EXIT
-app="$work/Etherisub.app"
+mounted=
+cleanup() {
+    if [[ -n "$mounted" ]]; then
+        hdiutil detach "$mounted" || return
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+volume="$work/volume"
+app="$volume/Etherisub.app"
 macos="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$macos/lib" "$resources" target/dist
@@ -63,6 +71,17 @@ for library in "$macos"/lib/*.dylib; do
     codesign --force --sign - "$library"
 done
 codesign --force --sign - "$app"
-codesign --verify --deep --strict "$app"
-"$macos/etherisub" --version
-ditto -c -k --sequesterRsrc --keepParent "$app" "target/dist/Etherisub-macos-$arch.zip"
+
+ln -s /Applications "$volume/Applications"
+image="$work/Etherisub-macos-$arch.dmg"
+hdiutil create -srcfolder "$volume" -volname Etherisub -format UDZO "$image"
+mount="$work/mount"
+mkdir "$mount"
+hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+mounted="$mount"
+test "$(readlink "$mounted/Applications")" = /Applications
+codesign --verify --deep --strict "$mounted/Etherisub.app"
+"$mounted/Etherisub.app/Contents/MacOS/etherisub" --version
+hdiutil detach "$mounted"
+mounted=
+mv "$image" target/dist/
