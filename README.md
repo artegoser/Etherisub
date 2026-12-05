@@ -27,24 +27,11 @@ You’ll need stable Rust, FFmpeg development libraries, and libass. Platform se
 cargo build --release --locked
 ```
 
-<details>
-<summary>Refresh the README screenshot</summary>
-
-On Linux, this uses Mutter, PipeWire, WirePlumber, FFmpeg, GStreamer with its PipeWire plugin, and Python with PyGObject and Pycairo.
-
-```sh
-./scripts/update-readme-screenshot.sh
-```
-
-The script caches the film under `target/`, builds Etherisub, and captures the demo in a private desktop session. It adds the rounded corners and screen-colored glow automatically.
-The captions, keyframes, and capture time are defined in the [demo fixture](scripts/readme-screenshot.py).
-
-</details>
-
 ## License
 
-Etherisub is licensed under the [GNU Affero General Public License v3.0](LICENSE). Toolbar icons are from [Tabler Icons](assets/tabler/LICENSE).
+Etherisub is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
-## Notes
+## Credits
 
-<sub>Footage from <a href="https://studio.blender.org/projects/spring/">Spring © Blender Foundation</a> under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Demo captions and graphics added in Etherisub.</sub>
+Footage on screenshot is from <a href="https://studio.blender.org/projects/spring/">Spring © Blender Foundation</a> under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+Toolbar icons are from [Tabler Icons](assets/tabler/LICENSE).
