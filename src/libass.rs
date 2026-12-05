@@ -107,6 +107,7 @@ pub struct Renderer {
     attached_fonts: Vec<crate::subtitle_tracks::Font>,
     document: Option<Arc<AssDocument>>,
     has_document_fonts: bool,
+    track_coverage: bool,
 }
 
 impl Renderer {
@@ -159,8 +160,15 @@ impl Renderer {
                 attached_fonts: fonts.to_vec(),
                 document: None,
                 has_document_fonts: false,
+                track_coverage: false,
             })
         }
+    }
+
+    pub fn for_export(fonts: &[crate::subtitle_tracks::Font]) -> Result<Self> {
+        let mut renderer = Self::new(fonts)?;
+        renderer.track_coverage = true;
+        Ok(renderer)
     }
 
     pub fn render(
@@ -209,7 +217,7 @@ impl Renderer {
             );
             // A gap clears our texture without advancing the libass frame cache.
             if resize || changed || change != 0 || (self.overlay.is_none() && !image.is_null()) {
-                self.overlay = composite(image, dims);
+                self.overlay = composite(image, dims, self.track_coverage);
                 return Ok(true);
             }
         }
@@ -257,6 +265,15 @@ pub struct Overlay {
     pub width: u32,
     pub height: u32,
     pub ink_bands: Vec<[u32; 4]>,
+    pub(crate) coverage: Option<Vec<Region>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Region {
+    pub left: usize,
+    pub top: usize,
+    pub right: usize,
+    pub bottom: usize,
 }
 
 pub(crate) fn has_ink(
@@ -306,34 +323,113 @@ impl Overlay {
     }
 
     pub fn blend_onto(&self, buffer: &mut [u8], stride: usize) {
-        let width = self.width as usize * 4;
-        for (index, row) in self.bgra.chunks_exact(width).enumerate() {
-            let offset = (self.y as usize + index) * stride + self.x as usize * 4;
-            let output = &mut buffer[offset..offset + width];
-            for (src, dst) in row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(output.as_chunks_mut::<4>().0)
-            {
-                let alpha = u32::from(src[3]);
-                if alpha == 0 {
-                    continue;
-                }
-                for channel in 0..3 {
-                    dst[channel] = ((u32::from(src[channel]) * alpha
-                        + u32::from(dst[channel]) * (255 - alpha)
-                        + 127)
-                        / 255) as u8;
+        for region in self.regions() {
+            for (y, row) in (region.top..region.bottom).zip(self.rows(region)) {
+                let offset = y * stride + region.left * 4;
+                let output = &mut buffer[offset..offset + row.len() * 4];
+                for (src, dst) in row.iter().zip(output.as_chunks_mut::<4>().0) {
+                    let alpha = u32::from(src[3]);
+                    if alpha == 0 {
+                        continue;
+                    }
+                    for channel in 0..3 {
+                        dst[channel] = ((u32::from(src[channel]) * alpha
+                            + u32::from(dst[channel]) * (255 - alpha)
+                            + 127)
+                            / 255) as u8;
+                    }
                 }
             }
         }
+    }
+
+    pub(crate) fn regions(&self) -> impl Iterator<Item = Region> + '_ {
+        let whole = self.coverage.is_none().then(|| Region {
+            left: self.x as usize,
+            top: self.y as usize,
+            right: (self.x + self.width) as usize,
+            bottom: (self.y + self.height) as usize,
+        });
+        whole
+            .into_iter()
+            .chain(self.coverage.iter().flatten().copied())
+    }
+
+    pub(crate) fn rows(&self, region: Region) -> impl Iterator<Item = &[[u8; 4]]> {
+        let stride = self.width as usize;
+        let column = region.left - self.x as usize;
+        let width = region.right - region.left;
+        let pixels = self.bgra.as_chunks::<4>().0;
+        (region.top - self.y as usize..region.bottom - self.y as usize).map(move |row| {
+            let start = row * stride + column;
+            &pixels[start..start + width]
+        })
+    }
+}
+
+// Tile boundaries are aligned to the video origin so each 4:2:0 sample belongs
+// to only one region, even when the overlay starts on an odd pixel.
+const TILE_SIZE: usize = 32;
+
+struct Coverage {
+    bounds: Region,
+    tiles: Vec<bool>,
+    columns: usize,
+}
+
+impl Coverage {
+    fn new(bounds: Region) -> Self {
+        let columns = bounds.right.div_ceil(TILE_SIZE) - bounds.left / TILE_SIZE;
+        let rows = bounds.bottom.div_ceil(TILE_SIZE) - bounds.top / TILE_SIZE;
+        Self {
+            bounds,
+            tiles: vec![false; columns * rows],
+            columns,
+        }
+    }
+
+    fn mark(&mut self, bounds: Region) {
+        let x = self.bounds.left / TILE_SIZE;
+        let y = self.bounds.top / TILE_SIZE;
+        let left = bounds.left / TILE_SIZE - x;
+        let right = bounds.right.div_ceil(TILE_SIZE) - x;
+        for row in bounds.top / TILE_SIZE - y..bounds.bottom.div_ceil(TILE_SIZE) - y {
+            let start = row * self.columns;
+            self.tiles[start + left..start + right].fill(true);
+        }
+    }
+
+    fn regions(self) -> Vec<Region> {
+        let x = self.bounds.left / TILE_SIZE;
+        let y = self.bounds.top / TILE_SIZE;
+        let mut regions = Vec::new();
+        for (row, tiles) in self.tiles.chunks_exact(self.columns).enumerate() {
+            let top = (y + row) * TILE_SIZE;
+            let mut column = x;
+            for run in tiles.chunk_by(|a, b| a == b) {
+                let right = column + run.len();
+                if run[0] {
+                    regions.push(Region {
+                        left: (column * TILE_SIZE).max(self.bounds.left),
+                        top: top.max(self.bounds.top),
+                        right: (right * TILE_SIZE).min(self.bounds.right),
+                        bottom: (top + TILE_SIZE).min(self.bounds.bottom),
+                    });
+                }
+                column = right;
+            }
+        }
+        regions
     }
 }
 
 // SAFETY: The linked list and each visible row of each bitmap are valid until
 // the next libass API call. The final row need not include stride padding.
-unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<Overlay> {
+unsafe fn composite(
+    image: *const Image,
+    (width, height): (i32, i32),
+    track_coverage: bool,
+) -> Option<Overlay> {
     let images = || {
         std::iter::successors(unsafe { image.as_ref() }, |image| unsafe {
             image.next.as_ref()
@@ -356,12 +452,38 @@ unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<
     let (w, h) = ((right - left) as usize, (bottom - top) as usize);
     let mut out = vec![0_u8; w * h * 4];
     let mut ink = vec![(right, left); h];
+    let mut coverage = track_coverage.then(|| {
+        Coverage::new(Region {
+            left: left as usize,
+            top: top as usize,
+            right: right as usize,
+            bottom: bottom as usize,
+        })
+    });
     for i in images().filter(|i| !i.bitmap.is_null() && i.width > 0 && i.height > 0) {
+        let x_start = i.x.max(left);
+        let x_end = (i.x + i.width).min(right);
+        let y_start = i.y.max(top);
+        let y_end = (i.y + i.height).min(bottom);
+        if x_start >= x_end || y_start >= y_end {
+            continue;
+        }
         let rgb = i.color.to_be_bytes();
         let opacity = u32::from(255 - rgb[3]);
+        if opacity == 0 {
+            continue;
+        }
+        if let Some(coverage) = &mut coverage {
+            coverage.mark(Region {
+                left: x_start as usize,
+                top: y_start as usize,
+                right: x_end as usize,
+                bottom: y_end as usize,
+            });
+        }
         let bgr = [rgb[2], rgb[1], rgb[0]];
-        for y in i.y.max(top)..(i.y + i.height).min(bottom) {
-            for x in i.x.max(left)..(i.x + i.width).min(right) {
+        for y in y_start..y_end {
+            for x in x_start..x_end {
                 let index = (y - i.y) as usize * i.stride as usize + (x - i.x) as usize;
                 let mask = u32::from(unsafe { *i.bitmap.add(index) });
                 let source_a = (mask * opacity + 127) / 255;
@@ -411,6 +533,7 @@ unsafe fn composite(image: *const Image, (width, height): (i32, i32)) -> Option<
         width: w as u32,
         height: h as u32,
         ink_bands,
+        coverage: coverage.map(Coverage::regions),
     })
 }
 
@@ -493,6 +616,43 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_coverage_skips_gaps_between_distant_bitmaps() {
+        let visible = [255, 128, 0, 64];
+        let bitmap = |x, y, color, next| Image {
+            width: 2,
+            height: 2,
+            stride: 2,
+            bitmap: visible.as_ptr(),
+            color,
+            x,
+            y,
+            next,
+            kind: IMAGE_TYPE_CHARACTER,
+        };
+        let bottom = bitmap(33, 66, 0x0000ff00, null());
+        let right = bitmap(80, 1, 0x00ff0000, &bottom);
+        let left = bitmap(1, 1, 0xff000000, &right);
+        // SAFETY: All three linked images and their bitmap stay live here.
+        let (dense, tiled) = unsafe {
+            (
+                composite(&left, (96, 80), false).unwrap(),
+                composite(&left, (96, 80), true).unwrap(),
+            )
+        };
+        let area: usize = tiled
+            .regions()
+            .map(|r| (r.right - r.left) * (r.bottom - r.top))
+            .sum();
+        assert!(area < (tiled.width * tiled.height / 2) as usize);
+        let stride = 96 * 4;
+        let mut reference = vec![32; stride * 80];
+        let mut actual = reference.clone();
+        dense.blend_onto(&mut reference, stride);
+        tiled.blend_onto(&mut actual, stride);
+        assert_eq!(actual, reference);
+    }
 
     #[test]
     fn imported_unscaled_outline_uses_video_pixels() -> Result<()> {

@@ -704,6 +704,7 @@ mod tests {
             width: 1,
             height: 1,
             ink_bands: Vec::new(),
+            coverage: None,
         };
         let mut renderer = Renderer::new();
         renderer.running = true;
@@ -744,6 +745,7 @@ mod tests {
             width: 2,
             height: 1,
             ink_bands: Vec::new(),
+            coverage: None,
         };
         for (inverted, color) in [(false, [30, 60, 90]), (true, [225, 195, 165])] {
             let image = texture(&overlay, inverted);

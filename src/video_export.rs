@@ -420,7 +420,7 @@ impl Pipeline {
             decoder,
             encoder,
             backend,
-            renderer: libass::Renderer::new(fonts)?,
+            renderer: libass::Renderer::for_export(fonts)?,
             subtitle_timing,
             input_base: source.time_base(),
             output_base: TIME_BASE,

@@ -3,7 +3,7 @@ use ffmpeg_next::{
     self as ff, color, decoder, encoder, ffi, format::Pixel, frame, software::scaling,
 };
 
-use crate::libass::Overlay;
+use crate::libass::{Overlay, Region};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Matrix {
@@ -99,7 +99,7 @@ pub(super) struct Frames {
     rgb_scale: Option<scaling::Context>,
     rgb: frame::Video,
     yuv: frame::Video,
-    overlay: Option<YuvOverlay>,
+    overlay: Option<Vec<YuvRegion>>,
 }
 
 impl Frames {
@@ -203,9 +203,15 @@ impl Frames {
             scaler.run(source, &mut self.yuv)?;
             if let Some(overlay) = overlay {
                 let color = self.color.expect("known YUV colors");
-                self.overlay
-                    .get_or_insert_with(|| YuvOverlay::new(overlay, color))
-                    .blend(&mut self.yuv);
+                let regions = self.overlay.get_or_insert_with(|| {
+                    overlay
+                        .regions()
+                        .map(|region| YuvRegion::new(overlay, region, color))
+                        .collect()
+                });
+                for region in regions {
+                    region.blend(&mut self.yuv);
+                }
             }
         } else {
             scaler.run(source, &mut self.rgb)?;
@@ -270,7 +276,7 @@ struct Chroma {
     alpha: u32,
 }
 
-struct YuvOverlay {
+struct YuvRegion {
     x: usize,
     y: usize,
     width: usize,
@@ -279,10 +285,10 @@ struct YuvOverlay {
     chroma: Vec<Chroma>,
 }
 
-impl YuvOverlay {
-    fn new(overlay: &Overlay, color: YuvColor) -> Self {
-        let (x, y) = (overlay.x as usize, overlay.y as usize);
-        let (width, height) = (overlay.width as usize, overlay.height as usize);
+impl YuvRegion {
+    fn new(overlay: &Overlay, region: Region, color: YuvColor) -> Self {
+        let (x, y) = (region.left, region.top);
+        let (width, height) = (region.right - x, region.bottom - y);
         let (x_phase, y_phase) = (x % 2, y % 2);
         let chroma_width = (x_phase + width).div_ceil(2);
         let chroma_height = (y_phase + height).div_ceil(2);
@@ -290,24 +296,25 @@ impl YuvOverlay {
         let mut chroma = vec![Chroma::default(); chroma_width * chroma_height];
         let coeff = color.coefficients();
         let y_offset = if color.full_range { 0 } else { 16 };
-        for (index, &[b, g, r, a]) in overlay.bgra.as_chunks::<4>().0.iter().enumerate() {
-            if a == 0 {
-                luma.push([0, 0]);
-                continue;
+        for (row, pixels) in overlay.rows(region).enumerate() {
+            let chroma_row = (y_phase + row) / 2 * chroma_width;
+            for (column, &[b, g, r, a]) in pixels.iter().enumerate() {
+                if a == 0 {
+                    luma.push([0, 0]);
+                    continue;
+                }
+                let rgb = [i32::from(r), i32::from(g), i32::from(b)];
+                let component = |row: [i32; 3], offset: i32| {
+                    let weighted = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
+                    (((weighted + 32_768) >> 16) + offset).clamp(0, 255) as u8
+                };
+                luma.push([component(coeff[0], y_offset), a]);
+                let sample = &mut chroma[chroma_row + (x_phase + column) / 2];
+                let alpha = u32::from(a);
+                sample.alpha += alpha;
+                sample.u += alpha * u32::from(component(coeff[1], 128));
+                sample.v += alpha * u32::from(component(coeff[2], 128));
             }
-            let rgb = [i32::from(r), i32::from(g), i32::from(b)];
-            let component = |row: [i32; 3], offset: i32| {
-                let weighted = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
-                (((weighted + 32_768) >> 16) + offset).clamp(0, 255) as u8
-            };
-            luma.push([component(coeff[0], y_offset), a]);
-            let column = (x_phase + index % width) / 2;
-            let row = (y_phase + index / width) / 2;
-            let sample = &mut chroma[row * chroma_width + column];
-            let alpha = u32::from(a);
-            sample.alpha += alpha;
-            sample.u += alpha * u32::from(component(coeff[1], 128));
-            sample.v += alpha * u32::from(component(coeff[2], 128));
         }
         Self {
             x,
@@ -383,12 +390,13 @@ mod tests {
             width: 2,
             height: 1,
             ink_bands: Vec::new(),
+            coverage: None,
         };
         let color = YuvColor {
             matrix: Matrix::Bt709,
             full_range: false,
         };
-        let overlay = YuvOverlay::new(&overlay, color);
+        let overlay = YuvRegion::new(&overlay, overlay.regions().next().unwrap(), color);
         for format in [Pixel::NV12, Pixel::YUV420P] {
             let mut frame = frame::Video::new(format, 8, 4);
             for plane in 0..frame.planes() {
@@ -425,8 +433,15 @@ mod tests {
             width: 2,
             height: 1,
             ink_bands: Vec::new(),
+            coverage: None,
         };
-        let color = |matrix, full_range| YuvOverlay::new(&overlay, YuvColor { matrix, full_range });
+        let color = |matrix, full_range| {
+            YuvRegion::new(
+                &overlay,
+                overlay.regions().next().unwrap(),
+                YuvColor { matrix, full_range },
+            )
+        };
         assert_eq!(color(Matrix::Bt601, false).luma, [[81, 255], [16, 255]]);
         assert_eq!(color(Matrix::Bt709, false).luma, [[63, 255], [16, 255]]);
         assert_eq!(color(Matrix::Bt709, true).luma, [[54, 255], [0, 255]]);
