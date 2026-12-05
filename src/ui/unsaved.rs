@@ -48,6 +48,7 @@ impl Editor {
         self.preview_drag = None;
         self.preview_pan = None;
         self.camera = Default::default();
+        self.remember_playhead();
         self.discard_current_recovery(cx);
         self.install_project(Project::default(), None, false, Vec::new(), window, cx);
         self.status = None;
@@ -118,7 +119,7 @@ impl Editor {
         if proceed {
             match confirmation.target {
                 Target::NewProject => self.new_project(window, cx),
-                Target::OpenProject(path) => self.open_subtitle_path(path, None, window, cx),
+                Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
                 Target::NewTrack => self.new_track(window, cx),
                 Target::Recover => self.restore_recovery(window, cx),

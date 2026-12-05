@@ -475,7 +475,7 @@ impl Editor {
         };
         if let Some(path) = path {
             if Format::from_path(&path).is_ok() {
-                editor.open_subtitle_path(path, None, window, cx);
+                editor.open_subtitle_path(path, window, cx);
             } else {
                 editor.load_media(path, true, window, cx);
             }
@@ -1624,16 +1624,7 @@ impl Editor {
                                 editor.report(message, cx);
                                 return;
                             }
-                            editor.finish_inline(false, window, cx);
-                            if editor.history.subtitles_dirty(&editor.project) {
-                                editor.confirm_unsaved(
-                                    unsaved::Target::OpenProject(path),
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                editor.open_subtitle_path(path, None, window, cx);
-                            }
+                            editor.confirm_open_path(path, window, cx);
                         }
                         Open::Media => editor.load_media(path, true, window, cx),
                     }
@@ -1643,21 +1634,32 @@ impl Editor {
     }
 
     fn open_recent_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.session.recent_project() {
-            let playhead = project
-                .playhead
-                .filter(|time| time.is_finite() && *time >= 0.0);
-            self.open_subtitle_path(project.path, playhead, window, cx);
+        if let Some(project) = self.session.recent_projects().first() {
+            self.open_subtitle_path(project.path.clone(), window, cx);
         }
     }
 
-    fn open_subtitle_path(
-        &mut self,
-        path: PathBuf,
-        resume: Option<f64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
+            return;
+        }
+        self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
+        self.finish_layer_edit(false, window, cx);
+        self.finish_history();
+        let dirty = if Format::from_path(&path).ok() == Some(Format::Project) {
+            self.dirty
+        } else {
+            self.history.subtitles_dirty(&self.project)
+        };
+        if dirty {
+            self.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);
+        } else {
+            self.open_subtitle_path(path, window, cx);
+        }
+    }
+
+    fn open_subtitle_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.media_job.is_some() {
             return;
         }
@@ -1705,7 +1707,10 @@ impl Editor {
                         editor.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);
                     }
                     Ok((mut project, importing, warnings)) => {
-                        project.playhead = resume.or(project.playhead);
+                        if !importing && editor.path.as_ref() != Some(&path) {
+                            editor.remember_playhead();
+                        }
+                        project.playhead = editor.session.playhead(&path).or(project.playhead);
                         let playhead = project.playhead;
                         editor.discard_current_recovery(cx);
                         editor.install_project(

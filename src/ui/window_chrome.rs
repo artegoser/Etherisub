@@ -12,6 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, IconName, IconNamed, Sizable, TITLE_BAR_HEIGHT};
 
+use super::session::RecentProject;
 use super::theme::{palette, radii};
 use super::{Editor, Open, Redo, Save, Tab, Undo, button_label};
 use crate::formats::Format;
@@ -131,6 +132,41 @@ pub(super) fn menu_item(
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
         let _ = target.update(cx, |editor, cx| run(editor, window, cx));
     })
+}
+
+fn recent_project_menu(
+    mut menu: PopupMenu,
+    editor: &WeakEntity<Editor>,
+    projects: &[RecentProject],
+    current: Option<&Path>,
+) -> PopupMenu {
+    for project in projects {
+        let path = &project.path;
+        let filename = path.file_name().unwrap_or(path.as_os_str());
+        let label = if projects
+            .iter()
+            .any(|other| other.path != *path && other.path.file_name() == Some(filename))
+        {
+            format!(
+                "{} ({})",
+                filename.to_string_lossy(),
+                path.parent().unwrap_or(path).display()
+            )
+        } else {
+            filename.to_string_lossy().into_owned()
+        };
+        let active = current == Some(path.as_path());
+        let path = path.clone();
+        menu = menu.item(
+            menu_item(editor, label, move |editor, window, cx| {
+                if editor.path.as_ref() != Some(&path) {
+                    editor.confirm_open_path(path.clone(), window, cx);
+                }
+            })
+            .checked(active),
+        );
+    }
+    menu
 }
 
 pub(super) fn window_corners(window: &Window, cx: &App) -> Corners<Pixels> {
@@ -351,6 +387,8 @@ impl Editor {
         let can_mux =
             self.info.is_some() && self.media_job.is_none() && !self.project.cues.is_empty();
         let can_recover = self.recovery.available();
+        let recent_projects = self.session.recent_projects().to_vec();
+        let current_project = self.path.clone();
         let can_render =
             self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
         let title = self
@@ -407,6 +445,21 @@ impl Editor {
                                     .icon(icon(kind.icon())),
                                 );
                             }
+                            let menu = if recent_projects.is_empty() {
+                                menu.item(PopupMenuItem::new("Open Recent").disabled(true))
+                            } else {
+                                let target = file.clone();
+                                let projects = recent_projects.clone();
+                                let current = current_project.clone();
+                                menu.submenu("Open Recent", window, cx, move |menu, _, _| {
+                                    recent_project_menu(
+                                        menu,
+                                        &target,
+                                        &projects,
+                                        current.as_deref(),
+                                    )
+                                })
+                            };
                             menu.when(can_recover, |menu| {
                                 menu.item(menu_item(
                                     &file,
