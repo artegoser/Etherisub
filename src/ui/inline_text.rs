@@ -619,13 +619,10 @@ impl InlineInput {
             self.anchor = start;
             self.set_head(end, true, cx);
         } else if event.click_count == 2
-            && let Some((start, word)) = self
-                .text
-                .unicode_word_indices()
-                .find(|(start, word)| *start <= clicked && clicked < start + word.len())
+            && let Some(word) = super::text_input::word_at(&self.text, clicked)
         {
-            self.anchor = start;
-            self.set_head(start + word.len(), true, cx);
+            self.anchor = word.start;
+            self.set_head(word.end, true, cx);
         } else {
             self.set_head(clicked, event.modifiers.shift, cx);
             self.caret_row = Some(row);

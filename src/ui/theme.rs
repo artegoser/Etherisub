@@ -81,6 +81,18 @@ impl Palette {
         mix(self.panel, self.accent, 28)
     }
 
+    fn input_selection(self) -> u32 {
+        let text = luminance(self.text);
+        (0..=65)
+            .rev()
+            .map(|amount| mix(self.base, self.accent, amount))
+            .find(|&color| {
+                let background = luminance(color);
+                (text.max(background) + 0.05) / (text.min(background) + 0.05) >= 4.5
+            })
+            .unwrap_or(self.selection())
+    }
+
     pub(super) fn canvas(self) -> u32 {
         mix(self.base, self.text, 3)
     }
@@ -111,6 +123,18 @@ pub(super) fn mix(from: u32, to: u32, percent: u32) -> u32 {
         (((from >> shift) & 0xff) * (100 - percent) + ((to >> shift) & 0xff) * percent) / 100
     };
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+fn luminance(color: u32) -> f64 {
+    let channel = |shift: u32| {
+        let value = f64::from((color >> shift) & 0xff) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
 impl Appearance {
@@ -325,7 +349,7 @@ impl ThemeStyle {
         theme.colors.primary_active = rgb(mix(p.accent, p.panel, 14)).into();
         theme.colors.ring = rgb(p.accent).into();
         theme.colors.caret = rgb(p.accent).into();
-        theme.colors.selection = rgb(p.selection()).into();
+        theme.colors.selection = rgb(p.input_selection()).into();
         theme.colors.drag_border = rgb(p.accent).into();
         theme.colors.popover = rgb(p.panel).into();
         theme.colors.popover_foreground = rgb(p.text).into();
@@ -352,18 +376,6 @@ pub(super) fn palette(cx: &App) -> Palette {
 mod tests {
     use super::*;
 
-    fn luminance(color: u32) -> f64 {
-        let channel = |shift: u32| {
-            let value = f64::from((color >> shift) & 0xff) / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-    }
-
     #[test]
     fn containing_radius_accounts_for_padding_and_border() {
         let inset = px(9.0) + px(1.0);
@@ -381,6 +393,7 @@ mod tests {
                 (p.text, p.canvas()),
                 (p.text, p.cue()),
                 (p.text, p.selected_hover()),
+                (p.text, p.input_selection()),
                 (p.muted, p.panel),
                 (p.muted, p.canvas()),
                 (p.muted, p.selected_hover()),

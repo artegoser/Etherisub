@@ -949,7 +949,7 @@ impl Editor {
             section("Vector path", p).child(field_label("Drag path points in the preview.", p))
         } else {
             section("Subtitle text", p).child(
-                div()
+                super::text_input::unicode_word_selection(div(), self.inspector.field(Field::Text))
                     .key_context("SubtitleCaption")
                     .on_action(|_: &FocusNextField, window, _| window.focus_next())
                     .on_action(|_: &FocusPreviousField, window, _| window.focus_prev())

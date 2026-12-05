@@ -20,6 +20,7 @@ mod scrolling;
 mod selector;
 mod settings;
 mod speakers;
+mod text_input;
 mod theme;
 mod timeline;
 mod track_controls;

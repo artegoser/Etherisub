@@ -7,6 +7,7 @@ use gpui_component::{
 };
 
 use super::scrolling::THUMB_TARGET;
+use super::text_input::unicode_word_selection;
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO};
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
@@ -126,7 +127,7 @@ impl Editor {
         }
         let text = cue.text.clone();
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).multi_line(true).rows(1);
+            let mut input = InputState::new(window, cx).auto_grow(1, 5);
             input.set_value(text, window, cx);
             input
         });
@@ -375,36 +376,13 @@ impl Editor {
                                         .child(speaker.clone()),
                                 )
                                 .child(reading_speed_cell(id, text, *duration, p, corner))
-                                .child(div().flex_1().min_w_0().when_else(
-                                    edit.is_some(),
-                                    |cell| {
-                                        let commit = text_editor.clone();
-                                        let cancel = text_editor.clone();
-                                        cell.key_context(KEY_CONTEXT)
-                                            .capture_action(move |_: &Enter, window, cx| {
-                                                if !window.modifiers().shift {
-                                                    let _ = commit.update(cx, |editor, cx| {
-                                                        editor
-                                                            .finish_cue_list_edit(false, window, cx)
-                                                    });
-                                                    cx.stop_propagation();
-                                                }
-                                            })
-                                            .capture_action(move |_: &Escape, window, cx| {
-                                                let _ = cancel.update(cx, |editor, cx| {
-                                                    editor.finish_cue_list_edit(true, window, cx)
-                                                });
-                                                cx.stop_propagation();
-                                            })
-                                            .child(
-                                                Input::new(&edit.unwrap().1)
-                                                    .small()
-                                                    .h(px(25.0))
-                                                    .w_full(),
-                                            )
-                                    },
-                                    |cell| cell.truncate().child(text.clone()),
-                                ))
+                                .child(div().flex_1().min_w_0().map(|cell| {
+                                    if let Some((_, input)) = edit {
+                                        cell.child(cue_edit_field(input.clone(), text_editor, p))
+                                    } else {
+                                        cell.truncate().child(text.clone())
+                                    }
+                                }))
                                 .child(div().w(px(42.0)).flex_none().when_some(
                                     issues.clone(),
                                     |cell, details| {
@@ -455,6 +433,69 @@ impl Editor {
                 )
             })
     }
+}
+
+fn cue_edit_field(
+    input: Entity<InputState>,
+    editor: WeakEntity<Editor>,
+    p: Palette,
+) -> impl IntoElement {
+    let commit = editor.clone();
+    canvas(
+        move |cell, window, cx| {
+            let viewport = window.content_mask().bounds;
+            if cell.intersect(&viewport).is_empty() {
+                return;
+            }
+            let mut field = unicode_word_selection(div(), &input)
+                .w(cell.size.width)
+                .max_h(viewport.size.height)
+                .flex()
+                .flex_col()
+                .occlude()
+                .key_context(KEY_CONTEXT)
+                .capture_action(move |_: &Enter, window, cx| {
+                    if !window.modifiers().shift {
+                        let _ = commit.update(cx, |editor, cx| {
+                            editor.finish_cue_list_edit(false, window, cx)
+                        });
+                        cx.stop_propagation();
+                    }
+                })
+                .capture_action(move |_: &Escape, window, cx| {
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.finish_cue_list_edit(true, window, cx)
+                    });
+                    cx.stop_propagation();
+                })
+                .child(
+                    Input::new(&input)
+                        .small()
+                        .w_full()
+                        .max_h(viewport.size.height)
+                        .min_h(px(25.0).min(viewport.size.height))
+                        .bg(rgb(p.base)),
+                )
+                .into_any_element();
+            let size = field.layout_as_root(
+                size(
+                    AvailableSpace::Definite(cell.size.width),
+                    AvailableSpace::MinContent,
+                ),
+                window,
+                cx,
+            );
+            // The input can expand over neighboring rows without changing the list's row height.
+            let y = (cell.top() + px(2.0)).clamp(
+                viewport.top(),
+                (viewport.bottom() - size.height).max(viewport.top()),
+            );
+            window.defer_draw(field, point(cell.left(), y), 0);
+        },
+        |_, _, _, _| {},
+    )
+    .w_full()
+    .h(px(CUE_ROW_HEIGHT - 1.0))
 }
 
 fn reading_speed_cell(

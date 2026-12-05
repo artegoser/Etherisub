@@ -1,0 +1,47 @@
+use std::ops::Range;
+
+use gpui::{Entity, EntityInputHandler, Focusable, InteractiveElement, MouseButton};
+use gpui_component::input::{InputState, RopeExt, SelectToNextWordEnd};
+use unicode_segmentation::UnicodeSegmentation;
+
+pub(super) fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
+    text.unicode_word_indices()
+        .map(|(start, word)| start..start + word.len())
+        .find(|word| word.contains(&at))
+}
+
+pub(super) fn unicode_word_selection<E: InteractiveElement>(
+    field: E,
+    input: &Entity<InputState>,
+) -> E {
+    let input = input.clone();
+    field.on_mouse_up(MouseButton::Left, move |event, window, cx| {
+        if event.click_count != 2 || event.modifiers.shift {
+            return;
+        }
+        let focus = input.update(cx, |state, cx| {
+            let focus = state.focus_handle(cx);
+            if !focus.is_focused(window) {
+                return None;
+            }
+            // The component has already selected the clicked UTF-16 range.
+            let selection = state.selected_text_range(false, window, cx)?.range;
+            if selection.is_empty() {
+                return None;
+            }
+            let rope = state.text();
+            let start = rope.offset_utf16_to_offset(selection.start);
+            let end = rope.offset_utf16_to_offset(selection.end);
+            let text = state.value();
+            let word = word_at(text.as_ref(), start)?;
+            if word.end < end || word == (start..end) {
+                return None;
+            }
+            state.set_cursor_position(rope.offset_to_position(word.start), window, cx);
+            Some(focus)
+        });
+        if let Some(focus) = focus {
+            focus.dispatch_action(&SelectToNextWordEnd, window, cx);
+        }
+    })
+}
