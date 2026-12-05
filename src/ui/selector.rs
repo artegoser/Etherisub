@@ -203,6 +203,7 @@ pub(super) struct Selector<V: Clone + Eq + 'static> {
     fit_to_label: bool,
     height: Pixels,
     disabled: bool,
+    glyph: Option<&'static str>,
 }
 
 impl<V: Clone + Eq + 'static> Selector<V> {
@@ -224,6 +225,7 @@ impl<V: Clone + Eq + 'static> Selector<V> {
             fit_to_label: false,
             height: px(28.0),
             disabled: false,
+            glyph: None,
         }
     }
 
@@ -262,6 +264,11 @@ impl<V: Clone + Eq + 'static> Selector<V> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn icon(mut self, glyph: &'static str) -> Self {
+        self.glyph = Some(glyph);
         self
     }
 }
@@ -339,6 +346,7 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
                 Some(choice.display.as_ref().unwrap_or(&choice.label))
             })
             .unwrap_or(&self.placeholder);
+        let label_padding = if self.glyph.is_some() { 52.0 } else { 31.0 };
         let width = self.width.map(|limit| {
             if !self.fit_to_label {
                 return limit;
@@ -347,13 +355,13 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
             let line = window
                 .text_system()
                 .shape_line(title.clone(), font_size, &[run], None);
-            (line.width + px(36.0)).clamp(px(96.0), limit)
+            (line.width + px(label_padding + 5.0)).clamp(px(96.0), limit)
         });
         let title = if let Some(width) = width {
             let mut runs = vec![text_run(title.len(), font.clone(), rgb(p.text).into())];
             cx.text_system()
                 .line_wrapper(font, font_size)
-                .truncate_line(title.clone(), width - px(31.0), "…", &mut runs)
+                .truncate_line(title.clone(), width - px(label_padding), "…", &mut runs)
         } else {
             title.clone()
         };
@@ -385,7 +393,7 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
                 }
             }
         };
-        let trigger = SelectorTrigger::new(
+        let mut trigger = SelectorTrigger::new(
             Button::new(self.id)
                 .small()
                 .compact()
@@ -397,6 +405,7 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
             title,
             p,
         );
+        trigger.glyph = self.glyph;
         let open = enabled && list.is_some();
         let show = Rc::new(show);
         let keyboard = show.clone();
@@ -443,6 +452,7 @@ pub(super) struct SelectorTrigger {
     button: Button,
     label: SharedString,
     palette: Palette,
+    glyph: Option<&'static str>,
 }
 
 impl SelectorTrigger {
@@ -451,6 +461,7 @@ impl SelectorTrigger {
             button,
             label: label.into(),
             palette,
+            glyph: None,
         }
     }
 }
@@ -476,6 +487,9 @@ impl RenderOnce for SelectorTrigger {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
+                .when_some(self.glyph, |row, glyph| {
+                    row.child(icon(glyph).xsmall().text_color(rgb(self.palette.text)))
+                })
                 .child(
                     div()
                         .flex_1()

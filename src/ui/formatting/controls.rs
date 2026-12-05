@@ -6,7 +6,7 @@ use crate::model::{
     vector::Geometry,
 };
 
-use super::{Add, Address, change_label};
+use super::{Add, Address, change_label, change_presentation};
 use crate::ui::{
     Editor, button, icon_button,
     selector::{Choice, Selector},
@@ -134,19 +134,23 @@ impl Controls {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(button(
+                    .child(icon_button(
                         "use-playhead",
+                        "timeline",
                         "Use playhead",
                         false,
+                        true,
                         cx.listener(move |editor, _, _, cx| {
                             address.edit(editor, cx, |change| use_at(change, at));
                         }),
                         cx,
                     ))
-                    .child(button(
+                    .child(icon_button(
                         "seek-effect",
-                        "Go",
+                        "focus-2",
+                        "Go to time",
                         false,
+                        true,
                         cx.listener(move |editor, _, window, cx| {
                             if let Some(start) = editor
                                 .cue()
@@ -592,11 +596,36 @@ impl Controls {
 
     fn transition_targets(&self, changes: &[Change], cx: &mut Context<Editor>) -> Div {
         let address = self.address.clone();
+        let selected = self
+            .target
+            .filter(|&index| index < changes.len())
+            .or_else(|| (!changes.is_empty()).then_some(0));
+        let remove_button = |index, cx: &Context<Editor>| {
+            let remove = self.address.target(index);
+            icon_button(
+                "remove-transition-target",
+                "trash",
+                "Remove target",
+                false,
+                true,
+                cx.listener(move |editor, _, _, cx| editor.remove_format_change(&remove, cx)),
+                cx,
+            )
+        };
         let mut panel = div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(value_field::label("Transition targets", cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(value_field::label("Transition targets", cx))
+                    .when_some(selected.filter(|_| changes.len() == 1), |heading, index| {
+                        heading.child(remove_button(index, cx))
+                    }),
+            )
             .child(
                 Selector::new(
                     "add-transition-target",
@@ -623,52 +652,43 @@ impl Controls {
                         }
                     },
                 )
+                .icon("plus")
                 .group("", Add::choices(Add::TARGETS)),
             );
-        let selected = self
-            .target
-            .filter(|&index| index < changes.len())
-            .or_else(|| (!changes.is_empty()).then_some(0));
         if let Some(index) = selected {
             let address = self.address.clone();
             let child = self.child(index);
-            let remove = child.address.clone();
             panel = panel
-                .child(
-                    value_field::row()
-                        .child(
-                            Selector::new(
-                                "select-transition-target",
-                                "Target",
-                                cx.entity().downgrade(),
-                                move |index, editor, _, cx| {
-                                    editor.formatting_editor.target =
-                                        Some((address.clone(), index));
-                                    cx.notify();
-                                },
+                .when(changes.len() > 1, |panel| {
+                    panel.child(
+                        value_field::row()
+                            .child(
+                                Selector::new(
+                                    "select-transition-target",
+                                    "Target",
+                                    cx.entity().downgrade(),
+                                    move |index, editor, _, cx| {
+                                        editor.formatting_editor.target =
+                                            Some((address.clone(), index));
+                                        cx.notify();
+                                    },
+                                )
+                                .group(
+                                    "",
+                                    changes
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, change)| {
+                                            let (label, glyph) = change_presentation(change);
+                                            Choice::new(i, label).icon(glyph)
+                                        })
+                                        .collect(),
+                                )
+                                .selected(Some(index)),
                             )
-                            .group(
-                                "",
-                                changes
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, change)| Choice::new(i, change_label(change)))
-                                    .collect(),
-                            )
-                            .selected(Some(index)),
-                        )
-                        .child(icon_button(
-                            "remove-transition-target",
-                            "trash",
-                            "Remove target",
-                            false,
-                            true,
-                            cx.listener(move |editor, _, _, cx| {
-                                editor.remove_format_change(&remove, cx)
-                            }),
-                            cx,
-                        )),
-                )
+                            .child(remove_button(index, cx)),
+                    )
+                })
                 .child(child.view(&changes[index], cx));
         }
         panel

@@ -1,18 +1,22 @@
 mod controls;
 
 use gpui::{prelude::*, *};
+use gpui_component::{
+    Sizable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::model::{
     Cue, Property, Value,
     formatting::{Change, FormatChange, Highlight, MotionEffect},
-    vector::{Kind, Mask, Shape},
+    vector::{Kind, Shape},
 };
 
 use super::{
-    Editor, button, icon_button,
+    Editor, icon, icon_button,
     selector::{Choice, Selector},
-    theme::palette,
+    theme::{Palette, palette, radii},
     value_field::{self, ValueField},
 };
 
@@ -131,80 +135,34 @@ enum Add {
     Transition,
     Highlight,
     Move,
-    Position,
-    Origin,
     Clip,
-    Mask,
     Graphic,
     Property,
     ResetProperty,
-    Font,
     Weight,
-    Italic,
-    Underline,
-    Strike,
     FontScale,
     Encoding,
     ResetStyle,
-    Alignment,
-    Wrapping,
 }
 
 impl Add {
-    const TIMING: [Self; 5] = [
-        Self::Fade,
-        Self::Envelope,
-        Self::Transition,
-        Self::Highlight,
-        Self::Move,
-    ];
-    const TYPOGRAPHY: [Self; 10] = [
-        Self::Property,
-        Self::ResetProperty,
-        Self::Font,
-        Self::Weight,
-        Self::Italic,
-        Self::Underline,
-        Self::Strike,
-        Self::FontScale,
-        Self::Encoding,
-        Self::ResetStyle,
-    ];
-    const LAYOUT: [Self; 7] = [
-        Self::Position,
-        Self::Origin,
-        Self::Alignment,
-        Self::Wrapping,
-        Self::Clip,
-        Self::Mask,
-        Self::Graphic,
-    ];
     const TARGETS: [Self; 3] = [Self::Property, Self::FontScale, Self::Clip];
 
-    fn label(self) -> &'static str {
+    fn presentation(self) -> (&'static str, &'static str) {
         match self {
-            Self::Fade => "Fade in / out",
-            Self::Envelope => "Opacity envelope",
-            Self::Transition => "Transition",
-            Self::Highlight => "Karaoke",
-            Self::Move => "Move between points",
-            Self::Position => "Position",
-            Self::Origin => "Rotation origin",
-            Self::Clip => "Rectangular clip",
-            Self::Mask => "Vector mask",
-            Self::Graphic => "Inline drawing",
-            Self::Property => "Style property",
-            Self::ResetProperty => "Reset property",
-            Self::Font => "Font family",
-            Self::Weight => "Font weight",
-            Self::Italic => "Italic",
-            Self::Underline => "Underline",
-            Self::Strike => "Strikethrough",
-            Self::FontScale => "Relative font size",
-            Self::Encoding => "Font encoding",
-            Self::ResetStyle => "Reset style",
-            Self::Alignment => "Alignment",
-            Self::Wrapping => "Wrapping",
+            Self::Fade => ("Fade in / out", "chart-line"),
+            Self::Envelope => ("Opacity envelope", "wave-sine"),
+            Self::Transition => ("Transition", "keyframe"),
+            Self::Highlight => ("Karaoke", "underline"),
+            Self::Move => ("Move between points", "arrows-move"),
+            Self::Clip => ("Rectangular clip", "square"),
+            Self::Graphic => ("Inline drawing", "polygon"),
+            Self::Property => ("Style property", "adjustments"),
+            Self::ResetProperty => ("Reset property", "repeat"),
+            Self::Weight => ("Font weight", "bold"),
+            Self::FontScale => ("Relative font size", "typography"),
+            Self::Encoding => ("Font encoding", "file-text"),
+            Self::ResetStyle => ("Reset style", "repeat"),
         }
     }
 
@@ -241,22 +199,10 @@ impl Add {
                 end: [point[0] + canvas[0] * 0.1, point[1]],
                 interval: None,
             },
-            Self::Position => Change::Position(point),
-            Self::Origin => Change::Origin(point),
             Self::Clip => Change::RectangleClip {
                 bounds: [0.0, 0.0, canvas[0], canvas[1]],
                 inverse: false,
             },
-            Self::Mask => {
-                let mut path =
-                    Shape::primitive(Kind::Rectangle, canvas[0] * 0.5, canvas[1] * 0.5).path;
-                path.map_points(|[x, y]| [x + canvas[0] * 0.25, y + canvas[1] * 0.25]);
-                Change::Mask(Mask {
-                    path,
-                    inverse: false,
-                    precision: 0,
-                })
-            }
             Self::Graphic => Change::Graphic(Shape::primitive(
                 Kind::Rectangle,
                 canvas[0] * 0.04,
@@ -267,51 +213,88 @@ impl Add {
                 value: cue.value(Property::Size, cue.start + local),
             },
             Self::ResetProperty => Change::ResetProperty(Property::Size),
-            Self::Font => Change::Font(cue.font.clone()),
             Self::Weight => Change::FontWeight(if cue.bold { 700 } else { 400 }),
-            Self::Italic => Change::Italic(true),
-            Self::Underline => Change::Underline(true),
-            Self::Strike => Change::Strikethrough(true),
             Self::FontScale => Change::FontSizeFactor(1.15),
             Self::Encoding => Change::Encoding(1),
             Self::ResetStyle => Change::ResetStyle(None),
-            Self::Alignment => Change::Alignment(cue.layout.alignment),
-            Self::Wrapping => Change::Wrapping(cue.layout.wrap),
         }
     }
 
     fn choices(kinds: impl IntoIterator<Item = Self>) -> Vec<Choice<Self>> {
         kinds
             .into_iter()
-            .map(|kind| Choice::new(kind, kind.label()))
+            .map(|kind| {
+                let (label, glyph) = kind.presentation();
+                Choice::new(kind, label).icon(glyph)
+            })
             .collect()
     }
 }
 
 fn change_label(change: &Change) -> &'static str {
+    change_presentation(change).0
+}
+
+fn change_presentation(change: &Change) -> (&'static str, &'static str) {
     match change {
-        Change::Property { property, .. } => property.label(),
-        Change::ResetProperty(_) => Add::ResetProperty.label(),
-        Change::Font(_) => Add::Font.label(),
-        Change::FontWeight(_) => Add::Weight.label(),
-        Change::Italic(_) => Add::Italic.label(),
-        Change::Underline(_) => Add::Underline.label(),
-        Change::Strikethrough(_) => Add::Strike.label(),
-        Change::FontSizeFactor(_) => Add::FontScale.label(),
-        Change::Encoding(_) => Add::Encoding.label(),
-        Change::ResetStyle(_) => Add::ResetStyle.label(),
-        Change::Alignment(_) => Add::Alignment.label(),
-        Change::Wrapping(_) => Add::Wrapping.label(),
-        Change::Position(_) => Add::Position.label(),
-        Change::Origin(_) => Add::Origin.label(),
-        Change::Motion { .. } => Add::Move.label(),
-        Change::RectangleClip { .. } => Add::Clip.label(),
-        Change::Mask(_) => Add::Mask.label(),
-        Change::Graphic(_) => Add::Graphic.label(),
-        Change::Fade { .. } => Add::Fade.label(),
-        Change::OpacityEnvelope { .. } => Add::Envelope.label(),
-        Change::Transition { .. } => Add::Transition.label(),
-        Change::Highlight { .. } => Add::Highlight.label(),
+        Change::Property { property, .. } => (property.label(), "adjustments"),
+        Change::ResetProperty(_) => Add::ResetProperty.presentation(),
+        Change::Font(_) => ("Font family", "typography"),
+        Change::FontWeight(_) => Add::Weight.presentation(),
+        Change::Italic(_) => ("Italic", "italic"),
+        Change::Underline(_) => ("Underline", "underline"),
+        Change::Strikethrough(_) => ("Strikethrough", "strikethrough"),
+        Change::FontSizeFactor(_) => Add::FontScale.presentation(),
+        Change::Encoding(_) => Add::Encoding.presentation(),
+        Change::ResetStyle(_) => Add::ResetStyle.presentation(),
+        Change::Alignment(_) => ("Alignment", "align-center"),
+        Change::Wrapping(_) => ("Wrapping", "list-details"),
+        Change::Position(_) => ("Position", "arrows-move"),
+        Change::Origin(_) => ("Rotation origin", "focus-2"),
+        Change::Motion { .. } => Add::Move.presentation(),
+        Change::RectangleClip { .. } => Add::Clip.presentation(),
+        Change::Mask(_) => ("Vector mask", "polygon"),
+        Change::Graphic(_) => Add::Graphic.presentation(),
+        Change::Fade { .. } => Add::Fade.presentation(),
+        Change::OpacityEnvelope { .. } => Add::Envelope.presentation(),
+        Change::Transition { .. } => Add::Transition.presentation(),
+        Change::Highlight { .. } => Add::Highlight.presentation(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Section {
+    Animation,
+    Text,
+    Layout,
+}
+
+impl Section {
+    fn for_change(change: &Change) -> Self {
+        match change {
+            Change::Fade { .. }
+            | Change::OpacityEnvelope { .. }
+            | Change::Transition { .. }
+            | Change::Highlight { .. }
+            | Change::Motion { .. } => Self::Animation,
+            Change::Position(_)
+            | Change::Origin(_)
+            | Change::Alignment(_)
+            | Change::Wrapping(_)
+            | Change::RectangleClip { .. }
+            | Change::Mask(_)
+            | Change::Graphic(_) => Self::Layout,
+            Change::Property { .. }
+            | Change::ResetProperty(_)
+            | Change::Font(_)
+            | Change::FontWeight(_)
+            | Change::Italic(_)
+            | Change::Underline(_)
+            | Change::Strikethrough(_)
+            | Change::FontSizeFactor(_)
+            | Change::Encoding(_)
+            | Change::ResetStyle(_) => Self::Text,
+        }
     }
 }
 
@@ -325,6 +308,49 @@ fn cue_wide(change: &Change) -> Option<u8> {
         Change::Mask(_) => Some(5),
         _ => None,
     }
+}
+
+fn position_label(cue: &Cue, change: &Change, character: usize) -> String {
+    if cue_wide(change).is_some() {
+        return "Whole cue".into();
+    }
+    if character == 0 {
+        return "Cue start".into();
+    }
+    let text: String = cue
+        .text
+        .chars()
+        .skip(character)
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| !matches!(c, '\n' | '\r'))
+        .take(16)
+        .collect();
+    if text.is_empty() {
+        format!("Character {character}")
+    } else {
+        text
+    }
+}
+
+fn effect_section(title: &'static str, glyph: &'static str, divided: bool, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .when(divided, |section| {
+            section.pt(px(12.0)).border_t_1().border_color(rgb(p.line))
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .text_color(rgb(p.text))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(icon(glyph).xsmall().text_color(rgb(p.muted)))
+                .child(title),
+        )
 }
 
 fn insert(cue: &mut Cue, character: usize, change: Change) -> Address {
@@ -454,14 +480,14 @@ impl Editor {
         true
     }
 
-    pub(super) fn formatting_panel(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+    pub(super) fn formatting_section(
+        &self,
+        cue: &Cue,
+        section: Section,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let p = palette(cx);
         let id = cue.id;
-        let selected = self
-            .formatting_editor
-            .selected
-            .as_ref()
-            .filter(|address| address.get(cue).is_some());
         let list = cue
             .layout
             .formatting
@@ -480,177 +506,243 @@ impl Editor {
                         )
                     })
             })
+            .filter(|(_, _, change)| Section::for_change(change) == section)
             .collect::<Vec<_>>();
-        let selected = selected.or_else(|| list.first().map(|(address, _, _)| address));
+        let selected = list
+            .iter()
+            .find(|(address, _, _)| self.formatting_editor.selected.as_ref() == Some(address))
+            .or_else(|| list.first());
+        let can_add = section == Section::Animation || cue.shape.is_none();
+        if !can_add && list.is_empty() {
+            return None;
+        }
+        let (heading, glyph, action) = match section {
+            Section::Animation => ("Animation & timing", "keyframe", "Add effect"),
+            Section::Text => ("Text overrides", "typography", "Add text override"),
+            Section::Layout => ("Layout overrides", "adjustments", "Add inline drawing"),
+        };
         let add = Selector::new(
             "add-format-change",
-            "Add effect or formatting",
+            action,
             cx.entity().downgrade(),
             move |kind, editor, _, cx| editor.add_format_change(kind, id, cx),
         )
-        .group("Timing", Add::choices(Add::TIMING))
-        .group("Text", Add::choices(Add::TYPOGRAPHY))
-        .group("Layout and graphics", Add::choices(Add::LAYOUT));
+        .menu_width(px(276.0))
+        .icon("plus");
+        let mut form = effect_section(heading, glyph, section != Section::Animation, p).when(
+            can_add,
+            |form| match section {
+                Section::Animation => form.child(
+                    add.group("Opacity", Add::choices([Add::Fade, Add::Envelope]))
+                        .group("Animation", Add::choices([Add::Transition, Add::Move]))
+                        .group("Text timing", Add::choices([Add::Highlight])),
+                ),
+                Section::Text => form.child(
+                    add.group(
+                        "Typography",
+                        Add::choices([Add::Weight, Add::FontScale, Add::Encoding]),
+                    )
+                    .group("Reset", Add::choices([Add::ResetProperty, Add::ResetStyle])),
+                ),
+                Section::Layout => form.child(
+                    icon_button(
+                        "add-inline-drawing",
+                        "plus",
+                        action,
+                        false,
+                        false,
+                        cx.listener(move |editor, _, _, cx| {
+                            editor.add_format_change(Add::Graphic, id, cx);
+                        }),
+                        cx,
+                    )
+                    .w_full()
+                    .justify_start()
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(rgb(p.line)),
+                ),
+            },
+        );
+        let Some((address, character, change)) = selected else {
+            return Some(form);
+        };
         let list_view = div()
             .id("formatting-list")
             .flex()
             .flex_col()
-            .max_h(px(185.0))
+            .gap(px(2.0))
+            .p(px(4.0))
+            .rounded(radii(cx).control)
+            .border_1()
+            .border_color(rgb(p.line))
+            .max_h(px(152.0))
             .overflow_y_scroll()
             .children(
                 list.iter()
                     .enumerate()
-                    .map(|(index, (address, character, change))| {
-                        let text = if *character == 0 {
-                            "Start".to_owned()
-                        } else {
-                            cue.text
-                                .chars()
-                                .skip(*character)
-                                .take(16)
-                                .collect::<String>()
-                                .trim()
-                                .to_owned()
-                        };
-                        let title = if text.is_empty() {
-                            format!("At character {character}")
-                        } else {
-                            text
-                        };
-                        let address = address.clone();
-                        let active = selected == Some(&address);
+                    .map(|(index, (row, character, change))| {
+                        let (label, glyph) = change_presentation(change);
+                        let active = row == address;
+                        let foreground = if active { p.accent_text() } else { p.text };
+                        let row = row.clone();
                         div()
-                            .id(("format-row", index))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(27.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .when(active, |row| row.bg(rgb(p.selection())))
-                            .hover(|row| row.bg(rgb(p.selected_hover())))
-                            .on_click(cx.listener(move |editor, _, _, cx| {
-                                editor.formatting_editor.selected = Some(address.clone());
-                                cx.notify();
-                            }))
+                            .relative()
+                            .flex_none()
+                            .h(px(28.0))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(change_label(change)),
+                                Button::new(("format-row", index))
+                                    .small()
+                                    .size_full()
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .color(if active {
+                                                rgb(p.selection()).into()
+                                            } else {
+                                                transparent_black()
+                                            })
+                                            .hover(rgb(p.selected_hover()).into())
+                                            .active(rgb(p.selected_hover()).into()),
+                                    )
+                                    .on_click(cx.listener(move |editor, _, _, cx| {
+                                        editor.formatting_editor.selected = Some(row.clone());
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 div()
-                                    .max_w(px(125.0))
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(p.muted))
-                                    .child(title),
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .px(px(6.0))
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(foreground))
+                                    .child(icon(glyph).xsmall().text_color(rgb(foreground)))
+                                    .child(div().flex_1().min_w_0().truncate().child(label))
+                                    .child(
+                                        div()
+                                            .max_w(px(100.0))
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.muted))
+                                            .child(position_label(cue, change, *character)),
+                                    ),
                             )
                     }),
             );
-        let mut form = div().flex().flex_col().gap(px(12.0)).child(add);
-        if !list.is_empty() {
-            form = form.child(list_view);
-        }
-        if let Some(address) = selected
-            && let Some(change) = address.get(cue)
-        {
-            let remove = address.clone();
-            let edit = address.clone();
-            let character = cue.layout.formatting[address.block].character;
-            let mut range = div().flex().flex_col().gap(px(8.0));
-            if cue.shape.is_none() && cue_wide(change).is_none() {
-                range = range.child(ValueField::number(
-                    address.key("character"),
-                    "Text position",
-                    character as f64,
-                    "chars",
-                    0,
-                    cx,
-                    move |value, editor, _, cx| {
-                        value >= 0.0 && editor.set_format_position(&edit, value as usize, cx)
-                    },
-                ));
-                let position = address.clone();
-                let mut choices = Vec::new();
-                let mut offset = 0;
-                for word in cue.text.split_word_bounds() {
-                    if !word.trim().is_empty() {
-                        choices.push(Choice::new(offset, format!("Before {word}")));
-                    }
-                    offset += word.chars().count();
-                }
-                if !choices.is_empty() {
-                    range = range.child(
-                        Selector::new(
-                            "format-text-boundary",
-                            "Choose a word boundary",
-                            cx.entity().downgrade(),
-                            move |character, editor, _, cx| {
-                                editor.set_format_position(&position, character, cx);
-                            },
-                        )
-                        .group("", choices)
-                        .selected(Some(character)),
-                    );
-                }
-                if let Some(caret) = self.formatting_position(id) {
-                    let address = address.clone();
-                    range = range.child(button(
-                        "format-use-selection",
-                        "Use text selection",
-                        false,
-                        cx.listener(move |editor, _, _, cx| {
-                            editor.set_format_position(&address, caret, cx);
-                        }),
-                        cx,
-                    ));
-                }
-            }
-            form = form.child(
+        let (label, glyph) = change_presentation(change);
+        let remove = address.clone();
+        form = form
+            .child(list_view)
+            .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .gap(px(8.0))
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(rgb(p.line))
+                    .pt(px(4.0))
+                    .child(icon(glyph).xsmall().text_color(rgb(p.muted)))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(change_label(change)),
-                            )
-                            .child(icon_button(
-                                "remove-format-change",
-                                "trash",
-                                "Remove effect",
-                                false,
-                                true,
-                                cx.listener(move |editor, _, _, cx| {
-                                    editor.remove_format_change(&remove, cx)
-                                }),
-                                cx,
-                            )),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
                     )
-                    .child(range)
-                    .child(
-                        controls::Controls::new(address.clone(), cue, self, cx).view(change, cx),
-                    ),
-            );
+                    .child(icon_button(
+                        "remove-format-change",
+                        "trash",
+                        "Remove change",
+                        false,
+                        true,
+                        cx.listener(move |editor, _, _, cx| {
+                            editor.remove_format_change(&remove, cx)
+                        }),
+                        cx,
+                    )),
+            )
+            .child(controls::Controls::new(address.clone(), cue, self, cx).view(change, cx));
+        if cue.shape.is_none() && cue_wide(change).is_none() {
+            form = form.child(self.effect_text_position(cue, address, *character, cx));
         }
-        form.child(self.motion_controls(cue, cx))
-            .child(self.soft_break_controls(cue, cx))
+        Some(form)
     }
 
-    fn motion_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+    fn effect_text_position(
+        &self,
+        cue: &Cue,
+        address: &Address,
+        character: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let edit = address.clone();
+        let position = address.clone();
+        let mut choices = Vec::new();
+        let mut offset = 0;
+        for word in cue.text.split_word_bounds() {
+            if !word.trim().is_empty() {
+                choices.push(Choice::new(offset, format!("Before {word}")));
+            }
+            offset += word.chars().count();
+        }
+        let caret = self.formatting_position(cue.id);
+        let address = address.clone();
+        effect_section("Text position", "typography", true, palette(cx))
+            .child(
+                value_field::row()
+                    .child(ValueField::number(
+                        address.key("character"),
+                        "Character offset",
+                        character as f64,
+                        "chars",
+                        0,
+                        cx,
+                        move |value, editor, _, cx| {
+                            value >= 0.0 && editor.set_format_position(&edit, value as usize, cx)
+                        },
+                    ))
+                    .when(!choices.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(value_field::label("Word boundary", cx))
+                                .child(
+                                    Selector::new(
+                                        "format-text-boundary",
+                                        "Choose a word",
+                                        cx.entity().downgrade(),
+                                        move |character, editor, _, cx| {
+                                            editor.set_format_position(&position, character, cx);
+                                        },
+                                    )
+                                    .group("", choices)
+                                    .selected(Some(character)),
+                                ),
+                        )
+                    }),
+            )
+            .when_some(caret, |group, caret| {
+                group.child(div().flex().child(icon_button(
+                    "format-use-selection",
+                    "focus-2",
+                    "Use text selection",
+                    false,
+                    false,
+                    cx.listener(move |editor, _, _, cx| {
+                        editor.set_format_position(&address, caret, cx);
+                    }),
+                    cx,
+                )))
+            })
+    }
+
+    pub(super) fn motion_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Motion {
             None,
@@ -663,7 +755,6 @@ impl Editor {
             Some(MotionEffect::Scroll { .. }) => Motion::Scroll,
         };
         let id = cue.id;
-        let heading = div().font_weight(FontWeight::SEMIBOLD).child("Cue motion");
         let select = Selector::new(
             "cue-motion-type",
             "None",
@@ -697,20 +788,13 @@ impl Editor {
             "",
             vec![
                 Choice::new(Motion::None, "None"),
-                Choice::new(Motion::Marquee, "Marquee"),
-                Choice::new(Motion::Scroll, "Scroll"),
+                Choice::new(Motion::Marquee, "Marquee").icon("align-left"),
+                Choice::new(Motion::Scroll, "Scroll").icon("list-details"),
             ],
         )
         .selected(Some(current));
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(palette(cx).line))
-            .child(heading)
-            .child(select);
+        let mut panel =
+            effect_section("Marquee & scroll", "arrows-move", true, palette(cx)).child(select);
         let Some(effect) = &cue.layout.motion else {
             return panel;
         };
@@ -734,33 +818,40 @@ impl Editor {
         };
         panel = panel
             .child(
-                Selector::new(
-                    "cue-motion-direction",
-                    "Direction",
-                    cx.entity().downgrade(),
-                    move |forward, editor, _, cx| {
-                        if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
-                            && let Some(effect) = &mut cue.layout.motion
-                        {
-                            match effect {
-                                MotionEffect::Marquee { left_to_right, .. } => {
-                                    *left_to_right = forward
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(value_field::label("Direction", cx))
+                    .child(
+                        Selector::new(
+                            "cue-motion-direction",
+                            "Direction",
+                            cx.entity().downgrade(),
+                            move |forward, editor, _, cx| {
+                                if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
+                                    && let Some(effect) = &mut cue.layout.motion
+                                {
+                                    match effect {
+                                        MotionEffect::Marquee { left_to_right, .. } => {
+                                            *left_to_right = forward
+                                        }
+                                        MotionEffect::Scroll { down, .. } => *down = forward,
+                                    }
+                                    editor.note_change(cx);
                                 }
-                                MotionEffect::Scroll { down, .. } => *down = forward,
-                            }
-                            editor.note_change(cx);
-                        }
-                    },
-                )
-                .group(
-                    "",
-                    directions
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, label)| Choice::new(i == 1, label))
-                        .collect(),
-                )
-                .selected(Some(forward)),
+                            },
+                        )
+                        .group(
+                            "",
+                            directions
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| Choice::new(i == 1, label))
+                                .collect(),
+                        )
+                        .selected(Some(forward)),
+                    ),
             )
             .child(
                 value_field::row()
@@ -831,16 +922,8 @@ impl Editor {
         panel
     }
 
-    fn soft_break_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+    pub(super) fn soft_break_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Option<Div> {
         let id = cue.id;
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(rgb(palette(cx).line))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Line breaks"));
         let breaks: Vec<_> = cue
             .text
             .chars()
@@ -849,16 +932,18 @@ impl Editor {
             .map(|(index, _)| index)
             .collect();
         if breaks.is_empty() {
-            return panel.child(value_field::label(
-                "Insert a line break in Caption to adjust it here.",
-                cx,
-            ));
+            return None;
         }
+        let mut panel = effect_section("Line breaks", "list-details", false, palette(cx));
         for (index, character) in breaks.into_iter().enumerate() {
             let soft = cue.layout.soft_breaks.contains(&character);
             panel = panel.child(
                 div()
                     .id(("line-break", index))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(value_field::label(format!("After line {}", index + 1), cx))
                     .child(
                         Selector::new(
                             "line-break-mode",
@@ -886,11 +971,10 @@ impl Editor {
                             ],
                         )
                         .selected(Some(soft)),
-                    )
-                    .child(value_field::label(format!("After line {}", index + 1), cx)),
+                    ),
             );
         }
-        panel
+        Some(panel)
     }
 }
 

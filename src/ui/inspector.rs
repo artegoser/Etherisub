@@ -6,6 +6,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Disableable, Selectable, Sizable};
 
 use super::color_input::{ColorEvent, ColorInput};
+use super::formatting::Section as FormatSection;
 use super::inspector_font::FontPicker;
 use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
@@ -493,7 +494,7 @@ impl Editor {
     ) {
         if self.inspector.tab != tab {
             self.color_sample = None;
-            if tab == InspectorTab::Effects {
+            if matches!(tab, InspectorTab::Effects | InspectorTab::Layout) {
                 self.remember_formatting_position();
             }
             if self.inspector.text_selection.is_some() {
@@ -853,12 +854,16 @@ impl Editor {
                     .when(!vector, |form| {
                         form.child(self.typography_controls(cue, cx))
                     })
-                    .child(self.appearance_controls(cue, cx)),
+                    .child(self.appearance_controls(cue, cx))
+                    .children(self.formatting_section(cue, FormatSection::Text, cx)),
                 InspectorTab::Layout => form()
                     .child(self.placement_controls(cue, cx))
                     .child(self.margin_controls(cue, cx))
-                    .child(self.clipping_controls(cue, cx)),
-                InspectorTab::Effects => form().child(self.formatting_panel(cue, cx)),
+                    .child(self.clipping_controls(cue, cx))
+                    .children(self.formatting_section(cue, FormatSection::Layout, cx)),
+                InspectorTab::Effects => form()
+                    .children(self.formatting_section(cue, FormatSection::Animation, cx))
+                    .child(self.motion_controls(cue, cx)),
             })
         };
         let content = if let Some(fields) = fields {
@@ -987,6 +992,7 @@ impl Editor {
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let id = cue.id;
+        let vector = ass_drawing::is_drawing(cue);
         let content = if let Some(shape) = &cue.shape {
             section(shape.kind.label(), p)
                 .child(
@@ -1006,7 +1012,7 @@ impl Editor {
                 )
                 .child(self.path_key_controls(cx))
                 .child(self.edit_path_button(cx))
-        } else if ass_drawing::is_drawing(cue) {
+        } else if vector {
             section("Vector path", p).child(self.edit_path_button(cx))
         } else {
             div()
@@ -1038,6 +1044,9 @@ impl Editor {
         };
         form()
             .child(content)
+            .when(!vector, |form| {
+                form.children(self.soft_break_controls(cue, cx))
+            })
             .child(
                 section("Timing", p).child(
                     div()
