@@ -70,6 +70,9 @@ enum Command {
         quality: u8,
         #[arg(long)]
         no_audio: bool,
+        /// Use the software encoder even when hardware acceleration is available
+        #[arg(long)]
+        cpu: bool,
     },
 }
 
@@ -164,6 +167,7 @@ fn main() -> Result<()> {
             height,
             quality,
             no_audio,
+            cpu,
         }) => {
             let (project, _) = formats::read(&input)?;
             let source = project
@@ -182,9 +186,14 @@ fn main() -> Result<()> {
                     height,
                     quality,
                     audio: !no_audio,
+                    use_gpu: !cpu,
                 },
                 None,
-                |_| {},
+                |update| {
+                    if let video_export::Update::Encoder(backend) = update {
+                        eprintln!("Rendering with {}", backend.label());
+                    }
+                },
             )
         }
         Some(Command::Open { path }) => {

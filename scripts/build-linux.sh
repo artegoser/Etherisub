@@ -18,7 +18,13 @@ if [[ ! -f "$archive" ]]; then
 fi
 sha256sum --check <<< "$checksum  $archive"
 
-if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-subtitle-muxers" ]]; then
+vaapi=false
+if pkg-config --exists libva libva-drm; then
+    vaapi=true
+fi
+
+if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-subtitle-muxers" ||
+      ( "$vaapi" == true && ! -f "$prefix/.etherisub-vaapi" ) ]]; then
     tar -xJf "$archive" -C "$vendor"
     options=()
     if ! command -v nasm >/dev/null; then
@@ -26,6 +32,9 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-su
     fi
     if pkg-config --atleast-version=1.3.277 vulkan; then
         options+=(--enable-vulkan)
+    fi
+    if "$vaapi"; then
+        options+=(--enable-vaapi --enable-encoder=h264_vaapi)
     fi
     (
         cd "$source"
@@ -43,6 +52,9 @@ if [[ ! -f "$prefix/lib/pkgconfig/libavformat.pc" || ! -f "$prefix/.etherisub-su
         make install
     )
     touch "$prefix/.etherisub-subtitle-muxers"
+    if "$vaapi"; then
+        touch "$prefix/.etherisub-vaapi"
+    fi
 fi
 
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

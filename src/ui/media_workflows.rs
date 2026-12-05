@@ -1,6 +1,6 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gpui::{prelude::*, *};
 use gpui_component::{Disableable, Sizable};
@@ -57,10 +57,16 @@ enum RenderOutcome {
 
 pub(super) struct VideoRender {
     destination: PathBuf,
-    progress: Arc<AtomicU8>,
+    progress: Arc<Mutex<RenderProgress>>,
     cancel: Arc<AtomicBool>,
     outcome: Option<RenderOutcome>,
-    last_progress: u8,
+    last_progress: RenderProgress,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct RenderProgress {
+    percent: u8,
+    encoder: Option<video_export::Backend>,
 }
 
 impl VideoRender {
@@ -69,7 +75,7 @@ impl VideoRender {
     }
 
     pub fn changed(&mut self) -> bool {
-        let progress = self.progress.load(Ordering::Relaxed);
+        let progress = *self.progress.lock().unwrap();
         std::mem::replace(&mut self.last_progress, progress) != progress
     }
 }
@@ -655,6 +661,26 @@ impl Editor {
                     }),
                 ))
                 .child(setting_row(
+                    "Encoder",
+                    cx,
+                    [
+                        ("render-encoder-auto", "GPU when available", true),
+                        ("render-encoder-cpu", "CPU", false),
+                    ]
+                    .map(|(id, label, use_gpu)| {
+                        button(
+                            id,
+                            label,
+                            prefs.settings.use_gpu == use_gpu,
+                            cx.listener(move |editor, _, _, cx| {
+                                editor.render_prefs.settings.use_gpu = use_gpu;
+                                cx.notify();
+                            }),
+                            cx,
+                        )
+                    }),
+                ))
+                .child(setting_row(
                     "Quality",
                     cx,
                     [
@@ -762,7 +788,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = palette(cx);
-        let progress = render.progress.load(Ordering::Relaxed);
+        let progress = *render.progress.lock().unwrap();
+        let percent = progress.percent;
         let stopping = render.cancel.load(Ordering::Relaxed);
         let (title, glyph, color) = match &render.outcome {
             None if stopping => ("Canceling render…", "video", p.muted),
@@ -811,6 +838,9 @@ impl Editor {
                         .child(div().truncate().child(file))
                         .when_some(directory, |panel, directory| {
                             panel.child(div().truncate().text_color(rgb(p.muted)).child(directory))
+                        })
+                        .when_some(progress.encoder, |panel, encoder| {
+                            panel.child(div().text_color(rgb(p.muted)).child(encoder.label()))
                         }),
                 )
                 .when(render.running(), |panel| {
@@ -829,7 +859,7 @@ impl Editor {
                                     .child(
                                         div()
                                             .h_full()
-                                            .w(relative(f32::from(progress) / 100.0))
+                                            .w(relative(f32::from(percent) / 100.0))
                                             .bg(rgb(p.accent)),
                                     ),
                             )
@@ -838,7 +868,7 @@ impl Editor {
                                     .w(px(40.0))
                                     .text_right()
                                     .text_color(rgb(p.muted))
-                                    .child(format!("{progress}%")),
+                                    .child(format!("{percent}%")),
                             ),
                     )
                 })
@@ -892,14 +922,14 @@ impl Editor {
             self.toggle_play(window, cx);
         }
         self.autosave(cx);
-        let progress = Arc::new(AtomicU8::new(0));
+        let progress = Arc::new(Mutex::new(RenderProgress::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         self.video_render = Some(VideoRender {
             destination: destination.clone(),
             progress: progress.clone(),
             cancel: cancel.clone(),
             outcome: None,
-            last_progress: 0,
+            last_progress: RenderProgress::default(),
         });
         self.media_job = Some(MediaJob::new("Rendering video"));
         self.unsaved_focus.focus(window);
@@ -913,7 +943,20 @@ impl Editor {
                 &output,
                 settings,
                 Some(&cancel),
-                |fraction| progress.store((fraction * 100.0).round() as u8, Ordering::Relaxed),
+                |update| {
+                    let mut progress = progress.lock().unwrap();
+                    match update {
+                        video_export::Update::Encoder(backend) => {
+                            *progress = RenderProgress {
+                                percent: 0,
+                                encoder: Some(backend),
+                            };
+                        }
+                        video_export::Update::Progress(fraction) => {
+                            progress.percent = (fraction * 100.0).round() as u8;
+                        }
+                    }
+                },
             )
         });
         cx.spawn_in(window, async move |editor, cx| {
