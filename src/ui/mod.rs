@@ -658,9 +658,16 @@ impl Editor {
             .max(self.view.end())
     }
 
-    fn set_time(&mut self, time: f64, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_time(
+        &mut self,
+        time: f64,
+        seek: media::Seek,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let time = time.clamp(0.0, self.range_end());
         self.time = time;
+        let explicit = seek.explicit();
         if explicit {
             self.pending_preview = Default::default();
         }
@@ -669,7 +676,7 @@ impl Editor {
         }
         if let Some(media) = &self.media {
             let playing = self.clock.is_some() && !self.scrubbing();
-            let epoch = media.request(time, playing, explicit);
+            let epoch = media.request(time, playing, seek);
             if self.media_epoch != epoch && self.info.as_ref().is_none_or(|info| info.video) {
                 self.waiting_picture = true;
             }
@@ -683,7 +690,7 @@ impl Editor {
 
     fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.clamp_restored_playhead = false;
-        self.set_time(time, true, window, cx);
+        self.set_time(time, media::Seek::Position, window, cx);
     }
 
     fn step_frame(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -727,7 +734,7 @@ impl Editor {
         }
         self.time = time;
         if let Some(media) = &self.media {
-            self.media_epoch = media.request(time, false, false);
+            self.media_epoch = media.request(time, false, media::Seek::Continue);
             self.ensure_task(window, cx);
         }
         cx.notify();
@@ -757,7 +764,8 @@ impl Editor {
         self.selected_layer = self.cue().map(|cue| cue.layer);
         if seek && let Some(time) = self.cue().map(|cue| cue.start) {
             self.resume_cue_follow();
-            self.seek(time, window, cx);
+            self.clamp_restored_playhead = false;
+            self.set_time(time, media::Seek::CueStart, window, cx);
             self.reveal_time();
         }
         self.inspector.sync(self.cue(), self.time, true, window, cx);
@@ -1161,7 +1169,7 @@ impl Editor {
             self.leave_vector_edit();
             self.clock = Some((Instant::now(), self.time));
         }
-        self.set_time(self.time, true, window, cx);
+        self.set_time(self.time, media::Seek::Position, window, cx);
         self.ensure_task(window, cx);
     }
 
@@ -1273,7 +1281,7 @@ impl Editor {
             let time = from + start.elapsed().as_secs_f64();
             if let Some((start, end)) = self.loop_bounds() {
                 if (start..end).contains(&time) {
-                    self.set_time(time, false, window, cx);
+                    self.set_time(time, media::Seek::Continue, window, cx);
                 } else {
                     let wrapped = start + (time - start).max(0.0) % (end - start);
                     self.seek(wrapped, window, cx);
@@ -1283,7 +1291,7 @@ impl Editor {
                 if time >= end {
                     self.clock = None;
                 }
-                self.set_time(time.min(end), false, window, cx);
+                self.set_time(time.min(end), media::Seek::Continue, window, cx);
                 if self.clock.is_some() {
                     self.follow_playback_selection(window, cx);
                 }
@@ -1361,6 +1369,13 @@ impl Editor {
                         self.time = time;
                         self.reveal_time();
                         self.inspector.sync(self.cue(), time, false, window, cx);
+                    } else if self.clock.is_none()
+                        && !self.scrubbing()
+                        && current.timing.contains(self.time)
+                    {
+                        self.time = current.timing.start;
+                        self.inspector
+                            .sync(self.cue(), self.time, false, window, cx);
                     }
                     frame = Some((current, upcoming));
                 }
@@ -2180,6 +2195,7 @@ impl Editor {
     fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let playing = self.clock.is_some();
+        let time = self.displayed_playhead();
         let duration = self.duration();
         let clock_width = px(timecode(duration, '.', 3).len() as f32 * 7.5);
         let frame_digits = self.project.frame(duration).max(99_999).ilog10() + 1;
@@ -2260,7 +2276,7 @@ impl Editor {
                     .font_family(MONO)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.playhead))
-                    .child(timecode(self.time, '.', 3)),
+                    .child(timecode(time, '.', 3)),
             )
             .child(
                 div()
@@ -2270,7 +2286,7 @@ impl Editor {
                     .font_family(MONO)
                     .text_color(rgb(p.muted))
                     .text_size(px(11.0))
-                    .child(format!("F {}", self.project.frame(self.time))),
+                    .child(format!("F {}", self.project.frame(time))),
             )
             .child(self.track_selectors(compact, cx))
             .child(

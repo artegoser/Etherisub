@@ -1333,7 +1333,7 @@ impl Editor {
         let p = palette(cx);
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
-        let time = self.time;
+        let time = self.displayed_playhead();
         div()
             .relative()
             .h(px(RULER_HEIGHT))
@@ -1423,7 +1423,16 @@ impl Editor {
         self.view_transition = None;
         self.key = None;
         self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
-        self.start_scrub(self.project.snap(axis.time(event.position.x)), window, cx);
+        let at = axis.time(event.position.x);
+        self.start_scrub(
+            if self.has_video_preview() {
+                at
+            } else {
+                self.project.snap(at)
+            },
+            window,
+            cx,
+        );
         cx.stop_propagation();
     }
 
@@ -1500,7 +1509,7 @@ impl Editor {
         });
         let editing_row = rename.as_ref().map(|(index, _, _)| *index);
         let view = self.view;
-        let time = self.time;
+        let time = self.displayed_playhead();
         let selected = self.cue().cloned();
         let trim_clip = selected
             .as_ref()
@@ -2524,7 +2533,9 @@ impl Editor {
         let property = self.property;
         let interval = 1.0 / self.project.fps;
         match drag {
-            TimelineDrag::Scrub(_) => self.scrub_to(time, window, cx),
+            TimelineDrag::Scrub(_) => {
+                self.scrub_to(if self.has_video_preview() { at } else { time }, window, cx)
+            }
             TimelineDrag::Pan {
                 origin,
                 time,

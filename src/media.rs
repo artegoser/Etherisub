@@ -75,6 +75,20 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy, Default)]
+pub enum Seek {
+    #[default]
+    Continue,
+    Position,
+    CueStart,
+}
+
+impl Seek {
+    pub fn explicit(self) -> bool {
+        !matches!(self, Self::Continue)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct Request {
     sequence: u64,
     epoch: u64,
@@ -82,6 +96,7 @@ struct Request {
     time: f64,
     playing: bool,
     frame_step: Option<i32>,
+    seek: Seek,
 }
 
 #[derive(Default)]
@@ -165,11 +180,11 @@ impl Media {
         }
     }
 
-    pub fn request(&self, time: f64, playing: bool, seek: bool) -> u64 {
+    pub fn request(&self, time: f64, playing: bool, seek: Seek) -> u64 {
         let mut request = self.control.request.lock().unwrap();
         request.sequence += 1;
         request.time = time;
-        if seek || request.playing != playing {
+        if seek.explicit() || request.playing != playing {
             request.epoch += 1;
             if let Ok(mut audio) = self.audio.lock() {
                 audio.reset(request.epoch, time, playing);
@@ -185,6 +200,7 @@ impl Media {
         }
         request.playing = playing;
         request.frame_step = None;
+        request.seek = seek;
         self.control.wake.notify_all();
         request.epoch
     }
@@ -195,6 +211,7 @@ impl Media {
         request.epoch += 1;
         let delta = if forward { 1 } else { -1 };
         request.frame_step = Some(request.frame_step.unwrap_or(0).saturating_add(delta));
+        request.seek = Seek::Position;
         request.playing = false;
         if let Ok(mut audio) = self.audio.lock() {
             audio.reset(request.epoch, request.time, false);
@@ -338,14 +355,7 @@ impl Input {
             let current =
                 || !control.stopped() && control.request.lock().unwrap().epoch == request.epoch;
             let result = (|| {
-                reader.position(
-                    &mut active,
-                    &mut next,
-                    time,
-                    request.frame_step.unwrap_or(0),
-                    request.playing,
-                    current,
-                )?;
+                reader.position(&mut active, &mut next, time, request, current)?;
                 let Some(frame) = active.as_mut().filter(|_| current()) else {
                     return Ok(None);
                 };
@@ -354,7 +364,9 @@ impl Input {
                 if published == Some(identity) {
                     return Ok(None);
                 }
-                let step_time = request.frame_step.map(|_| pts.max(0.0));
+                let resolved_time = (request.frame_step.is_some()
+                    || matches!(request.seek, Seek::CueStart))
+                .then_some(pts.max(0.0));
                 let start = pts.max(0.0);
                 let end = next.front().map_or(f64::INFINITY, |frame| frame.pts);
                 let current_frame = frame.preview(start, end, &mut converter)?;
@@ -370,7 +382,7 @@ impl Input {
                         upcoming.push(frame.preview(frame.pts, end, &mut converter)?);
                     }
                 }
-                Ok(Some((identity, current_frame, upcoming, step_time)))
+                Ok(Some((identity, current_frame, upcoming, resolved_time)))
             })();
             let (identity, current, upcoming, step_time) = match result {
                 Ok(Some(frame)) => frame,
@@ -505,8 +517,7 @@ impl<'a> VideoReader<'a> {
         active: &mut Option<VideoFrame>,
         next: &mut VecDeque<VideoFrame>,
         time: f64,
-        step: i32,
-        lookahead: bool,
+        request: Request,
         current: impl Fn() -> bool,
     ) -> Result<()> {
         if active
@@ -519,6 +530,14 @@ impl<'a> VideoReader<'a> {
             next.clear();
         }
         self.advance_to(active, next, time, &current)?;
+        let step = request.frame_step.unwrap_or_else(|| {
+            i32::from(
+                matches!(request.seek, Seek::CueStart)
+                    && active
+                        .as_ref()
+                        .is_some_and(|frame| frame.pts + FRAME_TIME_EPSILON < time),
+            )
+        });
         if step < 0
             && current()
             && let Some(frame) = active.as_ref()
@@ -564,7 +583,7 @@ impl<'a> VideoReader<'a> {
         }
         // Cover several late UI ticks without keeping an unbounded decoded queue.
         // The extra decoded frame supplies the end timestamp of the last preview.
-        let ahead = if lookahead {
+        let ahead = if request.playing {
             ((self.input.info.fps / 3.0).ceil() as usize).clamp(2, MAX_PREVIEW_LOOKAHEAD) + 1
         } else {
             1
