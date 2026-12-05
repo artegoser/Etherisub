@@ -1,0 +1,3 @@
+[target.aarch64-pc-windows-msvc]
+# FFmpeg's bindgen build script exceeds the default Windows main-thread stack.
+rustflags = ["-C", "link-arg=/STACK:16777216"]
