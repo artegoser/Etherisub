@@ -221,7 +221,6 @@ impl Project {
         mut has_long_line: impl FnMut(&Cue, &str) -> bool,
     ) -> BTreeMap<u64, Vec<&'static str>> {
         let mut issues = BTreeMap::<_, Vec<_>>::new();
-        let mut latest_end = None::<&Cue>;
         for cue in self
             .sorted()
             .into_iter()
@@ -242,19 +241,6 @@ impl Project {
             }
             if has_long_line(cue, &text) {
                 add("Estimated subtitle line exceeds 42 characters");
-            }
-            if let Some(previous) = latest_end.filter(|previous| previous.end - cue.start >= 1e-8) {
-                issues
-                    .entry(cue.id)
-                    .or_default()
-                    .push("Overlaps another text cue");
-                let previous = issues.entry(previous.id).or_default();
-                if !previous.contains(&"Overlaps another text cue") {
-                    previous.push("Overlaps another text cue");
-                }
-            }
-            if latest_end.is_none_or(|previous| previous.end < cue.end) {
-                latest_end = Some(cue);
             }
         }
         issues

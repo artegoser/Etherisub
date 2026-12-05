@@ -481,28 +481,42 @@ fn build_cue_rows(
     fonts: &Arc<TextSystem>,
     attached_fonts: &[subtitle_tracks::Font],
 ) -> Vec<CueRow> {
-    let mut lines =
-        super::subtitle_layout::LineCheck::new(project, dimensions, fonts, attached_fonts);
-    let mut issues = project.cue_issues(|cue, text| lines.long_line(cue, text));
+    let mut check =
+        super::subtitle_layout::CueCheck::new(project, dimensions, fonts, attached_fonts);
+    let mut issues = project.cue_issues(|cue, text| check.long_line(cue, text));
+    let mut overlaps = check.overlaps(project);
     project
         .sorted()
         .into_iter()
-        .map(|cue| CueRow {
-            id: cue.id,
-            duration: cue.end - cue.start,
-            speaker: cue.layout.actor.clone().into(),
-            layer: cue.layer,
-            search_text: if cue.shape.is_none() {
-                cue.text.clone().into()
-            } else {
-                "".into()
-            },
-            text: crate::formats::ass_drawing::display_text(cue)
-                .replace('\n', " ")
-                .into(),
-            issues: issues
-                .remove(&cue.id)
-                .map(|issues| issues.join("\n").into()),
+        .map(|cue| {
+            let mut details = issues.remove(&cue.id).unwrap_or_default().join("\n");
+            if let Some(other_cues) = overlaps.remove(&cue.id) {
+                if !details.is_empty() {
+                    details.push('\n');
+                }
+                let ids = other_cues
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let label = if other_cues.len() == 1 { "cue" } else { "cues" };
+                details.push_str(&format!("On-screen text overlaps {label} {ids}"));
+            }
+            CueRow {
+                id: cue.id,
+                duration: cue.end - cue.start,
+                speaker: cue.layout.actor.clone().into(),
+                layer: cue.layer,
+                search_text: if cue.shape.is_none() {
+                    cue.text.clone().into()
+                } else {
+                    "".into()
+                },
+                text: crate::formats::ass_drawing::display_text(cue)
+                    .replace('\n', " ")
+                    .into(),
+                issues: (!details.is_empty()).then(|| details.into()),
+            }
         })
         .collect()
 }

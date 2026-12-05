@@ -224,6 +224,10 @@ impl Renderer {
         self.overlay.as_ref()
     }
 
+    pub(crate) fn take_overlay(&mut self) -> Option<Overlay> {
+        self.overlay.take()
+    }
+
     fn prepare_document_fonts(&mut self, document: Option<&Arc<AssDocument>>) -> Result<bool> {
         let changed = match (&self.document, document) {
             (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
@@ -276,6 +280,31 @@ pub(crate) fn has_ink(
 }
 
 impl Overlay {
+    pub(crate) fn intersects(&self, other: &Self) -> bool {
+        let left = self.x.max(other.x);
+        let top = self.y.max(other.y);
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        (top..bottom)
+            .any(|y| (left..right).any(|x| self.alpha_at(x, y) >= 24 && other.alpha_at(x, y) >= 24))
+    }
+
+    pub(crate) fn has_ink_outside(&self, first: &Self, second: &Self) -> bool {
+        (self.y..self.y + self.height).any(|y| {
+            (self.x..self.x + self.width).any(|x| {
+                self.alpha_at(x, y) >= 24 && first.alpha_at(x, y) == 0 && second.alpha_at(x, y) == 0
+            })
+        })
+    }
+
+    fn alpha_at(&self, x: u32, y: u32) -> u8 {
+        let (x, y) = (x.wrapping_sub(self.x), y.wrapping_sub(self.y));
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        self.bgra[(y as usize * self.width as usize + x as usize) * 4 + 3]
+    }
+
     pub fn blend_onto(&self, buffer: &mut [u8], stride: usize) {
         let width = self.width as usize * 4;
         for (index, row) in self.bgra.chunks_exact(width).enumerate() {

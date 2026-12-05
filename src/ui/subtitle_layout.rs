@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use gpui::{
     AppContext, Bounds, Context, LineFragment, LineWrapperHandle, Pixels, TextSystem, Window,
@@ -25,15 +25,19 @@ fn wrapper(cue: &Cue, script_width: u32, fonts: &Arc<TextSystem>) -> (LineWrappe
     )
 }
 
-pub(super) struct LineCheck<'a> {
+pub(super) struct CueCheck<'a> {
+    render: CueRender<'a>,
+    fonts: &'a Arc<TextSystem>,
+}
+
+struct CueRender<'a> {
     sample: Project,
     dimensions: (u32, u32),
-    fonts: &'a Arc<TextSystem>,
     attached_fonts: &'a [subtitle_tracks::Font],
     renderer: Option<anyhow::Result<libass::Renderer>>,
 }
 
-impl<'a> LineCheck<'a> {
+impl<'a> CueCheck<'a> {
     pub fn new(
         project: &Project,
         dimensions: (u32, u32),
@@ -41,17 +45,8 @@ impl<'a> LineCheck<'a> {
         attached_fonts: &'a [subtitle_tracks::Font],
     ) -> Self {
         Self {
-            sample: Project {
-                width: project.width,
-                height: project.height,
-                fps: project.fps,
-                ass: project.ass.clone(),
-                ..Project::default()
-            },
-            dimensions,
+            render: CueRender::new(project, dimensions, attached_fonts),
             fonts,
-            attached_fonts,
-            renderer: None,
         }
     }
 
@@ -65,7 +60,7 @@ impl<'a> LineCheck<'a> {
             return true;
         }
 
-        let (mut wrapper, width) = wrapper(cue, self.sample.width, self.fonts);
+        let (mut wrapper, width) = wrapper(cue, self.render.sample.width, self.fonts);
         if std::iter::once(first).chain(candidates).any(|line| {
             if line.unicode_words().any(too_long) {
                 return true;
@@ -88,31 +83,116 @@ impl<'a> LineCheck<'a> {
     }
 
     fn rendered_line_count(&mut self, cue: &Cue) -> Option<usize> {
+        let time = cue.start + (cue.end - cue.start) * 0.5;
+        let image = self.render.sample_at(&[cue], time)?;
+        let bands = image
+            .ink_bands
+            .into_iter()
+            .map(|[left, top, right, bottom]| {
+                Bounds::new(
+                    point(px(left as f32), px(top as f32)),
+                    size(px((right - left) as f32), px((bottom - top) as f32)),
+                )
+            });
+        let scale = f64::from(self.render.dimensions.1) / f64::from(self.render.sample.height);
+        let line_height =
+            cue.sample(Property::Size, time) * cue.sample(Property::ScaleY, time) * scale * 1.22;
+        Some(ink_lines(bands, px(line_height.max(1.0) as f32)).len())
+    }
+
+    pub fn overlaps(&mut self, project: &Project) -> BTreeMap<u64, Vec<u64>> {
+        self.render.overlaps(project)
+    }
+}
+
+impl<'a> CueRender<'a> {
+    fn new(
+        project: &Project,
+        dimensions: (u32, u32),
+        attached_fonts: &'a [subtitle_tracks::Font],
+    ) -> Self {
+        Self {
+            sample: Project {
+                width: project.width,
+                height: project.height,
+                fps: project.fps,
+                ass: project.ass.clone(),
+                ..Project::default()
+            },
+            dimensions,
+            attached_fonts,
+            renderer: None,
+        }
+    }
+
+    fn sample_at(&mut self, cues: &[&Cue], time: f64) -> Option<libass::Overlay> {
         let renderer = self
             .renderer
             .get_or_insert_with(|| libass::Renderer::new(self.attached_fonts))
             .as_mut()
             .ok()?;
         self.sample.cues.clear();
-        self.sample.cues.push(cue.clone());
-        let time = cue.start + (cue.end - cue.start) * 0.5;
+        self.sample
+            .cues
+            .extend(cues.iter().map(|cue| (*cue).clone()));
         let snapshot = libass::snapshot(&self.sample, time);
         renderer.render(&snapshot, time, self.dimensions).ok()?;
-        let bands = renderer
-            .overlay()?
-            .ink_bands
-            .iter()
-            .map(|&[left, top, right, bottom]| {
-                Bounds::new(
-                    point(px(left as f32), px(top as f32)),
-                    size(px((right - left) as f32), px((bottom - top) as f32)),
-                )
-            });
-        let scale = f64::from(self.dimensions.1) / f64::from(self.sample.height);
-        let line_height =
-            cue.sample(Property::Size, time) * cue.sample(Property::ScaleY, time) * scale * 1.22;
-        Some(ink_lines(bands, px(line_height.max(1.0) as f32)).len())
+        renderer.take_overlay()
     }
+
+    fn overlaps(&mut self, project: &Project) -> BTreeMap<u64, Vec<u64>> {
+        let mut overlaps = BTreeMap::<_, Vec<_>>::new();
+        let mut active = Vec::<&Cue>::new();
+        for cue in project.sorted().into_iter().filter(|cue| {
+            !ass_drawing::is_drawing(cue) && !ass_drawing::display_text(cue).trim().is_empty()
+        }) {
+            active.retain(|previous| previous.end - cue.start >= 1e-8);
+            for previous in &active {
+                let duration = previous.end.min(cue.end) - cue.start;
+                let fractions = if is_animated(previous) || is_animated(cue) {
+                    &[0.1, 0.5, 0.9][..]
+                } else {
+                    &[0.5][..]
+                };
+                if fractions
+                    .iter()
+                    .any(|fraction| self.overlap_at(previous, cue, cue.start + duration * fraction))
+                {
+                    overlaps.entry(cue.id).or_default().push(previous.id);
+                    overlaps.entry(previous.id).or_default().push(cue.id);
+                }
+            }
+            active.push(cue);
+        }
+        overlaps
+    }
+
+    fn overlap_at(&mut self, first: &Cue, second: &Cue, time: f64) -> bool {
+        let (Some(a), Some(b)) = (
+            self.sample_at(&[first], time),
+            self.sample_at(&[second], time),
+        ) else {
+            return false;
+        };
+        if !a.intersects(&b) {
+            return false;
+        }
+        // libass can stack auto-positioned events on the same layer.
+        first.render_layer() != second.render_layer()
+            || self
+                .sample_at(&[first, second], time)
+                .is_some_and(|combined| !combined.has_ink_outside(&a, &b))
+    }
+}
+
+fn is_animated(cue: &Cue) -> bool {
+    !cue.layout.effect.is_empty()
+        || cue.tracks.values().any(|track| track.keys.len() > 1)
+        || cue.layout.ass_overrides.iter().any(|tag| {
+            [r"\move(", r"\t(", r"\fad(", r"\fade("]
+                .iter()
+                .any(|animation| tag.code.contains(animation))
+        })
 }
 
 fn line_breaks(text: &str, mut width_limit: impl FnMut(&str) -> usize) -> Vec<Range<usize>> {
@@ -244,6 +324,35 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlap_review_uses_rendered_text_positions() -> anyhow::Result<()> {
+        let Ok(renderer) = libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let fixture = tempfile::Builder::new().suffix(".ass").tempfile()?;
+        std::fs::write(
+            fixture.path(),
+            concat!(
+                "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n",
+                "[Events]\n",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+                "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Dialogue\n",
+                "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Stacked dialogue\n",
+                "Dialogue: 1,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an5\\pos(500,80)}Title\n",
+                "Dialogue: 1,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\an5\\pos(500,80)}Title\n",
+                "Dialogue: 1,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\an5\\pos(500,80)}Title\n",
+            ),
+        )?;
+        let (project, _) = crate::formats::read(fixture.path())?;
+        let mut render = CueRender::new(&project, (640, 360), &[]);
+        render.renderer = Some(Ok(renderer));
+        assert_eq!(
+            render.overlaps(&project),
+            BTreeMap::from([(3, vec![4]), (4, vec![3])])
+        );
+        Ok(())
+    }
 
     #[test]
     fn line_fitting_prefers_word_breaks_and_keeps_graphemes_together() {
