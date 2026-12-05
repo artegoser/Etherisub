@@ -12,7 +12,7 @@ use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::selector::{Choice, Selector};
 use super::theme::{Palette, palette};
-use super::{Editor, MONO, button, button_label, icon, icon_button};
+use super::{Editor, IconLabel, MONO, button, button_label, icon, icon_button};
 use crate::formats::ass::{
     drawing as ass_drawing,
     inline::{self as ass_inline, Emphasis},
@@ -903,9 +903,8 @@ impl Editor {
                                 .child(icon_button(
                                     "record",
                                     "circle-dot",
-                                    "Auto-key",
+                                    IconLabel::Hint("Auto-key"),
                                     self.auto_key,
-                                    true,
                                     cx.listener(|editor, _, _, cx| {
                                         editor.auto_key = !editor.auto_key;
                                         cx.notify();
@@ -1129,9 +1128,8 @@ impl Editor {
                         row.child(icon_button(
                             "clear-text-selection",
                             "x",
-                            "Clear text selection",
+                            IconLabel::None,
                             false,
-                            true,
                             cx.listener(|editor, _, window, cx| {
                                 editor.deselect_subtitle_text(window, cx)
                             }),
@@ -1396,9 +1394,8 @@ impl Editor {
             icon_button(
                 id,
                 icon,
-                label,
+                IconLabel::Hint(label),
                 false,
-                true,
                 cx.listener(move |editor, _, window, cx| {
                     if let Some(time) = target {
                         editor.seek(time, window, cx);
@@ -1423,13 +1420,12 @@ impl Editor {
                     } else {
                         "keyframe"
                     },
-                    if path_key {
+                    IconLabel::Hint(if path_key {
                         "Remove path keyframe"
                     } else {
                         "Add path keyframe"
-                    },
+                    }),
                     path_key,
-                    true,
                     cx.listener(|editor, _, window, cx| {
                         editor.focus.focus(window);
                         editor.toggle_path_key_at(editor.time, cx);
@@ -1482,36 +1478,33 @@ impl Editor {
         let Some(cue) = self.cue().filter(|cue| !ass_drawing::is_drawing(cue)) else {
             return toolbar.child(field_label("Select a subtitle to style it", p));
         };
-        let emphasis = |style: Emphasis,
-                        label,
-                        active,
-                        field: fn(&mut Cue) -> &mut bool,
-                        cx: &mut Context<Self>| {
-            let active = self
-                .inspector
-                .selected_text(cue)
-                .map_or(active, |selection| style.active(cue, selection.start));
-            choice_button(style.name().1, label, active, cx).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if this.has_selected_text() {
-                        this.toggle_selected_emphasis(style, cx);
-                    } else if matches!(style, Emphasis::Bold)
-                        && let Some(cue) = this.cue().filter(|cue| !cue.text.is_empty())
-                    {
-                        let weight = if Emphasis::Bold.active(cue, 0) {
-                            400
-                        } else {
-                            700
-                        };
-                        this.set_font_weight(cue.id, weight, cx);
-                    } else if let Some(cue) = this.cue_mut() {
-                        let value = field(cue);
-                        *value = !*value;
-                        this.note_change(cx);
-                    }
-                },
-            ))
-        };
+        let emphasis =
+            |style: Emphasis, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
+                let active = self
+                    .inspector
+                    .selected_text(cue)
+                    .map_or(active, |selection| style.active(cue, selection.start));
+                choice_button(style.name().1, active, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if this.has_selected_text() {
+                            this.toggle_selected_emphasis(style, cx);
+                        } else if matches!(style, Emphasis::Bold)
+                            && let Some(cue) = this.cue().filter(|cue| !cue.text.is_empty())
+                        {
+                            let weight = if Emphasis::Bold.active(cue, 0) {
+                                400
+                            } else {
+                                700
+                            };
+                            this.set_font_weight(cue.id, weight, cx);
+                        } else if let Some(cue) = this.cue_mut() {
+                            let value = field(cue);
+                            *value = !*value;
+                            this.note_change(cx);
+                        }
+                    },
+                ))
+            };
         let id = cue.id;
         let start = self
             .inspector
@@ -1567,34 +1560,15 @@ impl Editor {
             )
             .child(separator())
             .child(div().flex().items_center().gap(px(4.0)).children([
-                emphasis(
-                    Emphasis::Bold,
-                    "Bold",
-                    weight >= 600,
-                    |cue| &mut cue.bold,
-                    cx,
-                ),
-                emphasis(
-                    Emphasis::Italic,
-                    "Italic",
-                    cue.italic,
-                    |cue| &mut cue.italic,
-                    cx,
-                ),
+                emphasis(Emphasis::Bold, weight >= 600, |cue| &mut cue.bold, cx),
+                emphasis(Emphasis::Italic, cue.italic, |cue| &mut cue.italic, cx),
                 emphasis(
                     Emphasis::Underline,
-                    "Underline",
                     cue.underline,
                     |cue| &mut cue.underline,
                     cx,
                 ),
-                emphasis(
-                    Emphasis::Strike,
-                    "Strikethrough",
-                    cue.strike,
-                    |cue| &mut cue.strike,
-                    cx,
-                ),
+                emphasis(Emphasis::Strike, cue.strike, |cue| &mut cue.strike, cx),
             ]))
             .child(separator())
             .child(
@@ -1607,9 +1581,9 @@ impl Editor {
             .child(self.alignment_buttons(
                 alignment,
                 [
-                    ("align-left", "Align cue left", horizontal),
-                    ("align-center", "Center cue text", horizontal + 1),
-                    ("align-right", "Align cue right", horizontal + 2),
+                    ("align-left", horizontal),
+                    ("align-center", horizontal + 1),
+                    ("align-right", horizontal + 2),
                 ],
                 cx,
             ))
@@ -1713,33 +1687,9 @@ impl Editor {
                 .child(self.alignment_buttons(
                     alignment,
                     [
-                        (
-                            "align-left",
-                            if vector {
-                                "Anchor at left"
-                            } else {
-                                "Align text left"
-                            },
-                            horizontal,
-                        ),
-                        (
-                            "align-center",
-                            if vector {
-                                "Anchor at center"
-                            } else {
-                                "Center text"
-                            },
-                            horizontal + 1,
-                        ),
-                        (
-                            "align-right",
-                            if vector {
-                                "Anchor at right"
-                            } else {
-                                "Align text right"
-                            },
-                            horizontal + 2,
-                        ),
+                        ("align-left", horizontal),
+                        ("align-center", horizontal + 1),
+                        ("align-right", horizontal + 2),
                     ],
                     cx,
                 )),
@@ -1748,9 +1698,9 @@ impl Editor {
                 choice_row("Vertical anchor", p).child(self.alignment_buttons(
                     alignment,
                     [
-                        ("layout-align-top", "Anchor at top", vertical + 6),
-                        ("layout-align-middle", "Anchor at middle", vertical + 3),
-                        ("layout-align-bottom", "Anchor at bottom", vertical),
+                        ("layout-align-top", vertical + 6),
+                        ("layout-align-middle", vertical + 3),
+                        ("layout-align-bottom", vertical),
                     ],
                     cx,
                 )),
@@ -1951,14 +1901,14 @@ impl Editor {
     fn alignment_buttons(
         &self,
         alignment: u8,
-        choices: [(&'static str, &'static str, u8); 3],
+        choices: [(&'static str, u8); 3],
         cx: &mut Context<Self>,
     ) -> Div {
         div()
             .flex()
             .gap(px(4.0))
-            .children(choices.map(|(glyph, label, value)| {
-                choice_button(glyph, label, alignment == value, cx).on_click(cx.listener(
+            .children(choices.map(|(glyph, value)| {
+                choice_button(glyph, alignment == value, cx).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if let Some(cue) = this.cue_mut() {
                             cue.layout.alignment = value + 1;
@@ -2221,7 +2171,7 @@ fn choice_row(label: &'static str, p: Palette) -> Div {
         .child(field_label(label, p))
 }
 
-fn choice_button(glyph: &'static str, label: &'static str, active: bool, cx: &App) -> Button {
+fn choice_button(glyph: &'static str, active: bool, cx: &App) -> Button {
     let p = palette(cx);
     let foreground = if active { p.accent_text() } else { p.text };
     let background = if active { p.selected() } else { p.base };
@@ -2238,7 +2188,6 @@ fn choice_button(glyph: &'static str, label: &'static str, active: bool, cx: &Ap
                 .active(rgb(p.selected_hover()).into()),
         )
         .icon(icon(glyph).text_color(rgb(foreground)))
-        .tooltip(label)
 }
 
 fn form() -> Div {

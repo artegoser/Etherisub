@@ -10,7 +10,7 @@ use gpui_component::{
 use crate::subtitle_tracks::{Container, SubtitleFormat, TrackMetadata};
 
 use super::{
-    Editor, Media, button, file_picker, icon_button,
+    Editor, IconLabel, Media, button, file_picker, icon_button,
     media_workflows::{TrackCopy, TrackDestination},
     selector::{Choice, Selector},
     theme::palette,
@@ -156,9 +156,8 @@ impl Editor {
                         icon_button(
                             "subtitle-track-settings",
                             "adjustments",
-                            "Subtitle track settings",
+                            IconLabel::Hint("Subtitle track settings"),
                             false,
-                            true,
                             cx.listener(|editor, _, window, cx| {
                                 let track = editor
                                     .info
@@ -243,9 +242,8 @@ impl Editor {
                             icon_button(
                                 "audio-track-settings",
                                 "adjustments",
-                                "Audio track settings",
+                                IconLabel::Hint("Audio track settings"),
                                 false,
-                                true,
                                 cx.listener(|editor, _, window, cx| {
                                     let track = editor
                                         .info

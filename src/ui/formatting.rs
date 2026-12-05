@@ -13,7 +13,7 @@ use crate::model::{
 };
 
 use super::{
-    Editor, icon, icon_button,
+    Editor, IconLabel, icon, icon_button,
     selector::{Choice, Selector},
     theme::{Palette, palette, radii},
     value_field::{self, ValueField},
@@ -510,9 +510,8 @@ impl Editor {
                     .child(icon_button(
                         "remove-format-change",
                         "trash",
-                        "Remove change",
+                        IconLabel::None,
                         false,
-                        true,
                         cx.listener(move |editor, _, _, cx| {
                             editor.remove_format_change(&remove, cx)
                         }),
@@ -530,8 +529,7 @@ impl Editor {
             form = form.child(icon_button(
                 "move-inline-change",
                 "focus-2",
-                "Move to text cursor",
-                false,
+                IconLabel::Text("Move to text cursor"),
                 false,
                 cx.listener(move |editor, _, _, cx| {
                     editor.set_format_position(&address, at, cx);

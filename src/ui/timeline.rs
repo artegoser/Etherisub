@@ -16,7 +16,7 @@ use super::drawing::{
 };
 use super::scrolling::THUMB_TARGET;
 use super::theme::{Palette, mix, palette, radii};
-use super::{Editor, MONO, icon_button};
+use super::{Editor, IconLabel, MONO, icon_button};
 use crate::model::vector::PathKeyframe;
 use crate::model::{Cue, FrameGrid, Keyframe, Project, Property, Track, Value};
 
@@ -1516,27 +1516,24 @@ impl Editor {
                     .child(icon_button(
                         "ruler-zoom-out",
                         "zoom-out",
-                        "Zoom out",
+                        IconLabel::None,
                         false,
-                        true,
                         cx.listener(|this, _, window, cx| this.zoom_view(1.5, window, cx)),
                         cx,
                     ))
                     .child(icon_button(
                         "ruler-zoom-in",
                         "zoom-in",
-                        "Zoom in",
+                        IconLabel::None,
                         false,
-                        true,
                         cx.listener(|this, _, window, cx| this.zoom_view(1.0 / 1.5, window, cx)),
                         cx,
                     ))
                     .child(icon_button(
                         "ruler-fit",
                         "arrows-maximize",
-                        "Fit timeline",
+                        IconLabel::None,
                         false,
-                        true,
                         cx.listener(|this, _, window, cx| {
                             this.toggle_timeline_fit(window, cx);
                         }),

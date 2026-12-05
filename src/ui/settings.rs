@@ -295,7 +295,6 @@ impl SettingsView {
                                         .small()
                                         .ghost()
                                         .icon(icon("copy").text_color(rgb(p.text)))
-                                        .tooltip("Duplicate theme")
                                         .on_click(cx.listener(|view, _, window, cx| {
                                             view.begin_edit(true, window, cx);
                                         })),

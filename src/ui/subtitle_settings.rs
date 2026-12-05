@@ -5,7 +5,7 @@ use gpui::{prelude::*, *};
 use crate::model::formatting::{ColorMatrix, FontResource};
 
 use super::{
-    Editor, button, file_picker, icon_button,
+    Editor, IconLabel, button, file_picker, icon_button,
     selector::{Choice, Selector},
     theme::palette,
     value_field::{self, ValueField},
@@ -75,9 +75,8 @@ impl Editor {
                 .child(icon_button(
                     "remove-embedded-font",
                     "trash",
-                    "Remove embedded font",
+                    IconLabel::None,
                     false,
-                    true,
                     cx.listener(move |editor, _, _, cx| {
                         let fonts = &mut Arc::make_mut(&mut editor.project.rendering).fonts;
                         Arc::make_mut(fonts).retain(|font| font.name != name);
@@ -209,9 +208,8 @@ impl Editor {
                             .child(icon_button(
                                 "add-embedded-font",
                                 "plus",
-                                "Embed a font",
+                                IconLabel::None,
                                 false,
-                                true,
                                 cx.listener(|editor, _, window, cx| {
                                     editor.add_project_font(window, cx)
                                 }),

@@ -8,7 +8,7 @@ use crate::model::{
     formatting::{Change, FormatChange, Highlight},
 };
 use crate::ui::{
-    Editor, icon_button,
+    Editor, IconLabel, icon_button,
     selector::{Choice, Selector},
     theme::palette,
     value_field,
@@ -168,8 +168,7 @@ impl Editor {
                     icon_button(
                         "karaoke-start",
                         "plus",
-                        "Time words",
-                        false,
+                        IconLabel::Text("Time words"),
                         false,
                         cx.listener(move |editor, _, _, cx| {
                             if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
@@ -293,8 +292,7 @@ impl Editor {
                             icon_button(
                                 "karaoke-playhead",
                                 "timeline",
-                                "Set start at playhead",
-                                false,
+                                IconLabel::Text("Set start at playhead"),
                                 false,
                                 cx.listener(move |editor, _, _, cx| {
                                     let time = editor.time;
@@ -317,9 +315,8 @@ impl Editor {
                                 icon_button(
                                     "karaoke-end",
                                     "player-track-next",
-                                    "Set end at playhead",
+                                    IconLabel::Hint("Set end at playhead"),
                                     false,
-                                    true,
                                     cx.listener(move |editor, _, _, cx| {
                                         let Some(cue) = editor.cue().filter(|cue| cue.id == id)
                                         else {
@@ -346,9 +343,8 @@ impl Editor {
                         .child(icon_button(
                             "remove-karaoke",
                             "trash",
-                            "Remove karaoke",
+                            IconLabel::None,
                             false,
-                            true,
                             cx.listener(move |editor, _, _, cx| {
                                 if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
                                     for block in &mut cue.layout.formatting {

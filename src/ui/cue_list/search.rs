@@ -7,10 +7,10 @@ use gpui_component::{
     menu::DropdownMenu,
 };
 
-use super::{CueRow, THUMB_TARGET};
+use super::CueRow;
 use crate::model::cue_search::{Matcher, Options, replace_spans};
 use crate::ui::{
-    Editor, Tab, button, button_base, button_label, icon_button,
+    Editor, IconLabel, Tab, button, button_base, button_label, icon_button,
     theme::{palette, radii},
     window_chrome::menu_item,
 };
@@ -356,37 +356,39 @@ impl Editor {
             .output
             .as_ref()
             .and_then(|output| output.as_ref().err());
-        let summary = if search.query.read(cx).value().is_empty() {
-            String::new()
-        } else if error.is_some() {
-            "Invalid pattern".into()
-        } else if search.output.is_none() {
-            "Searching…".into()
-        } else if count == 0 {
-            "No matches".into()
-        } else if let Some(active) = search.active {
-            format!("{} of {count}", active + 1)
-        } else {
-            format!("{count} found")
-        };
-        let nav = |forward: bool, cx: &mut Context<Self>| {
-            let (id, icon, label) = if forward {
-                ("find-next", "chevron-down", "Next match · Enter")
+        let summary = (!search.query.read(cx).value().is_empty()).then(|| {
+            if error.is_some() {
+                "Invalid pattern".into()
+            } else if search.output.is_none() {
+                "Searching…".into()
+            } else if count == 0 {
+                "No matches".into()
+            } else if let Some(active) = search.active {
+                format!("{} of {count}", active + 1)
             } else {
-                ("find-prev", "chevron-up", "Previous match · Shift+Enter")
+                format!("{count} found")
+            }
+        });
+        let can_navigate = count > 0;
+        let can_replace = can_navigate && search.replace_task.is_none();
+        let nav = |forward: bool, cx: &mut Context<Self>| {
+            let (id, icon) = if forward {
+                ("find-next", "chevron-down")
+            } else {
+                ("find-prev", "chevron-up")
             };
             icon_button(
                 id,
                 icon,
-                label,
+                IconLabel::None,
                 false,
-                true,
                 cx.listener(move |editor, _, window, cx| {
                     editor.navigate_cue_search(forward, window, cx);
                 }),
                 cx,
             )
-            .disabled(count == 0)
+            .disabled(!can_navigate)
+            .when(!can_navigate, |button| button.opacity(0.38))
         };
         let replace = |all: bool, cx: &mut Context<Self>| {
             let (id, icon, label) = if all {
@@ -397,15 +399,19 @@ impl Editor {
             icon_button(
                 id,
                 icon,
-                label,
+                if can_replace {
+                    IconLabel::Hint(label)
+                } else {
+                    IconLabel::None
+                },
                 false,
-                true,
                 cx.listener(move |editor, _, window, cx| {
                     editor.replace_cue_search(all, window, cx);
                 }),
                 cx,
             )
-            .disabled(count == 0 || search.replace_task.is_some())
+            .disabled(!can_replace)
+            .when(!can_replace, |button| button.opacity(0.38))
         };
         let options: [(_, _, _, bool, fn(&mut Options) -> &mut bool); 3] = [
             (
@@ -434,10 +440,10 @@ impl Editor {
             .id("cue-find-panel")
             .key_context("CueFind")
             .absolute()
-            .top(px(4.0))
-            .right(px(THUMB_TARGET + 6.0))
+            .top_0()
+            .right_0()
             .w(px(480.0))
-            .max_w(relative(0.94))
+            .max_w(relative(1.0))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
@@ -445,14 +451,15 @@ impl Editor {
             .gap(px(5.0))
             .p(px(6.0))
             .bg(rgb(p.panel))
-            .rounded(radii(cx).control)
-            .border_1()
+            .rounded_bl(radii(cx).control)
+            .border_l_1()
+            .border_b_1()
             .border_color(rgb(p.line))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .child(icon_button(
                         "show-replace",
                         if search.show_replace {
@@ -460,9 +467,8 @@ impl Editor {
                         } else {
                             "chevron-right"
                         },
-                        "Toggle replace",
+                        IconLabel::None,
                         search.show_replace,
-                        true,
                         cx.listener(|editor, _, _, cx| {
                             editor.cue_tools.search.show_replace =
                                 !editor.cue_tools.search.show_replace;
@@ -476,58 +482,65 @@ impl Editor {
                             .flex_1()
                             .child(Input::new(&search.query).small().h(px(26.0))),
                     )
-                    .children(options.map(|(id, glyph, label, active, read)| {
-                        icon_button(
-                            id,
-                            glyph,
-                            label,
-                            active,
-                            true,
-                            cx.listener(move |editor, _, _, cx| {
-                                let flag = read(&mut editor.cue_tools.search.options);
-                                *flag = !*flag;
-                                cx.notify();
-                            }),
-                            cx,
+                    .child(div().flex().children(options.map(
+                        |(id, glyph, label, active, read)| {
+                            icon_button(
+                                id,
+                                glyph,
+                                IconLabel::Hint(label),
+                                active,
+                                cx.listener(move |editor, _, _, cx| {
+                                    let flag = read(&mut editor.cue_tools.search.options);
+                                    *flag = !*flag;
+                                    cx.notify();
+                                }),
+                                cx,
+                            )
+                        },
+                    )))
+                    .when_some(summary, |row, summary| {
+                        row.child(
+                            div()
+                                .max_w(px(86.0))
+                                .px(px(4.0))
+                                .flex_none()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(rgb(if error.is_some() { p.danger } else { p.muted }))
+                                .child(summary),
                         )
-                    }))
+                    })
                     .child(
                         div()
-                            .w(px(74.0))
-                            .flex_none()
-                            .truncate()
-                            .text_center()
-                            .text_size(px(11.0))
-                            .text_color(rgb(if error.is_some() { p.danger } else { p.muted }))
-                            .child(summary),
-                    )
-                    .child(nav(false, cx))
-                    .child(nav(true, cx))
-                    .child(icon_button(
-                        "find-filters",
-                        "filter",
-                        "Search scope",
-                        search.show_filters
-                            || search.matches_only
-                            || self.cue_tools.speaker.is_some()
-                            || self.cue_tools.layer.is_some(),
-                        true,
-                        cx.listener(|editor, _, _, cx| {
-                            editor.cue_tools.search.show_filters =
-                                !editor.cue_tools.search.show_filters;
-                            cx.notify();
-                        }),
-                        cx,
-                    ))
-                    .child(icon_button(
-                        "close-find",
-                        "x",
-                        "Close search · Esc",
-                        false,
-                        true,
-                        cx.listener(|editor, _, window, cx| editor.close_cue_find(window, cx)),
-                        cx,
-                    )),
+                            .flex()
+                            .child(nav(false, cx))
+                            .child(nav(true, cx))
+                            .child(icon_button(
+                                "find-filters",
+                                "filter",
+                                IconLabel::None,
+                                search.show_filters
+                                    || search.matches_only
+                                    || self.cue_tools.speaker.is_some()
+                                    || self.cue_tools.layer.is_some(),
+                                cx.listener(|editor, _, _, cx| {
+                                    editor.cue_tools.search.show_filters =
+                                        !editor.cue_tools.search.show_filters;
+                                    cx.notify();
+                                }),
+                                cx,
+                            ))
+                            .child(icon_button(
+                                "close-find",
+                                "x",
+                                IconLabel::None,
+                                false,
+                                cx.listener(|editor, _, window, cx| {
+                                    editor.close_cue_find(window, cx)
+                                }),
+                                cx,
+                            )),
+                    ),
             )
             .when_some(error, |panel, error| {
                 panel.child(
@@ -543,9 +556,9 @@ impl Editor {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(3.0))
-                        .pl(px(27.0))
-                        .pr(px(51.0))
+                        .gap(px(4.0))
+                        .pl(px(28.0))
+                        .pr(px(48.0))
                         .child(
                             div()
                                 .min_w_0()

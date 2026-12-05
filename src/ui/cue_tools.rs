@@ -8,8 +8,8 @@ use gpui_component::{
 };
 
 use super::{
-    Editor, Tab, button, button_base, button_label, cue_list::search::CueSearch, icon_button,
-    theme::palette, window_chrome::menu_item,
+    Editor, IconLabel, Tab, button, button_base, button_label, cue_list::search::CueSearch,
+    icon_button, theme::palette, window_chrome::menu_item,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -236,9 +236,8 @@ impl Editor {
                     .child(icon_button(
                         "cue-find",
                         "search",
-                        "Find / Replace",
+                        IconLabel::None,
                         self.cue_tools.search.open,
-                        true,
                         cx.listener(|this, _, window, cx| {
                             if this.cue_tools.search.open {
                                 this.close_cue_find(window, cx);
@@ -251,9 +250,8 @@ impl Editor {
                     .child(icon_button(
                         "cue-batch",
                         "adjustments",
-                        "Batch edit",
+                        IconLabel::Hint("Batch edit"),
                         self.cue_tools.batch_open,
-                        true,
                         cx.listener(|this, _, window, cx| {
                             this.cue_tools.batch_open = !this.cue_tools.batch_open;
                             if this.cue_tools.batch_open && this.cue_tools.search.open {
@@ -266,9 +264,8 @@ impl Editor {
                     .child(icon_button(
                         "cue-issues",
                         "alert-triangle",
-                        "Issues only",
+                        IconLabel::Hint("Issues only"),
                         self.cue_tools.issues_only,
-                        true,
                         cx.listener(|this, _, _, cx| {
                             this.cue_tools.issues_only = !this.cue_tools.issues_only;
                             cx.notify();

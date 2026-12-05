@@ -310,7 +310,6 @@ impl Render for ColorInput {
                             .text_color(rgb(p.text))
                             .child(format!("#{color:06X}")),
                     )
-                    .when(!self.open, |button| button.tooltip("Edit color"))
                     .on_click(cx.listener(|picker, event, window, cx| {
                         if matches!(event, ClickEvent::Keyboard(_)) {
                             picker.set_open(true, window, cx);

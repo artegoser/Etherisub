@@ -423,7 +423,6 @@ impl SettingsView {
                                         .small()
                                         .ghost()
                                         .icon(icon("trash").text_color(rgb(p.danger)))
-                                        .tooltip("Delete theme")
                                         .when(draft.confirm_delete, |button| {
                                             button.child(button_label("Delete theme", p.danger))
                                         })

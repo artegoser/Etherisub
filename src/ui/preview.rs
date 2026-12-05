@@ -9,7 +9,7 @@ use super::inline_text::TextLayout;
 use super::scrolling::ScrollThumb;
 use super::theme::{mix, palette, radii};
 use super::vector_preview::{Shape as VectorShape, ShapeControls, Tool};
-use super::{Editor, MONO, Open, Property, icon_button, rgb};
+use super::{Editor, IconLabel, MONO, Open, Property, icon_button, rgb};
 use crate::formats::ass::drawing as ass_drawing;
 use crate::model::vector::Kind;
 use crate::model::{Cue, Project, Track, horizontal_anchor};
@@ -1190,13 +1190,12 @@ impl Editor {
         let p = palette(cx);
         let padding = px(6.0);
         let scroll = window.use_state(cx, |_, _| (ScrollHandle::default(), ScrollThumb::default()));
-        let button = |tool, id, icon, title, cx: &mut Context<Self>| {
+        let button = |tool, id, icon, label, cx: &mut Context<Self>| {
             icon_button(
                 id,
                 icon,
-                title,
+                label,
                 self.preview_tool == tool,
-                true,
                 cx.listener(move |editor, _, window, cx| {
                     editor.choose_preview_tool(tool, window, cx)
                 }),
@@ -1215,28 +1214,28 @@ impl Editor {
                 Tool::Select,
                 "preview-select",
                 "pointer",
-                "Select and edit (V)",
+                IconLabel::Hint("Select and edit (V)"),
                 cx,
             ))
             .child(button(
                 Tool::Pan,
                 "preview-pan",
                 "arrows-move",
-                "Pan (H or middle-drag)",
+                IconLabel::Hint("Pan (H or middle-drag)"),
                 cx,
             ))
             .child(button(
                 Tool::Text,
                 "preview-text",
                 "typography",
-                "Place text (T)",
+                IconLabel::Hint("Place text (T)"),
                 cx,
             ))
             .child(button(
                 Tool::Split,
                 "preview-split",
                 "scissors",
-                "Split subtitle (X)",
+                IconLabel::Hint("Split subtitle (X)"),
                 cx,
             ))
             .child(div().h(px(1.0)).w(px(22.0)).flex_none().bg(rgb(p.line)))
@@ -1244,28 +1243,28 @@ impl Editor {
                 Tool::Draw(Kind::Rectangle),
                 "preview-rectangle",
                 "square",
-                "Draw rectangle",
+                IconLabel::None,
                 cx,
             ))
             .child(button(
                 Tool::Draw(Kind::Ellipse),
                 "preview-ellipse",
                 "ellipse",
-                "Draw ellipse",
+                IconLabel::None,
                 cx,
             ))
             .child(button(
                 Tool::Draw(Kind::Triangle),
                 "preview-triangle",
                 "triangle",
-                "Draw triangle",
+                IconLabel::None,
                 cx,
             ))
             .child(button(
                 Tool::Draw(Kind::Polygon),
                 "preview-polygon",
                 "polygon",
-                "Draw polygon",
+                IconLabel::None,
                 cx,
             ));
 
@@ -1317,9 +1316,8 @@ impl Editor {
             .child(icon_button(
                 "preview-zoom-out",
                 "zoom-out",
-                "Zoom video out",
+                IconLabel::None,
                 false,
-                true,
                 cx.listener(|this, _, _, cx| {
                     this.zoom_preview(ZOOM_STEP.recip(), this.preview_area.get().center(), cx);
                 }),
@@ -1337,9 +1335,8 @@ impl Editor {
             .child(icon_button(
                 "preview-zoom-in",
                 "zoom-in",
-                "Zoom video in",
+                IconLabel::None,
                 false,
-                true,
                 cx.listener(|this, _, _, cx| {
                     this.zoom_preview(ZOOM_STEP, this.preview_area.get().center(), cx);
                 }),
@@ -1348,8 +1345,7 @@ impl Editor {
             .child(icon_button(
                 "preview-fit",
                 "arrows-maximize",
-                "Fit",
-                false,
+                IconLabel::Text("Fit"),
                 false,
                 cx.listener(|this, _, _, cx| {
                     this.camera = Camera::default();
@@ -1368,9 +1364,8 @@ impl Editor {
         icon_button(
             id,
             if active { "check" } else { "focus-2" },
-            if active { "Done" } else { "Edit mask" },
+            IconLabel::Text(if active { "Done" } else { "Edit mask" }),
             active,
-            false,
             cx.listener(|editor, _, window, cx| editor.toggle_mask_edit(window, cx)),
             cx,
         )

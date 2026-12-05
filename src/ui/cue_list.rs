@@ -325,22 +325,12 @@ impl Editor {
             .child(div().w(px(47.0)).flex_none().text_center().child("CPS"))
             .child(div().flex_1().child("Subtitle"))
             .child(div().w(px(42.0)).flex_none().text_center().child("Issues"));
-        div()
+        let body = div()
             .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(p.base))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.focus.focus(window);
-                    this.clear_cue_selection(cx);
-                }),
-            )
-            .child(self.cue_tools_bar(cx))
-            .child(columns)
             .when(indexes.is_empty(), |element| {
                 element.child(
                     div()
@@ -526,7 +516,23 @@ impl Editor {
             })
             .when(self.cue_tools.search.open, |list| {
                 list.child(self.cue_find_panel(cx))
-            })
+            });
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.base))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window);
+                    this.clear_cue_selection(cx);
+                }),
+            )
+            .child(self.cue_tools_bar(cx))
+            .child(columns)
+            .child(body)
     }
 }
 

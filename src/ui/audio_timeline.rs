@@ -377,13 +377,12 @@ impl Editor {
                         } else {
                             "wave-sine"
                         },
-                        if show_spectrum {
+                        super::IconLabel::Text(if show_spectrum {
                             "Spectrogram"
                         } else {
                             "Waveform"
-                        },
+                        }),
                         show_spectrum,
-                        false,
                         cx.listener(|this, _, _, cx| {
                             this.audio_timeline.show_spectrum = !this.audio_timeline.show_spectrum;
                             cx.notify();

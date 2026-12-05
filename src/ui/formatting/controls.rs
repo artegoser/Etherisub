@@ -8,7 +8,7 @@ use crate::model::{
 
 use super::{Add, Address, change_label, change_presentation};
 use crate::ui::{
-    Editor, button, icon_button,
+    Editor, IconLabel, button, icon_button,
     selector::{Choice, Selector},
     value_field::{self, ValueField},
 };
@@ -137,9 +137,8 @@ impl Controls {
                     .child(icon_button(
                         "use-playhead",
                         "timeline",
-                        "Use playhead",
+                        IconLabel::Hint("Use playhead"),
                         false,
-                        true,
                         cx.listener(move |editor, _, _, cx| {
                             address.edit(editor, cx, |change| use_at(change, at));
                         }),
@@ -148,9 +147,8 @@ impl Controls {
                     .child(icon_button(
                         "seek-effect",
                         "focus-2",
-                        "Go to time",
+                        IconLabel::Hint("Go to time"),
                         false,
-                        true,
                         cx.listener(move |editor, _, window, cx| {
                             if let Some(start) = editor
                                 .cue()
@@ -605,9 +603,8 @@ impl Controls {
             icon_button(
                 "remove-transition-target",
                 "trash",
-                "Remove target",
+                IconLabel::None,
                 false,
-                true,
                 cx.listener(move |editor, _, _, cx| editor.remove_format_change(&remove, cx)),
                 cx,
             )

@@ -2352,9 +2352,8 @@ impl Editor {
                     .child(icon_button(
                         "previous",
                         "player-track-prev",
-                        "Prev cue",
+                        IconLabel::Hint("Prev cue"),
                         false,
-                        true,
                         cx.listener(|this, _, window, cx| this.adjacent_cue(false, window, cx)),
                         cx,
                     ))
@@ -2365,8 +2364,7 @@ impl Editor {
                         } else {
                             "player-play"
                         },
-                        if playing { "Pause" } else { "Play" },
-                        true,
+                        IconLabel::None,
                         true,
                         cx.listener(|this, _, window, cx| this.toggle_play(window, cx)),
                         cx,
@@ -2374,9 +2372,8 @@ impl Editor {
                     .child(icon_button(
                         "next",
                         "player-track-next",
-                        "Next cue",
+                        IconLabel::Hint("Next cue"),
                         false,
-                        true,
                         cx.listener(|this, _, window, cx| this.adjacent_cue(true, window, cx)),
                         cx,
                     ))
@@ -2384,13 +2381,12 @@ impl Editor {
                         icon_button(
                             "loop-cue",
                             "repeat",
-                            if self.loop_cue {
+                            IconLabel::Hint(if self.loop_cue {
                                 "Stop looping cue"
                             } else {
                                 "Loop selected cue"
-                            },
+                            }),
                             self.loop_cue,
-                            true,
                             cx.listener(|this, _, window, cx| this.toggle_cue_loop(window, cx)),
                             cx,
                         )
@@ -2459,9 +2455,8 @@ impl Editor {
             .child(icon_button(
                 "tab-timeline",
                 "timeline",
-                "Timeline",
+                IconLabel::Text("Timeline"),
                 self.tab == Tab::Timeline,
-                false,
                 cx.listener(|this, _, window, cx| {
                     this.show_tab(Tab::Timeline, window, cx);
                 }),
@@ -2470,9 +2465,8 @@ impl Editor {
             .child(icon_button(
                 "tab-cues",
                 "list-details",
-                "Cue list",
+                IconLabel::Text("Cue list"),
                 self.tab == Tab::Cues,
-                false,
                 cx.listener(|this, _, window, cx| {
                     this.show_tab(Tab::Cues, window, cx);
                 }),
@@ -2480,25 +2474,21 @@ impl Editor {
             ))
             .child(div().flex_1())
             .when(self.tab == Tab::Cues, |tabs| {
-                tabs.child(
-                    icon_button(
-                        "follow-cue",
-                        "focus-2",
-                        "Follow cue",
-                        self.cue_list_follow.following(),
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            this.cue_list_follow.toggle();
-                            cx.notify();
-                        }),
-                        cx,
-                    )
-                    .tooltip(if self.cue_list_follow.following() {
+                tabs.child(icon_button(
+                    "follow-cue",
+                    "focus-2",
+                    IconLabel::Hint(if self.cue_list_follow.following() {
                         "Pause cue following"
                     } else {
                         "Follow the active cue"
                     }),
-                )
+                    self.cue_list_follow.following(),
+                    cx.listener(|this, _, _, cx| {
+                        this.cue_list_follow.toggle();
+                        cx.notify();
+                    }),
+                    cx,
+                ))
             })
             .child(
                 Button::new("add")
@@ -2802,24 +2792,30 @@ impl Render for Editor {
     }
 }
 
+enum IconLabel {
+    None,
+    Text(&'static str),
+    Hint(&'static str),
+}
+
 fn icon_button(
     id: &'static str,
     glyph: &str,
-    label: &'static str,
+    label: IconLabel,
     active: bool,
-    icon_only: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Button {
     let p = palette(cx);
     let foreground = if active { p.accent_text() } else { p.text };
-    button_base(id, active, p, foreground, cx)
+    let button = button_base(id, active, p, foreground, cx)
         .icon(icon(glyph).text_color(rgb(foreground)))
-        .when(!icon_only, |button| {
-            button.child(button_label(label, foreground))
-        })
-        .tooltip(label)
-        .on_click(click)
+        .on_click(click);
+    match label {
+        IconLabel::None => button,
+        IconLabel::Text(text) => button.child(button_label(text, foreground)),
+        IconLabel::Hint(hint) => button.tooltip(hint),
+    }
 }
 
 fn button(
