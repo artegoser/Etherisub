@@ -192,16 +192,55 @@ pub(super) enum Drag {
     Rotate(RotateDrag),
 }
 
+impl Drag {
+    pub(super) fn is_translation(&self) -> bool {
+        matches!(self, Self::Move(drag) if drag.edge == 0)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MoveAxis {
+    Horizontal,
+    Vertical,
+}
+
 pub(super) struct MoveDrag {
     start: Point<Pixels>,
     frame: Bounds<Pixels>,
+    last_delta: Point<Pixels>,
+    axis: Option<MoveAxis>,
     x: f64,
     y: f64,
+    position_tracks: [Option<Track>; 2],
     width: f64,
     edge: i32,
     wrap_center: f64,
     clipped_shape: Option<Cue>,
     position_effect: Option<(usize, usize, crate::model::formatting::Change)>,
+}
+
+impl MoveDrag {
+    fn delta(&mut self, position: Point<Pixels>, shift: bool) -> Point<Pixels> {
+        let delta = position - self.start;
+        if self.edge != 0 || !shift {
+            self.axis = None;
+            return delta;
+        }
+        if delta == Point::default() {
+            return delta;
+        }
+        // Choose the direction in screen space before scaling to the video frame.
+        match self.axis.get_or_insert_with(|| {
+            if delta.x.abs() >= delta.y.abs() {
+                MoveAxis::Horizontal
+            } else {
+                MoveAxis::Vertical
+            }
+        }) {
+            MoveAxis::Horizontal => point(delta.x, px(0.0)),
+            MoveAxis::Vertical => point(px(0.0), delta.y),
+        }
+    }
 }
 
 pub(super) struct RotateDrag {
@@ -1780,8 +1819,15 @@ impl Editor {
         self.preview_drag = Some(Drag::Move(MoveDrag {
             start,
             frame,
+            last_delta: Point::default(),
+            axis: None,
             x: cue.sample(Property::X, self.property_edit_time(Property::X)),
             y: cue.sample(Property::Y, self.property_edit_time(Property::Y)),
+            position_tracks: [Property::X, Property::Y].map(|property| {
+                (edge == 0 && position_effect.is_none())
+                    .then(|| cue.tracks.get(&property).cloned())
+                    .flatten()
+            }),
             width: cue.sample(Property::Width, self.property_edit_time(Property::Width)),
             edge,
             wrap_center: cue.wrap_center(self.property_edit_time(Property::Width)),
@@ -1826,17 +1872,24 @@ impl Editor {
             }
             return;
         }
-        let Some(Drag::Move(drag)) = &self.preview_drag else {
+        if !matches!(self.preview_drag, Some(Drag::Move(_))) {
             return;
-        };
-        let delta = point - drag.start;
-        let dx = f64::from(f32::from(delta.x)) / f64::from(f32::from(drag.frame.size.width));
-        let dy = f64::from(f32::from(delta.y)) / f64::from(f32::from(drag.frame.size.height));
+        }
         let time = self.time;
         let x_time = self.property_edit_time(Property::X);
         let y_time = self.property_edit_time(Property::Y);
         let width_time = self.property_edit_time(Property::Width);
         let auto_key = self.auto_key;
+        let Some(Drag::Move(drag)) = &mut self.preview_drag else {
+            unreachable!();
+        };
+        let delta = drag.delta(point, window.modifiers().shift);
+        let previous = std::mem::replace(&mut drag.last_delta, delta);
+        if delta == previous {
+            return;
+        }
+        let dx = f64::from(f32::from(delta.x)) / f64::from(f32::from(drag.frame.size.width));
+        let dy = f64::from(f32::from(delta.y)) / f64::from(f32::from(drag.frame.size.height));
         let Some(cue) = self
             .project
             .cues
@@ -1854,8 +1907,24 @@ impl Editor {
                 f64::from(self.project.height),
             ];
             if drag.position_effect.is_none() {
-                cue.move_property(Property::X, x_time, drag.x + dx, auto_key);
-                cue.move_property(Property::Y, y_time, drag.y + dy, auto_key);
+                let movement = [
+                    (Property::X, x_time, drag.x, dx, delta.x != previous.x),
+                    (Property::Y, y_time, drag.y, dy, delta.y != previous.y),
+                ];
+                for ((property, at, origin, offset, changed), initial) in
+                    movement.into_iter().zip(&drag.position_tracks)
+                {
+                    if !changed {
+                        continue;
+                    }
+                    if offset != 0.0 {
+                        cue.move_property(property, at, origin + offset, auto_key);
+                    } else if let Some(track) = initial {
+                        cue.tracks.insert(property, track.clone());
+                    } else {
+                        cue.tracks.remove(&property);
+                    }
+                }
             }
             if let Some(initial) = &drag.clipped_shape {
                 let shift = if drag.position_effect.is_some() {
@@ -1907,7 +1976,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Camera, PendingPreview, RotateDrag, rotation_grip, shape_rotation_grip, wheel_zoom,
+        Camera, MoveDrag, PendingPreview, RotateDrag, rotation_grip, shape_rotation_grip,
+        wheel_zoom,
     };
     use gpui::{Bounds, RenderImage, ScrollDelta, point, px, size};
 
@@ -1966,6 +2036,32 @@ mod tests {
         let angle = drag.update(point(px(-100.0), px(-8.749)), false).unwrap();
         assert!((angle - 20.0).abs() < 0.01);
         assert_eq!(drag.update(point(px(-100.0), px(-8.749)), true), Some(15.0));
+    }
+
+    #[test]
+    fn translation_locks_one_screen_axis_per_shift_hold() {
+        let at = |x, y| point(px(x), px(y));
+        let mut drag = MoveDrag {
+            start: at(10.0, 20.0),
+            frame: Bounds::new(at(0.0, 0.0), size(px(800.0), px(450.0))),
+            last_delta: at(0.0, 0.0),
+            axis: None,
+            x: 0.5,
+            y: 0.5,
+            position_tracks: [None, None],
+            width: 0.8,
+            edge: 0,
+            wrap_center: 0.5,
+            clipped_shape: None,
+            position_effect: None,
+        };
+        assert_eq!(drag.delta(drag.start, true), at(0.0, 0.0));
+        assert_eq!(drag.delta(at(60.0, 60.0), true), at(50.0, 0.0));
+        assert_eq!(drag.delta(at(60.0, 100.0), true), at(50.0, 0.0));
+        assert_eq!(drag.delta(at(60.0, 100.0), false), at(50.0, 80.0));
+        assert_eq!(drag.delta(at(60.0, 100.0), true), at(0.0, 80.0));
+        drag.edge = 1;
+        assert_eq!(drag.delta(at(60.0, 100.0), true), at(50.0, 80.0));
     }
 
     #[test]

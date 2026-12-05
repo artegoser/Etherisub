@@ -1571,6 +1571,13 @@ impl Editor {
         if button == MouseButton::Left {
             self.finish_property_scrub(cx);
             self.finish_cue_range(event.position.x, window, cx);
+            if self
+                .preview_drag
+                .as_ref()
+                .is_some_and(preview::Drag::is_translation)
+            {
+                self.move_preview(event.position, window, cx);
+            }
             self.finish_vector(false, window, cx);
             self.preview_drag = None;
             self.finish_audio_drag(window, cx);
@@ -2592,6 +2599,12 @@ impl Render for Editor {
                 cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                     if this.vector_gesture.is_some() {
                         this.move_vector(window.mouse_position(), event.modifiers, cx);
+                    } else if this
+                        .preview_drag
+                        .as_ref()
+                        .is_some_and(preview::Drag::is_translation)
+                    {
+                        this.move_preview(window.mouse_position(), window, cx);
                     }
                 }),
             )
