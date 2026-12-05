@@ -592,6 +592,7 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
         .filter(|cue| cue.contains(time))
         .map(|cue| {
             let mut snapshot = cue.clone();
+            snapshot.layout.automatic_placement = Some(formats::automatic_placement(cue));
             for (&property, track) in &mut snapshot.tracks {
                 if cue
                     .ass_event

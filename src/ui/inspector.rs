@@ -1226,6 +1226,9 @@ impl Editor {
             if reset {
                 cue.reset_placement();
             } else {
+                if crate::formats::automatic_placement(cue) {
+                    cue.layout.automatic_placement = Some(false);
+                }
                 cue.center_in_frame(time, auto_key);
             }
             self.key = None;
@@ -1449,6 +1452,29 @@ impl Editor {
                     }),
                 ),
             )
+            .when(!vector, |section| {
+                section.child(
+                    button(
+                        "automatic-placement",
+                        "Automatic placement",
+                        crate::formats::automatic_placement(cue),
+                        cx.listener(|editor, _, window, cx| {
+                            if let Some(cue) = editor.cue_mut() {
+                                cue.layout.automatic_placement =
+                                    Some(!crate::formats::automatic_placement(cue));
+                                editor.note_change(cx);
+                                editor
+                                    .inspector
+                                    .sync(editor.cue(), editor.time, true, window, cx);
+                            }
+                        }),
+                        cx,
+                    )
+                    .w_full()
+                    .border_1()
+                    .border_color(rgb(p.line)),
+                )
+            })
             .child(self.details(
                 Details::Transform,
                 if vector {

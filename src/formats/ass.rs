@@ -731,6 +731,29 @@ pub(crate) fn uses_source_style(cue: &Cue) -> bool {
     })
 }
 
+fn position_tag(name: &str) -> bool {
+    matches!(name, "pos" | "move")
+}
+
+fn has_position(cue: &Cue) -> bool {
+    cue.layout
+        .ass_overrides
+        .iter()
+        .any(|tag| tags_iter(&tag.code).any(|(name, _)| position_tag(name)))
+}
+
+pub(crate) fn automatic_placement(cue: &Cue) -> bool {
+    !super::ass_drawing::is_drawing(cue)
+        && cue.layout.automatic_placement.unwrap_or_else(|| {
+            cue.ass_event.as_ref().is_some_and(|event| {
+                !has_position(cue)
+                    && [Property::X, Property::Y].into_iter().all(|property| {
+                        cue.tracks.get(&property) == event.baseline.tracks.get(&property)
+                    })
+            })
+        })
+}
+
 fn dialogue_fields(line: &str, count: usize) -> Vec<String> {
     line.trim_start_matches("Dialogue: ")
         .splitn(count, ',')
@@ -761,9 +784,12 @@ fn encode_source_cue(
         && cue.shape == base.shape
         && cue.layout.ass_overrides == base.layout.ass_overrides;
     let source_style = uses_source_style(cue);
+    let automatic = automatic_placement(cue);
+    let placement_changed = !super::ass_drawing::is_drawing(cue) && automatic == has_position(base);
     let animated_path = !preview && cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1);
     if source_style
         && !animated_path
+        && !placement_changed
         && body_unchanged
         && cue.start == base.start
         && cue.end == base.end
@@ -776,7 +802,7 @@ fn encode_source_cue(
     }
 
     let mut generated = Vec::new();
-    if !source_style || animated_path {
+    if !source_style || animated_path || (!automatic && placement_changed) {
         encode_cue(project, cue, &mut generated, preview, warnings)?;
     }
     let generated = String::from_utf8(generated)?;
@@ -784,13 +810,11 @@ fn encode_source_cue(
     let changed = |property| cue.tracks.get(&property) != base.tracks.get(&property);
     let alignment_changed = cue.layout.alignment != base.layout.alignment;
     let wrapping_changed = cue.layout.wrap != base.layout.wrap;
-    let position_changed =
-        changed(Property::X)
+    let position_changed = !automatic
+        && (placement_changed
+            || changed(Property::X)
             || changed(Property::Y)
-            || ((alignment_changed || changed(Property::Width))
-                && !cue.layout.ass_overrides.iter().any(|tag| {
-                    tags_iter(&tag.code).any(|(name, _)| matches!(name, "pos" | "move"))
-                }));
+            || ((alignment_changed || changed(Property::Width)) && !has_position(cue)));
     let origin_changed = changed(Property::OriginX) || changed(Property::OriginY);
     let clip_changed = cue.layout.inverse_clip != base.layout.inverse_clip
         || Property::CLIP.iter().any(|&p| changed(p));
@@ -800,7 +824,7 @@ fn encode_source_cue(
         .iter()
         .copied()
         .map(Some)
-        .chain((source_style && !animated_path).then_some(None))
+        .chain(generated_lines.is_empty().then_some(None))
     {
         let generated = line.map(|line| dialogue_fields(line, EVENT_FIELDS.len()));
         let generated_field = |field: &str| {
@@ -808,7 +832,7 @@ fn encode_source_cue(
             let index = EVENT_FIELDS.iter().position(|&name| name == field)?;
             columns.get(index).map(String::as_str)
         };
-        let body = if source_style && body_unchanged && !animated_path {
+        let body = if source_style && body_unchanged && !animated_path && !placement_changed {
             None
         } else {
             let native = generated_field("Text")
@@ -846,7 +870,7 @@ fn encode_source_cue(
             Some(ass_text(
                 cue,
                 |tag| {
-                    (position_changed && matches!(tag, "pos" | "move"))
+                    ((automatic || position_changed) && position_tag(tag))
                         || (alignment_changed && matches!(tag, "an" | "a"))
                         || (wrapping_changed && tag == "q")
                         || (origin_changed && tag == "org")
@@ -936,7 +960,9 @@ fn encode_cue(
     // The preview snapshot has already filtered exact cue times.
     let start = event_centiseconds(cue.start, preview, true) as u64;
     let end = (event_centiseconds(cue.end, preview, false) as u64).max(start.saturating_add(1));
-    let static_text = (!animated_path).then(|| ass_text(cue, |_| false, "", 0.0));
+    let automatic = automatic_placement(cue);
+    let omit = |tag: &str| automatic && position_tag(tag);
+    let static_text = (!animated_path).then(|| ass_text(cue, omit, "", 0.0));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]
             .iter()
@@ -961,7 +987,7 @@ fn encode_cue(
     while at < end {
         let sample = (at as f64 / 100.0).max(cue.start);
         let text = static_text.as_deref().map_or_else(
-            || std::borrow::Cow::Owned(ass_text(cue, |_| false, "", cue.local(sample))),
+            || std::borrow::Cow::Owned(ass_text(cue, omit, "", cue.local(sample))),
             std::borrow::Cow::Borrowed,
         );
         let next = if dynamic {
@@ -1048,6 +1074,11 @@ fn encode_cue(
             ((1.0 - value(Property::Width)) * f64::from(project.width) * 0.5).round() as u32;
         let x = value(Property::X) * f64::from(project.width);
         let y = value(Property::Y) * f64::from(project.height);
+        let position = if automatic {
+            String::new()
+        } else {
+            format!("\\pos({x:.2},{y:.2})")
+        };
         let size = value(Property::Size);
         let border = value(Property::Outline);
         let from = timecode(at as f64 / 100.0, '.', 2);
@@ -1067,7 +1098,7 @@ fn encode_cue(
         };
         writeln!(
             out,
-            "Dialogue: {},{from},{to},{style},{actor},{margin},{margin},0,{effect},{{\\an{}\\pos({x:.2},{y:.2})\\q{}{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}}}{text}",
+            "Dialogue: {},{from},{to},{style},{actor},{margin},{margin},0,{effect},{{\\an{}{position}\\q{}{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}}}{text}",
             cue.render_layer(),
             cue.layout.alignment,
             cue.layout.wrap,
@@ -1353,5 +1384,36 @@ Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(100,50)\p1}m 0 0 l 6
         assert!((at(2.0) - 90.0).abs() <= 2.0);
         assert_eq!(at(3.2), 120.0);
         Ok(())
+    }
+
+    #[test]
+    fn placement_mode_survives_styling_and_keeps_manual_position_available() {
+        let input = r"[Script Info]
+PlayResX: 640
+PlayResY: 360
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,20,20,20,,{\pos(100,300)\i1}Manual
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,20,20,20,,Automatic";
+        let (mut project, _) = decode(input).unwrap();
+        assert!(!automatic_placement(&project.cues[0]));
+        assert!(automatic_placement(&project.cues[1]));
+        project.cues[0].layout.automatic_placement = Some(true);
+        project.cues[1].set_value(Property::Width, 1.0, 0.5, false);
+        let script = |project: &Project, preview| {
+            let mut out = Vec::new();
+            encode(project, &mut out, preview).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        for preview in [true, false] {
+            let output = script(&project, preview);
+            assert!(!output.contains("\\pos("));
+            assert!(output.contains("{\\i1}Manual"));
+        }
+        project.cues[0].layout.automatic_placement = Some(false);
+        project.cues[1].layout.automatic_placement = Some(false);
+        let output = script(&project, true);
+        assert_eq!(output.matches("\\pos(").count(), 2);
+        assert!(output.contains("\\pos(100,300)"));
     }
 }

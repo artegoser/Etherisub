@@ -1840,6 +1840,9 @@ impl Editor {
             return;
         };
         if drag.edge == 0 {
+            if crate::formats::automatic_placement(cue) {
+                cue.layout.automatic_placement = Some(false);
+            }
             cue.move_property(Property::X, x_time, drag.x + dx, auto_key);
             cue.move_property(Property::Y, y_time, drag.y + dy, auto_key);
             if let Some(initial) = &drag.clipped_shape {

@@ -1,4 +1,5 @@
 mod ass;
+pub(crate) use ass::automatic_placement;
 pub(crate) mod ass_drawing;
 pub(crate) mod ass_inline;
 mod ether;

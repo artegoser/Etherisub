@@ -1002,6 +1002,11 @@ impl Editor {
         if let Some(cue) = self.cue_mut()
             && ((cue.sample(property, time) - value).abs() > f64::EPSILON || auto_key)
         {
+            if matches!(property, Property::X | Property::Y)
+                && crate::formats::automatic_placement(cue)
+            {
+                cue.layout.automatic_placement = Some(false);
+            }
             if property == Property::Width {
                 cue.resize_wrap(time, value, cue.wrap_center(time), auto_key);
             } else {

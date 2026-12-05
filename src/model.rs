@@ -496,6 +496,8 @@ pub(crate) struct Placement {
 #[serde(default)]
 pub struct Layout {
     pub alignment: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_placement: Option<bool>,
     pub wrap: u8,
     pub border_style: u8,
     pub actor: String,
@@ -536,6 +538,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             alignment: 5,
+            automatic_placement: None,
             wrap: 1,
             border_style: 1,
             actor: String::new(),
@@ -630,6 +633,7 @@ impl Cue {
     }
 
     pub fn reset_placement(&mut self) {
+        self.layout.automatic_placement = None;
         self.layout.alignment = self.original_placement.as_ref().map_or_else(
             || Layout::default().alignment,
             |placement| placement.alignment,
