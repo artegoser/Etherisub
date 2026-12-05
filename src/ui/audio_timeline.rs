@@ -208,11 +208,8 @@ impl Editor {
         let preview = data.clone();
         let time = self.displayed_playhead();
         let selected = self.selected;
-        let clips: Vec<_> = self
-            .project
-            .sorted()
+        let clips: Vec<_> = super::timeline::cues_in_view(&self.project, view)
             .into_iter()
-            .filter(|cue| cue.end > view.start && cue.start < view.end())
             .map(|cue| (cue.id, cue.start, cue.end))
             .collect();
         let heading = if self.info.as_ref().is_none_or(|info| !info.audio) {

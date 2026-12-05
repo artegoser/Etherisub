@@ -14,7 +14,9 @@ use ffmpeg_next as ff;
 use gpui::RenderImage;
 
 mod frame_index;
+mod peaks;
 mod preview_scale;
+use peaks::PeakEnvelope;
 
 #[derive(Clone, Debug)]
 pub struct Info {
@@ -50,7 +52,7 @@ impl FrameTiming {
 }
 #[derive(Clone, Default)]
 pub struct Waveform {
-    pub peaks: Arc<Vec<f32>>,
+    pub peaks: Arc<PeakEnvelope>,
     pub bins_per_second: f64,
     pub spectrum: Arc<Vec<[u8; 32]>>,
     pub spectrum_per_second: f64,
@@ -1386,7 +1388,7 @@ fn waveform(
         }
         if published.elapsed() >= Duration::from_millis(600) {
             let _ = events.send(Event::Waveform(Waveform {
-                peaks: Arc::new(peaks.clone()),
+                peaks: Arc::new(PeakEnvelope::new(peaks.clone())),
                 bins_per_second: per_second,
                 spectrum: Arc::new(spectrogram.clone()),
                 spectrum_per_second: spectrum_rate,
@@ -1397,7 +1399,7 @@ fn waveform(
     }
     if !control.stopped() {
         let _ = events.send(Event::Waveform(Waveform {
-            peaks: Arc::new(peaks),
+            peaks: Arc::new(PeakEnvelope::new(peaks)),
             bins_per_second: per_second,
             spectrum: Arc::new(spectrogram),
             spectrum_per_second: spectrum_rate,

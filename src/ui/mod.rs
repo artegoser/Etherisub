@@ -680,6 +680,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let time = time.clamp(0.0, self.range_end());
+        let previous = self.time;
         self.time = time;
         let explicit = seek.explicit();
         if explicit {
@@ -697,8 +698,20 @@ impl Editor {
             self.media_epoch = epoch;
             self.ensure_task(window, cx);
         }
-        self.inspector
-            .sync(self.cue(), self.time, false, window, cx);
+        if !explicit && self.clock.is_some() && !self.project.frames.starts().is_empty() {
+            let frame = self.project.frame(time);
+            if frame != self.project.frame(previous) {
+                self.inspector.sync(
+                    self.cue(),
+                    self.project.frame_time(frame),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+        } else {
+            self.inspector.sync(self.cue(), time, false, window, cx);
+        }
         cx.notify();
     }
 
@@ -1250,15 +1263,22 @@ impl Editor {
             return;
         }
         self.task = Some(cx.spawn_in(window, async move |editor, cx| {
+            let interval = Duration::from_nanos(16_666_667);
+            let mut deadline = Instant::now() + interval;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(16))
+                    .timer(deadline.saturating_duration_since(Instant::now()))
                     .await;
                 let keep = editor
                     .update_in(cx, |editor, window, cx| editor.tick(window, cx))
                     .unwrap_or(false);
                 if !keep {
                     break;
+                }
+                deadline += interval;
+                let now = Instant::now();
+                if deadline < now {
+                    deadline = now + interval;
                 }
             }
             let _ = editor.update_in(cx, |editor, _, _| {

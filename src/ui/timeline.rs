@@ -327,15 +327,24 @@ impl Clip {
 }
 
 fn clips(project: &Project, layers: &[i32], view: View) -> Vec<Clip> {
-    project
-        .sorted()
+    cues_in_view(project, view)
         .into_iter()
-        .filter(|cue| cue.end > view.start && cue.start < view.end())
         .filter_map(|cue| {
             let lane = layers.binary_search_by(|probe| cue.layer.cmp(probe)).ok()?;
             Some(Clip::new(cue, lane))
         })
         .collect()
+}
+
+pub(super) fn cues_in_view(project: &Project, view: View) -> Vec<&Cue> {
+    let end = view.end();
+    let mut cues: Vec<_> = project
+        .cues
+        .iter()
+        .filter(|cue| cue.end > view.start && cue.start < end)
+        .collect();
+    cues.sort_unstable_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
+    cues
 }
 
 fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
