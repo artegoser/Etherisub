@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
 
@@ -19,6 +21,25 @@ const WHEEL_LINES_PER_DOUBLE: f32 = 12.0; // Four standard three-line notches.
 const TRACKPAD_PIXELS_PER_DOUBLE: f32 = 150.0;
 const ROTATION_HIT_SIZE: Pixels = px(24.0);
 const ROTATION_STEM: Pixels = px(19.0);
+
+#[derive(Default)]
+pub(super) struct ScrubPreview(Option<(Arc<RenderImage>, f64)>);
+
+impl ScrubPreview {
+    fn target(
+        &mut self,
+        decoded: Option<(&Arc<RenderImage>, f64)>,
+    ) -> Option<(Arc<RenderImage>, f64)> {
+        if self.0.is_none() {
+            self.0 = decoded.map(|(image, time)| (image.clone(), time));
+        }
+        self.0.clone()
+    }
+
+    fn finish(&mut self) -> Option<Arc<RenderImage>> {
+        self.0.take().map(|(image, _)| image)
+    }
+}
 
 fn rotation_grip(
     selection: Bounds<Pixels>,
@@ -467,38 +488,61 @@ impl Editor {
             .find(|frame| frame.timing.contains(self.time))
     }
 
-    fn preview_time(&self) -> Option<f64> {
-        if !self.has_video_preview() {
-            return Some(self.time);
-        }
-        let timing = self.picture_at_playhead()?.timing;
-        Some(if self.clock.is_some() {
-            timing.start
-        } else {
-            self.time
-        })
-    }
-
     pub(super) fn request_ass_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let time = self.preview_time().unwrap_or(self.time);
+        let scrubbing = self.scrubbing();
+        let (picture, time) = if scrubbing {
+            // Work on one decoded frame at a time. Moving the pointer updates
+            // the decoder's target without invalidating this pair's subtitles.
+            let decoded = self
+                .picture
+                .as_ref()
+                .filter(|_| !self.waiting_picture)
+                .map(|frame| (&frame.image, frame.timing.start));
+            self.scrub_preview
+                .target(decoded)
+                .map_or((None, self.time), |(image, time)| (Some(image), time))
+        } else {
+            self.scrub_preview = Default::default();
+            let picture = self.picture_at_playhead();
+            let time = picture
+                .filter(|_| self.clock.is_some())
+                .map_or(self.time, |frame| frame.timing.start);
+            (picture.map(|frame| frame.image.clone()), time)
+        };
+        if scrubbing && self.has_video_preview() && picture.is_none() {
+            return;
+        }
         let snapshot = super::ass_render::snapshot(self.timeline_preview_project(), time);
-        let upcoming = self.upcoming_ass_scenes(time);
+        let upcoming = if scrubbing {
+            Vec::new()
+        } else {
+            self.upcoming_ass_scenes(time)
+        };
         let invert =
             self.inline_edit.is_some() && !self.inline_input.read(cx).selection().is_empty();
         let sync = self.preview_sync();
-        let picture = self.picture_at_playhead().map(|frame| frame.image.clone());
-        let (busy, dropped) = {
+        let (busy, dropped, completed_scrub) = {
             let mut renderer = self.ass_preview.borrow_mut();
             let pick = self.clock.is_none()
-                && !self.scrubbing()
+                && !scrubbing
                 && self.preview_drag.is_none()
                 && self.vector_gesture.is_none();
             renderer.request(snapshot, time, self.preview_dimensions(), invert, pick);
             renderer.prefetch(upcoming, self.preview_dimensions());
+            let completed_scrub = scrubbing && picture.is_some() && renderer.video_ready(sync);
             let dropped =
                 picture.and_then(|image| renderer.present_video(image, time, sync, window));
-            (renderer.busy(), dropped)
+            (renderer.busy(), dropped, completed_scrub)
         };
+        if completed_scrub
+            && let Some(finished) = self.scrub_preview.finish()
+            && self
+                .picture
+                .as_ref()
+                .is_some_and(|frame| frame.image.id != finished.id)
+        {
+            window.request_animation_frame();
+        }
         if let Some(image) = dropped
             && !self.has_cached_picture(&image)
         {
@@ -1811,8 +1855,31 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Camera, RotateDrag, rotation_grip, shape_rotation_grip, wheel_zoom};
-    use gpui::{Bounds, ScrollDelta, point, px, size};
+    use std::sync::Arc;
+
+    use super::{Camera, RotateDrag, ScrubPreview, rotation_grip, shape_rotation_grip, wheel_zoom};
+    use gpui::{Bounds, RenderImage, ScrollDelta, point, px, size};
+
+    #[test]
+    fn scrub_preview_finishes_a_pair_before_taking_the_newest_frame() {
+        let image = || {
+            Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]))
+        };
+        let first = image();
+        let second = image();
+        let newest = image();
+        let mut scrub = ScrubPreview::default();
+
+        assert_eq!(scrub.target(Some((&first, 1.0))).unwrap().0.id, first.id);
+        assert_eq!(scrub.target(Some((&second, 2.0))).unwrap().1, 1.0);
+        assert_eq!(scrub.target(Some((&newest, 3.0))).unwrap().0.id, first.id);
+        assert_eq!(scrub.finish().unwrap().id, first.id);
+        let (image, time) = scrub.target(Some((&newest, 3.0))).unwrap();
+        assert_eq!(image.id, newest.id);
+        assert_eq!(time, 3.0);
+    }
 
     #[test]
     fn rotation_grips_attach_to_visible_transform_edges() {

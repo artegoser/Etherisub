@@ -330,6 +330,7 @@ struct Editor {
     info: Option<media::Info>,
     waveform: media::Waveform,
     picture: Option<media::PreviewFrame>,
+    scrub_preview: preview::ScrubPreview,
     media_epoch: u64,
     loading: bool,
     waiting_picture: bool,
@@ -466,6 +467,7 @@ impl Editor {
             info: None,
             waveform: Default::default(),
             picture: None,
+            scrub_preview: Default::default(),
             media_epoch: 0,
             loading: false,
             waiting_picture: false,
@@ -710,6 +712,7 @@ impl Editor {
     }
 
     fn start_scrub(&mut self, at: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.scrub_preview = Default::default();
         self.finish_inline(false, window, cx);
         self.seek(at, window, cx);
         self.ensure_task(window, cx);
@@ -1402,6 +1405,7 @@ impl Editor {
     }
 
     fn clear_picture(&mut self, window: &mut Window) {
+        self.scrub_preview = Default::default();
         if let Some(image) = self.ass_preview.borrow_mut().clear_video(window)
             && !self.has_cached_picture(&image)
         {
