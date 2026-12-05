@@ -244,5 +244,13 @@ jobs:
           fi
           bash scripts/publish-release.sh release-assets
           if [[ "$PUBLISH_DRAFT" == true ]]; then
-            gh api "$release" --method PATCH -F draft=false --silent
+            tag_ref="refs/tags/$RELEASE_TAG"
+            if tag_commit=$(git rev-parse --verify "$tag_ref^{commit}" 2>/dev/null); then
+              [[ "$tag_commit" == "$GITHUB_SHA" ]]
+            else
+              gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="$tag_ref" -f sha="$GITHUB_SHA" --silent
+            fi
+            gh api "$release" --method PATCH -f tag_name="$RELEASE_TAG" \
+              -f target_commitish="$GITHUB_SHA" -F draft=false |
+              jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.draft | not)'
           fi
