@@ -21,6 +21,26 @@ pub(super) struct TextLayout {
     line_height: Pixels,
 }
 
+pub(super) fn ink_lines(
+    bands: impl IntoIterator<Item = Bounds<Pixels>>,
+    line_height: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    let mut lines: Vec<Bounds<Pixels>> = Vec::new();
+    for band in bands {
+        // Accents and dots can be separated from the rest of a glyph's ink.
+        if let Some(last) = lines.last_mut().filter(|last| {
+            let contains_accent = band.size.height.min(last.size.height) <= line_height * 0.25;
+            let fits_one_line = band.bottom() - last.top() <= line_height;
+            contains_accent && fits_one_line && band.top() - last.bottom() <= line_height * 0.13
+        }) {
+            *last = last.union(&band);
+        } else {
+            lines.push(band);
+        }
+    }
+    lines
+}
+
 impl TextLayout {
     pub fn new(
         lines: &[WrappedLine],
@@ -30,19 +50,7 @@ impl TextLayout {
         ink_bands: &[Bounds<Pixels>],
         wrap: Option<Pixels>,
     ) -> Self {
-        let mut ink_lines: Vec<Bounds<Pixels>> = Vec::new();
-        for band in ink_bands {
-            // Accents and dots can be separated from the rest of a glyph's ink.
-            if let Some(last) = ink_lines.last_mut().filter(|last| {
-                let contains_accent = band.size.height.min(last.size.height) <= line_height * 0.25;
-                let fits_one_line = band.bottom() - last.top() <= line_height;
-                contains_accent && fits_one_line && band.top() - last.bottom() <= line_height * 0.13
-            }) {
-                *last = last.union(band);
-            } else {
-                ink_lines.push(*band);
-            }
-        }
+        let ink_lines = ink_lines(ink_bands.iter().copied(), line_height);
 
         let mut rows = Vec::new();
         let mut offset = 0;

@@ -347,7 +347,7 @@ fn fit(bounds: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {
 }
 
 impl Editor {
-    fn preview_dimensions(&self) -> (u32, u32) {
+    pub(super) fn preview_dimensions(&self) -> (u32, u32) {
         self.info
             .as_ref()
             .filter(|info| info.video)

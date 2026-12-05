@@ -1,11 +1,16 @@
 use std::{ops::Range, sync::Arc};
 
-use gpui::{AppContext, Context, LineFragment, LineWrapperHandle, Pixels, TextSystem, Window, px};
+use gpui::{
+    AppContext, Bounds, Context, LineFragment, LineWrapperHandle, Pixels, TextSystem, Window,
+    point, px, size,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Editor, drawing::cue_font};
+use super::{Editor, drawing::cue_font, inline_text::ink_lines};
 use crate::formats::ass_drawing;
-use crate::model::{Cue, Property};
+use crate::libass;
+use crate::model::{Cue, Project, Property};
+use crate::subtitle_tracks;
 
 const LINE_LIMIT: usize = 42;
 
@@ -20,29 +25,94 @@ fn wrapper(cue: &Cue, script_width: u32, fonts: &Arc<TextSystem>) -> (LineWrappe
     )
 }
 
-pub(super) fn long_line(cue: &Cue, text: &str, script_width: u32, fonts: &Arc<TextSystem>) -> bool {
-    let too_long = |line: &str| line.trim().graphemes(true).nth(LINE_LIMIT).is_some();
-    let mut candidates = text.lines().filter(|line| too_long(line));
-    let Some(first) = candidates.next() else {
-        return false;
-    };
-    if cue.layout.wrap == 2 {
-        return true;
+pub(super) struct LineCheck<'a> {
+    sample: Project,
+    dimensions: (u32, u32),
+    fonts: &'a Arc<TextSystem>,
+    attached_fonts: &'a [subtitle_tracks::Font],
+    renderer: Option<anyhow::Result<libass::Renderer>>,
+}
+
+impl<'a> LineCheck<'a> {
+    pub fn new(
+        project: &Project,
+        dimensions: (u32, u32),
+        fonts: &'a Arc<TextSystem>,
+        attached_fonts: &'a [subtitle_tracks::Font],
+    ) -> Self {
+        Self {
+            sample: Project {
+                width: project.width,
+                height: project.height,
+                fps: project.fps,
+                ass: project.ass.clone(),
+                ..Project::default()
+            },
+            dimensions,
+            fonts,
+            attached_fonts,
+            renderer: None,
+        }
     }
 
-    let (mut wrapper, width) = wrapper(cue, script_width, fonts);
-    std::iter::once(first).chain(candidates).any(|line| {
-        if line.unicode_words().any(too_long) {
+    pub fn long_line(&mut self, cue: &Cue, text: &str) -> bool {
+        let too_long = |line: &str| line.trim().graphemes(true).nth(LINE_LIMIT).is_some();
+        let mut candidates = text.lines().filter(|line| too_long(line));
+        let Some(first) = candidates.next() else {
+            return false;
+        };
+        if cue.layout.wrap == 2 {
             return true;
         }
-        let fragments = [LineFragment::text(line)];
-        let mut start = 0;
-        wrapper
-            .wrap_line(&fragments, width)
-            .map(|boundary| boundary.ix)
-            .chain(std::iter::once(line.len()))
-            .any(|end| too_long(&line[std::mem::replace(&mut start, end)..end]))
-    })
+
+        let (mut wrapper, width) = wrapper(cue, self.sample.width, self.fonts);
+        if std::iter::once(first).chain(candidates).any(|line| {
+            if line.unicode_words().any(too_long) {
+                return true;
+            }
+            let fragments = [LineFragment::text(line)];
+            let mut start = 0;
+            wrapper
+                .wrap_line(&fragments, width)
+                .map(|boundary| boundary.ix)
+                .chain(std::iter::once(line.len()))
+                .any(|end| too_long(&line[std::mem::replace(&mut start, end)..end]))
+        }) {
+            return true;
+        }
+
+        // A system-font estimate can predict wrapping that the ASS renderer never performs.
+        let logical_lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        self.rendered_line_count(cue)
+            .is_some_and(|count| count > 0 && count <= logical_lines)
+    }
+
+    fn rendered_line_count(&mut self, cue: &Cue) -> Option<usize> {
+        let renderer = self
+            .renderer
+            .get_or_insert_with(|| libass::Renderer::new(self.attached_fonts))
+            .as_mut()
+            .ok()?;
+        self.sample.cues.clear();
+        self.sample.cues.push(cue.clone());
+        let time = cue.start + (cue.end - cue.start) * 0.5;
+        let snapshot = libass::snapshot(&self.sample, time);
+        renderer.render(&snapshot, time, self.dimensions).ok()?;
+        let bands = renderer
+            .overlay()?
+            .ink_bands
+            .iter()
+            .map(|&[left, top, right, bottom]| {
+                Bounds::new(
+                    point(px(left as f32), px(top as f32)),
+                    size(px((right - left) as f32), px((bottom - top) as f32)),
+                )
+            });
+        let scale = f64::from(self.dimensions.1) / f64::from(self.sample.height);
+        let line_height =
+            cue.sample(Property::Size, time) * cue.sample(Property::ScaleY, time) * scale * 1.22;
+        Some(ink_lines(bands, px(line_height.max(1.0) as f32)).len())
+    }
 }
 
 fn line_breaks(text: &str, mut width_limit: impl FnMut(&str) -> usize) -> Vec<Range<usize>> {

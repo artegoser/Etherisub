@@ -1242,7 +1242,6 @@ impl Editor {
                         if self.project.ass.is_none() {
                             self.project.width = info.width;
                             self.project.height = info.height;
-                            self.cue_list_rows.invalidate();
                         }
                         self.project.fps = info.fps;
                         self.history.update_media_info(&self.project);
@@ -1256,6 +1255,7 @@ impl Editor {
                         None
                     };
                     self.info = Some(info);
+                    self.cue_list_rows.invalidate();
                     if let Some(track) = preferred {
                         self.open_track(track, window, cx);
                     }

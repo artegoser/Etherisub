@@ -12,6 +12,7 @@ use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, Tab, icon};
 use crate::model::Project;
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
+use crate::subtitle_tracks;
 
 const CUE_ROW_HEIGHT: f32 = 31.0;
 pub(super) const KEY_CONTEXT: &str = "CueRowEditor";
@@ -194,7 +195,15 @@ impl Editor {
         let revision = self.cue_list_rows.revision;
         let project = self.project.clone();
         let fonts = cx.text_system().clone();
-        let task = cx.background_spawn(async move { build_cue_rows(&project, &fonts) });
+        let dimensions = self.preview_dimensions();
+        let attached_fonts = self
+            .info
+            .as_ref()
+            .map(|info| info.fonts.clone())
+            .unwrap_or_default();
+        let task = cx.background_spawn(async move {
+            build_cue_rows(&project, dimensions, &fonts, &attached_fonts)
+        });
         self.cue_list_rows.task = Some(cx.spawn_in(window, async move |editor, cx| {
             let rows = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
@@ -466,9 +475,15 @@ impl Editor {
     }
 }
 
-fn build_cue_rows(project: &Project, fonts: &Arc<TextSystem>) -> Vec<CueRow> {
-    let mut issues = project
-        .cue_issues(|cue, text| super::subtitle_layout::long_line(cue, text, project.width, fonts));
+fn build_cue_rows(
+    project: &Project,
+    dimensions: (u32, u32),
+    fonts: &Arc<TextSystem>,
+    attached_fonts: &[subtitle_tracks::Font],
+) -> Vec<CueRow> {
+    let mut lines =
+        super::subtitle_layout::LineCheck::new(project, dimensions, fonts, attached_fonts);
+    let mut issues = project.cue_issues(|cue, text| lines.long_line(cue, text));
     project
         .sorted()
         .into_iter()
