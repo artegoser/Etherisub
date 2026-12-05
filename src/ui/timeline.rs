@@ -27,6 +27,7 @@ const KEY_LANE: f32 = 18.0;
 const LAYER_NAME_SIZE: f32 = 11.0;
 const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
 const CUE_RANGE_HOLD: Duration = Duration::from_millis(200);
+const CLIP_SNAP_DISTANCE: f64 = 8.0;
 
 pub(super) fn gutter_controls() -> Div {
     div()
@@ -340,7 +341,7 @@ fn trim_handles(
     clip: &Clip,
     bounds: Bounds<Pixels>,
 ) -> impl Iterator<Item = (i8, Bounds<Pixels>)> {
-    let width = (bounds.size.width / 3.0).min(px(7.0));
+    let width = (bounds.size.width / 3.0).min(px(10.0));
     [
         (-1, clip.start, bounds.left()),
         (1, clip.end, bounds.right() - width),
@@ -485,6 +486,46 @@ pub(super) struct ClipPlacement {
     layer: i32,
     allowed: bool,
     new_layer: Option<NewLayer>,
+    snap: Option<f64>,
+}
+
+impl ClipPlacement {
+    fn snap_to_edges(&mut self, project: &Project, axis: Axis, id: u64, edge: i8, raw: [f64; 2]) {
+        let tolerance = (CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
+        let interval = if edge == 0 { 0.0 } else { 1.0 / project.fps };
+        let length = self.end - self.start;
+        let mut closest = tolerance;
+        for cue in project.cues.iter().filter(|cue| cue.id != id) {
+            for time in [cue.start, cue.end] {
+                if !(axis.view.start..=axis.view.end()).contains(&time) {
+                    continue;
+                }
+                for (left, position) in [(true, raw[0]), (false, raw[1])] {
+                    if (left && edge > 0) || (!left && edge < 0) {
+                        continue;
+                    }
+                    let distance = (position - time).abs();
+                    if distance >= closest {
+                        continue;
+                    }
+                    let (start, end) = match edge {
+                        -1 => (time, self.end),
+                        1 => (self.start, time),
+                        _ if left => (time, time + length),
+                        _ => (time - length, time),
+                    };
+                    if start >= 0.0
+                        && end - start >= interval - 1e-8
+                        && project.can_place_cue(id, self.layer, start, end)
+                    {
+                        closest = distance;
+                        self.snap = Some(time);
+                        (self.start, self.end) = (start, end);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -751,6 +792,33 @@ fn vector_color(p: Palette) -> u32 {
     mix(p.panel, 0x9b58bb, 35)
 }
 
+fn paint_trim_handle(
+    window: &mut Window,
+    handle: Bounds<Pixels>,
+    edge: i8,
+    radius: Pixels,
+    color: u32,
+) {
+    let width = px(3.0).min(handle.size.width / 2.0);
+    let inset = width / 2.0;
+    let (x, direction) = if edge < 0 {
+        (handle.left() + inset, 1.0)
+    } else {
+        (handle.right() - inset, -1.0)
+    };
+    let top = handle.top() + inset;
+    let cap = handle.size.width - width;
+    let turn = radius.max(px(2.0)).min(cap).min(handle.size.height / 3.0);
+    let mut path = PathBuilder::stroke(width);
+    path.move_to(point(x, handle.bottom() - inset));
+    path.line_to(point(x, top + turn));
+    path.curve_to(point(x + turn * direction, top), point(x, top));
+    path.line_to(point(x + cap * direction, top));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
 fn cue_rect(
     window: &mut Window,
     cx: &mut App,
@@ -778,21 +846,14 @@ fn cue_rect(
             BorderStyle::Solid,
         ));
     }
-    if bounds.size.width < px(17.0) || bounds.size.height < px(10.0) {
-        return;
-    }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         if selected {
-            for (_, handle) in trim_handles(axis, clip, bounds) {
-                let center = handle.center();
-                pixel_line(
-                    window,
-                    offset(center, 0.0, -3.0),
-                    offset(center, 0.0, 3.0),
-                    p.on_accent,
-                    1.0,
-                );
+            for (edge, handle) in trim_handles(axis, clip, bounds) {
+                paint_trim_handle(window, handle, edge, radius, p.on_accent);
             }
+        }
+        if bounds.size.width < px(17.0) || bounds.size.height < px(10.0) {
+            return;
         }
         let at = point(bounds.left() + px(10.0), bounds.center().y);
         let label_color = if selected { p.on_accent } else { p.text };
@@ -1383,6 +1444,12 @@ impl Editor {
         let property = self.property;
         let key = self.graph_key(show_playhead_keys);
         let drag = self.timeline_drag;
+        let snap_line = match drag {
+            Some(TimelineDrag::Clip {
+                draft: Some(draft), ..
+            }) => draft.snap,
+            _ => None,
+        };
         let editor = cx.entity().downgrade();
         let draft = self
             .cue_range
@@ -1840,6 +1907,22 @@ impl Editor {
                                             window.with_content_mask(
                                                 Some(ContentMask { bounds }),
                                                 |window| graph.paint(axis, time, window, p),
+                                            );
+                                        }
+                                        if let Some(snap) = snap_line
+                                            && (view.start..=view.end()).contains(&snap)
+                                        {
+                                            let x = axis.x(snap);
+                                            pixel_line(
+                                                window,
+                                                point(x, viewport.top()),
+                                                point(
+                                                    x,
+                                                    axis.y(axis.key_lane_top(0))
+                                                        .min(viewport.bottom()),
+                                                ),
+                                                p.accent_text(),
+                                                1.0,
                                             );
                                         }
                                         playhead(axis, time, 2.0, window, p);
@@ -2354,7 +2437,8 @@ impl Editor {
                 press_y,
                 draft: previous,
             } => {
-                let delta = ((at - mouse_at) / interval).round() * interval;
+                let raw_delta = at - mouse_at;
+                let delta = (raw_delta / interval).round() * interval;
                 let (next_start, next_end) = match edge {
                     -1 => ((start + delta).clamp(0.0, (end - interval).max(0.0)), end),
                     1 => (start, (end + delta).max(start + interval)),
@@ -2375,15 +2459,28 @@ impl Editor {
                 } else {
                     (layer, None)
                 };
-                let draft = ((layer, start, end) != (target, next_start, next_end)).then(|| {
-                    ClipPlacement {
-                        layer: target,
-                        start: next_start,
-                        end: next_end,
-                        allowed: self.project.can_place_cue(id, target, next_start, next_end),
-                        new_layer,
-                    }
-                });
+                let mut placement = ClipPlacement {
+                    layer: target,
+                    start: next_start,
+                    end: next_end,
+                    allowed: false,
+                    new_layer,
+                    snap: None,
+                };
+                if !window.modifiers().alt && (delta != 0.0 || previous.is_some()) {
+                    placement.snap_to_edges(
+                        &self.project,
+                        axis,
+                        id,
+                        edge,
+                        [start + raw_delta, end + raw_delta],
+                    );
+                }
+                placement.allowed =
+                    self.project
+                        .can_place_cue(id, target, placement.start, placement.end);
+                let draft = ((layer, start, end) != (target, placement.start, placement.end))
+                    .then_some(placement);
                 if draft != previous {
                     let now = Instant::now();
                     if let Some(new_layer) = new_layer {
@@ -2506,8 +2603,41 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Axis, GUTTER, TickScale, View, cue_columns};
+    use super::{Axis, ClipPlacement, GUTTER, Project, TickScale, View, cue_columns};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn clip_edges_snap_across_lanes_and_keep_move_duration() {
+        let mut project = Project::default();
+        let id = project.add(1.0, 2.0, "Drag");
+        project.add(3.25, 4.25, "Target");
+        project.cues[1].layer = 1;
+        let axis = Axis::new(
+            View::default(),
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(200.0))),
+        );
+        let draft = |start, end| ClipPlacement {
+            start,
+            end,
+            layer: 0,
+            allowed: true,
+            new_layer: None,
+            snap: None,
+        };
+        let mut trim = draft(1.0, 3.2);
+        trim.snap_to_edges(&project, axis, id, 1, [1.0, 3.2]);
+        assert_eq!((trim.start, trim.end, trim.snap), (1.0, 3.25, Some(3.25)));
+        let mut moved = draft(2.2, 3.2);
+        moved.snap_to_edges(&project, axis, id, 0, [2.2, 3.2]);
+        assert_eq!(
+            (moved.start, moved.end, moved.snap),
+            (2.25, 3.25, Some(3.25))
+        );
+        project.add(3.24, 3.30, "Blocked on the destination lane");
+        let mut blocked = draft(1.0, 3.2);
+        blocked.snap_to_edges(&project, axis, id, 1, [1.0, 3.2]);
+        assert_eq!((blocked.end, blocked.snap), (3.24, Some(3.24)));
+    }
 
     #[test]
     fn zoom_keeps_the_pointer_time_when_playhead_has_room() {
