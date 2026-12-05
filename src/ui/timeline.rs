@@ -1451,7 +1451,7 @@ impl Editor {
         let p = palette(cx);
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
-        let time = self.displayed_playhead();
+        let time = self.timeline_position(self.time);
         let frames = self.project.frames.clone();
         let fps = self.project.fps;
         div()
@@ -1634,7 +1634,7 @@ impl Editor {
         });
         let editing_row = rename.as_ref().map(|(index, _, _)| *index);
         let view = self.view;
-        let time = self.displayed_playhead();
+        let time = self.timeline_position(self.time);
         let frames = self.project.frames.clone();
         let selected = project
             .cues

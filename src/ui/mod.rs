@@ -727,7 +727,20 @@ impl Editor {
 
     fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.clamp_restored_playhead = false;
-        self.set_time(time, media::Seek::Position, window, cx);
+        self.set_time(
+            self.timeline_position(time),
+            media::Seek::Position,
+            window,
+            cx,
+        );
+    }
+
+    fn timeline_position(&self, time: f64) -> f64 {
+        if self.has_video_preview() && !self.project.frames.starts().is_empty() {
+            self.project.frame_time(self.project.frame(time))
+        } else {
+            time
+        }
     }
 
     fn step_frame(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -765,7 +778,7 @@ impl Editor {
     }
 
     fn scrub_to(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let time = time.clamp(0.0, self.range_end());
+        let time = self.timeline_position(time.clamp(0.0, self.range_end()));
         if time == self.time {
             return;
         }
@@ -1425,13 +1438,6 @@ impl Editor {
                         self.time = time;
                         self.reveal_time();
                         self.inspector.sync(self.cue(), time, false, window, cx);
-                    } else if self.clock.is_none()
-                        && !self.scrubbing()
-                        && current.timing.contains(self.time)
-                    {
-                        self.time = current.timing.start;
-                        self.inspector
-                            .sync(self.cue(), self.time, false, window, cx);
                     }
                     frame = Some((current, upcoming));
                 }
@@ -2302,7 +2308,7 @@ impl Editor {
     fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let playing = self.clock.is_some();
-        let time = self.displayed_playhead();
+        let time = self.timeline_position(self.time);
         let duration = self.duration();
         let clock_width = px(timecode(duration, '.', 3).len() as f32 * 7.5);
         let frame_digits = self.project.frame(duration).max(99_999).ilog10() + 1;

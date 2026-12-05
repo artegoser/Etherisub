@@ -206,7 +206,7 @@ impl Editor {
         let renderer = audio.renderer.clone();
         let data = self.waveform.clone();
         let preview = data.clone();
-        let time = self.displayed_playhead();
+        let time = self.timeline_position(self.time);
         let selected = self.selected;
         let clips: Vec<_> = super::timeline::cues_in_view(&self.project, view)
             .into_iter()

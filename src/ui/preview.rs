@@ -516,13 +516,6 @@ impl Editor {
             .find(|frame| frame.timing.contains(self.time))
     }
 
-    pub(super) fn displayed_playhead(&self) -> f64 {
-        self.ass_preview
-            .borrow()
-            .presented_video()
-            .map_or(self.time, |video| video.time)
-    }
-
     pub(super) fn request_ass_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scrubbing = self.scrubbing();
         let timed = self.has_video_preview() && (scrubbing || self.clock.is_some());
