@@ -406,8 +406,7 @@ impl Input {
 
     fn video_loop(&mut self, control: &Control, target_frame: &Mutex<Option<Event>>) -> Result<()> {
         let mut reader = VideoReader::open(self, true)?;
-        let mut active: Option<VideoFrame> = None;
-        let mut next = VecDeque::new();
+        let mut frames = VideoFrames::default();
         let mut sequence = u64::MAX;
         let mut published = None;
         let mut converter = VideoConverter::default();
@@ -435,9 +434,21 @@ impl Input {
             };
             let current =
                 || !control.stopped() && control.request.lock().unwrap().epoch == request.epoch;
+            // Repeated steps can change the target while decoding the same
+            // stretch of video. Keep those frames for the newer request.
+            let useful = || {
+                if control.stopped() {
+                    return false;
+                }
+                let latest = control.request.lock().unwrap();
+                latest.epoch == request.epoch
+                    || (request.frame_step.is_some()
+                        && latest.frame_step.is_some()
+                        && latest.time == request.time)
+            };
             let result = (|| {
-                reader.position(&mut active, &mut next, time, request, current)?;
-                let Some(frame) = active.as_mut().filter(|_| current()) else {
+                reader.position(&mut frames, time, request, useful)?;
+                let Some(frame) = frames.active.as_mut().filter(|_| current()) else {
                     return Ok(None);
                 };
                 let pts = frame.pts;
@@ -449,17 +460,17 @@ impl Input {
                     || matches!(request.seek, Seek::CueStart))
                 .then_some(pts.max(0.0));
                 let start = pts.max(0.0);
-                let end = next.front().map_or(f64::INFINITY, |frame| frame.pts);
+                let end = frames.next.front().map_or(f64::INFINITY, |frame| frame.pts);
                 let current_frame = frame.preview(start, end, &mut converter)?;
                 let mut upcoming = Vec::new();
                 if request.playing {
-                    for index in 0..next.len() {
-                        let end = match next.get(index + 1) {
+                    for index in 0..frames.next.len() {
+                        let end = match frames.next.get(index + 1) {
                             Some(following) => following.pts,
                             None if reader.eof => f64::INFINITY,
                             None => break,
                         };
-                        let frame = &mut next[index];
+                        let frame = &mut frames.next[index];
                         upcoming.push(frame.preview(frame.pts, end, &mut converter)?);
                     }
                 }
@@ -470,10 +481,9 @@ impl Input {
                 Ok(None) => continue,
                 Err(error) if reader.hardware.is_none() => return Err(error),
                 Err(_) => {
+                    frames = VideoFrames::default();
                     reader = VideoReader::open(reader.input, false)?;
                     reader.seek(time)?;
-                    active = None;
-                    next.clear();
                     sequence = u64::MAX;
                     continue;
                 }
@@ -536,6 +546,41 @@ impl VideoFrame {
 
 const FRAME_TIME_EPSILON: f64 = 0.000_001;
 const MAX_PREVIEW_LOOKAHEAD: usize = 10;
+const MAX_PREVIEW_HISTORY: usize = 8;
+
+#[derive(Default)]
+struct VideoFrames {
+    previous: VecDeque<VideoFrame>,
+    active: Option<VideoFrame>,
+    next: VecDeque<VideoFrame>,
+}
+
+impl VideoFrames {
+    fn advance(&mut self, frame: VideoFrame) {
+        let pts = frame.pts;
+        if let Some(old) = self.active.replace(frame) {
+            if old.pts + FRAME_TIME_EPSILON < pts {
+                if self.previous.len() == MAX_PREVIEW_HISTORY {
+                    self.previous.pop_front();
+                }
+                self.previous.push_back(old);
+            } else if pts + FRAME_TIME_EPSILON < old.pts {
+                self.previous.clear();
+            }
+        }
+    }
+
+    fn rewind(&mut self, count: usize) {
+        for _ in 0..count {
+            let earlier = self.previous.pop_back().expect("enough buffered frames");
+            let later = self
+                .active
+                .replace(earlier)
+                .expect("current buffered frame");
+            self.next.push_front(later);
+        }
+    }
+}
 
 struct VideoReader<'a> {
     index: usize,
@@ -565,9 +610,12 @@ impl<'a> VideoReader<'a> {
             .then(|| attach_hardware(&mut context))
             .flatten();
         if hardware.is_some() {
-            // SAFETY: The unopened decoder may hold the current frame, the
-            // preview lookahead and one frame to establish the last timestamp.
-            unsafe { (*context.as_mut_ptr()).extra_hw_frames = MAX_PREVIEW_LOOKAHEAD as i32 + 2 };
+            // SAFETY: The unopened decoder has to accommodate both bounded
+            // preview queues, the current frame and one frame for its end time.
+            unsafe {
+                (*context.as_mut_ptr()).extra_hw_frames =
+                    (MAX_PREVIEW_LOOKAHEAD + MAX_PREVIEW_HISTORY + 2) as i32;
+            }
         }
         let decoder = match context.decoder().video() {
             Ok(decoder) => decoder,
@@ -595,48 +643,64 @@ impl<'a> VideoReader<'a> {
 
     fn position(
         &mut self,
-        active: &mut Option<VideoFrame>,
-        next: &mut VecDeque<VideoFrame>,
+        frames: &mut VideoFrames,
         time: f64,
         request: Request,
         current: impl Fn() -> bool,
     ) -> Result<()> {
-        if active
+        if frames
+            .active
+            .as_ref()
+            .is_some_and(|frame| time + FRAME_TIME_EPSILON < frame.pts)
+            && let Some(i) = frames
+                .previous
+                .iter()
+                .rposition(|frame| frame.pts <= time + FRAME_TIME_EPSILON)
+        {
+            frames.rewind(frames.previous.len() - i);
+        }
+        if frames
+            .active
             .as_ref()
             .is_some_and(|frame| time + FRAME_TIME_EPSILON < frame.pts || time > frame.pts + 0.75)
-            || (active.is_none() && time > 0.75)
+            || (frames.active.is_none() && time > 0.75)
         {
+            *frames = VideoFrames::default();
             self.seek(time)?;
-            *active = None;
-            next.clear();
         }
-        self.advance_to(active, next, time, &current)?;
+        self.advance_to(frames, time, &current)?;
         let step = request.frame_step.unwrap_or_else(|| {
             i32::from(
                 matches!(request.seek, Seek::CueStart)
-                    && active
+                    && frames
+                        .active
                         .as_ref()
                         .is_some_and(|frame| frame.pts + FRAME_TIME_EPSILON < time),
             )
         });
         if step < 0
             && current()
-            && let Some(frame) = active.as_ref()
+            && let Some(frame) = frames.active.as_ref()
             && frame.pts > 0.0
         {
-            let before =
-                self.previous_frame_time(frame.pts, step.unsigned_abs() as usize, &current)?;
-            if !current() {
-                *active = None;
-                next.clear();
-                return Ok(());
+            let count = step.unsigned_abs() as usize;
+            if count <= frames.previous.len() {
+                frames.rewind(count);
+            } else if count <= MAX_PREVIEW_HISTORY {
+                self.buffer_previous(frames, frame.pts, count, &current)?;
+            } else {
+                let time = frame.pts;
+                *frames = VideoFrames::default();
+                let before = self.previous_frame_time(time, count, &current)?;
+                if !current() {
+                    return Ok(());
+                }
+                self.seek(before)?;
+                self.advance_to(frames, before, &current)?;
             }
-            self.seek(before)?;
-            *active = None;
-            next.clear();
-            self.advance_to(active, next, before, &current)?;
         }
-        let steps = if active
+        let steps = if frames
+            .active
             .as_ref()
             .is_some_and(|frame| frame.pts > time + FRAME_TIME_EPSILON)
         {
@@ -646,18 +710,19 @@ impl<'a> VideoReader<'a> {
         };
         'frames: for _ in 0..steps {
             while current() {
-                let following = match next.pop_front() {
+                let following = match frames.next.pop_front() {
                     Some(frame) => Some(frame),
                     None => self.next()?,
                 };
                 let Some(frame) = following else {
                     break 'frames;
                 };
-                if active
+                if frames
+                    .active
                     .as_ref()
                     .is_none_or(|current| frame.pts > current.pts + FRAME_TIME_EPSILON)
                 {
-                    *active = Some(frame);
+                    frames.advance(frame);
                     break;
                 }
             }
@@ -669,35 +734,72 @@ impl<'a> VideoReader<'a> {
         } else {
             1
         };
-        while next.len() < ahead && current() {
+        while frames.next.len() < ahead && current() {
             let Some(frame) = self.next()? else { break };
-            next.push_back(frame);
+            frames.next.push_back(frame);
         }
         Ok(())
     }
 
     fn advance_to(
         &mut self,
-        active: &mut Option<VideoFrame>,
-        next: &mut VecDeque<VideoFrame>,
+        frames: &mut VideoFrames,
         time: f64,
         current: &impl Fn() -> bool,
     ) -> Result<()> {
         while current() {
-            if next.is_empty() {
+            if frames.next.is_empty() {
                 let Some(frame) = self.next()? else { break };
-                next.push_back(frame);
+                frames.next.push_back(frame);
             }
-            if next
-                .front()
-                .is_some_and(|frame| active.is_none() || frame.pts <= time + FRAME_TIME_EPSILON)
-            {
-                *active = next.pop_front();
+            if frames.next.front().is_some_and(|frame| {
+                frames.active.is_none() || frame.pts <= time + FRAME_TIME_EPSILON
+            }) {
+                let frame = frames.next.pop_front().unwrap();
+                frames.advance(frame);
             } else {
                 break;
             }
         }
         Ok(())
+    }
+
+    fn buffer_previous(
+        &mut self,
+        frames: &mut VideoFrames,
+        time: f64,
+        count: usize,
+        current: &impl Fn() -> bool,
+    ) -> Result<()> {
+        let mut window = 0.75;
+        loop {
+            let start = (time - window).max(0.0);
+            *frames = VideoFrames::default();
+            self.seek(start)?;
+            while current()
+                && let Some(frame) = self.next()?
+            {
+                if frame.pts >= time - FRAME_TIME_EPSILON {
+                    frames.next.push_back(frame);
+                    break;
+                }
+                frames.advance(frame);
+            }
+            if !current() {
+                return Ok(());
+            }
+            let earlier = frames.previous.len() + usize::from(frames.active.is_some());
+            if earlier >= count || start == 0.0 {
+                if frames.active.is_none() {
+                    frames.active = frames.next.pop_front();
+                } else {
+                    // The last frame before time already accounts for one step.
+                    frames.rewind(count.saturating_sub(1).min(frames.previous.len()));
+                }
+                return Ok(());
+            }
+            window *= 2.0;
+        }
     }
 
     fn previous_frame_time(
@@ -1469,6 +1571,33 @@ fn waveform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewinding_keeps_the_decoded_frames_in_playback_order() {
+        let frame = |pts| VideoFrame {
+            pts,
+            decoded: None,
+            image: None,
+        };
+        let mut frames = VideoFrames::default();
+        for pts in 0..=MAX_PREVIEW_HISTORY + 2 {
+            frames.advance(frame(pts as f64));
+        }
+        assert_eq!(frames.previous.len(), MAX_PREVIEW_HISTORY);
+        assert_eq!(frames.previous.front().unwrap().pts, 2.0);
+        let end = frames.active.as_ref().unwrap().pts;
+        frames.next.push_back(frame(end + 1.0));
+
+        frames.rewind(2);
+        assert_eq!(frames.active.as_ref().unwrap().pts, end - 2.0);
+        let next: Vec<_> = frames.next.iter().map(|frame| frame.pts).collect();
+        assert_eq!(next, [end - 1.0, end, end + 1.0]);
+
+        let following = frames.next.pop_front().unwrap();
+        frames.advance(following);
+        frames.rewind(1);
+        assert_eq!(frames.active.unwrap().pts, end - 2.0);
+    }
 
     #[test]
     fn preview_reuses_the_image_and_releases_the_decoded_frame() -> Result<()> {

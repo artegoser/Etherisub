@@ -615,7 +615,9 @@ impl Editor {
             let geometry = if pick && self.preview_tool == Tool::Split {
                 TextGeometry::All
             } else if pick && self.preview_tool == Tool::Select {
-                self.selected
+                self.inline_edit
+                    .as_ref()
+                    .map(|edit| edit.id)
                     .filter(|id| {
                         snapshot
                             .cues
