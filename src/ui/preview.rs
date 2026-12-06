@@ -709,27 +709,29 @@ impl Editor {
         let controls_left = gutter * 2.0 + tools_width;
         div()
             .size_full()
+            .relative()
             .flex()
-            .flex_col()
-            .children(self.text_toolbar(cx))
+            .child(self.preview_stage(controls_left, window, cx))
             .child(
                 div()
-                    .relative()
+                    .absolute()
+                    .left(gutter)
+                    .top(gutter)
+                    .bottom(gutter)
+                    .w(tools_width)
                     .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.preview_stage(controls_left, window, cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gutter)
-                            .top(gutter)
-                            .bottom(gutter)
-                            .w(tools_width)
-                            .flex()
-                            .items_start()
-                            .child(self.preview_toolbar(window, cx)),
-                    ),
+                    .items_start()
+                    .child(self.preview_toolbar(window, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(controls_left)
+                    .right(gutter)
+                    .top(gutter)
+                    .flex()
+                    .items_start()
+                    .child(self.text_toolbar(cx)),
             )
     }
 
@@ -1018,7 +1020,6 @@ impl Editor {
             )
             .when_some(inline, |preview, editor| preview.child(editor))
             .when(!empty && !loading, |preview| {
-                let preview = preview.child(self.preview_controls(cx));
                 let hint = if sampling_color {
                     Some("Click the video to sample a color · Esc to cancel")
                 } else {
@@ -1029,24 +1030,36 @@ impl Editor {
                             .map(|_| "Audio preview")
                     })
                 };
-                preview.when_some(hint, |preview, hint| {
-                    preview.child(
-                        div()
-                            .absolute()
-                            .bottom(px(8.0))
-                            .left(controls_left)
-                            .max_w(relative(0.82))
-                            .bg(rgb(p.panel))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .rounded(corners.compact)
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .text_size(px(11.0))
-                            .text_color(rgb(p.text))
-                            .child(hint),
-                    )
-                })
+                preview.child(
+                    div()
+                        .absolute()
+                        .bottom(px(8.0))
+                        .left(controls_left)
+                        .right(px(8.0))
+                        .flex()
+                        .items_end()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_start()
+                                .children(hint.map(|hint| {
+                                    div()
+                                        .bg(rgb(p.panel))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .rounded(corners.compact)
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(p.text))
+                                        .child(hint)
+                                })),
+                        )
+                        .child(self.preview_controls(cx)),
+                )
             })
             .when(empty || loading, |preview| {
                 preview.child(
@@ -1324,10 +1337,8 @@ impl Editor {
         let p = palette(cx);
         let padding = px(3.0);
         div()
-            .absolute()
-            .top(px(8.0))
-            .right(px(8.0))
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(3.0))
             .p(padding)

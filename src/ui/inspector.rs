@@ -10,7 +10,7 @@ use super::formatting::Section as FormatSection;
 use super::inspector_font::FontPicker;
 use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
-use super::selector::{Choice, Selector};
+use super::selector::{Choice, Selector, SelectorTrigger};
 use super::theme::{Palette, palette};
 use super::{Editor, IconLabel, MONO, button, button_label, icon, icon_button};
 use crate::formats::ass::{
@@ -1445,28 +1445,23 @@ impl Editor {
         }
     }
 
-    pub(super) fn text_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let cue = self.cue().filter(|cue| !ass_drawing::is_drawing(cue))?;
+    pub(super) fn text_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let cue = self.cue().filter(|cue| !ass_drawing::is_drawing(cue));
+        let enabled = cue.is_some();
         let p = palette(cx);
-        let toolbar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .flex_wrap()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .bg(rgb(p.panel))
-            .border_b_1()
-            .border_color(rgb(p.line));
         let emphasis =
             |style: Emphasis, active, field: fn(&mut Cue) -> &mut bool, cx: &mut Context<Self>| {
-                let active = self
-                    .inspector
-                    .selected_text(cue)
-                    .map_or(active, |selection| style.active(cue, selection.start));
-                choice_button(style.name().1, active, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                let active = cue
+                    .and_then(|cue| {
+                        self.inspector
+                            .selected_text(cue)
+                            .map(|selection| style.active(cue, selection.start))
+                    })
+                    .unwrap_or(active);
+                choice_button(style.name().1, active, cx)
+                    .disabled(!enabled)
+                    .when(!enabled, |button| button.opacity(0.55))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if this.has_selected_text() {
                             this.toggle_selected_emphasis(style, cx);
                         } else if matches!(style, Emphasis::Bold)
@@ -1483,15 +1478,15 @@ impl Editor {
                             *value = !*value;
                             this.note_change(cx);
                         }
-                    },
-                ))
+                    }))
             };
-        let id = cue.id;
-        let start = self
-            .inspector
-            .selected_text(cue)
-            .map_or(0, |range| range.start);
-        let weight = ass_inline::font_weight_at(cue, start);
+        let weight = cue.map(|cue| {
+            let at = self
+                .inspector
+                .selected_text(cue)
+                .map_or(0, |range| range.start);
+            ass_inline::font_weight_at(cue, at)
+        });
         let mut weights = [
             (100, "Thin"),
             (200, "Extra light"),
@@ -1505,78 +1500,141 @@ impl Editor {
         ]
         .map(|(value, label)| Choice::new(value, label))
         .to_vec();
-        if !(100..=900).contains(&weight) || !weight.is_multiple_of(100) {
+        if let Some(weight) = weight
+            && (!(100..=900).contains(&weight) || !weight.is_multiple_of(100))
+        {
             weights.push(Choice::new(weight, weight.to_string()));
         }
-        let alignment = cue_alignment(cue);
-        let horizontal = (alignment / 3) * 3;
+        let cue_id = cue.map(|cue| cue.id);
+        let alignment = cue.map(cue_alignment);
+        let horizontal = (alignment.unwrap_or(0) / 3) * 3;
         let group = || div().flex().flex_none().items_center().gap(px(6.0));
-        Some(
-            toolbar
-                .child(
-                    group()
-                        .child(
-                            div().w(px(180.0)).flex_none().child(
+        let slot = |width| div().w(px(width)).flex_none();
+        let disabled_field = |id, height| {
+            Button::new(id)
+                .small()
+                .outline()
+                .w_full()
+                .h(px(height))
+                .disabled(true)
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .max_w_full()
+            .gap(px(6.0))
+            .p(px(4.0))
+            .bg(rgb(p.panel))
+            .rounded(super::theme::radii(cx).control)
+            .border_1()
+            .border_color(rgb(p.line))
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(
+                group()
+                    .child(
+                        slot(180.0)
+                            .children(cue.map(|cue| {
                                 self.inspector
                                     .font
-                                    .view(self.inspector.font_family(cue), cx),
-                            ),
-                        )
-                        .child(
+                                    .view(self.inspector.font_family(cue), cx)
+                            }))
+                            .when(!enabled, |field| {
+                                field.child(SelectorTrigger::new(
+                                    disabled_field("inactive-font", 32.0),
+                                    "Font",
+                                    Palette { text: p.muted, ..p },
+                                ))
+                            }),
+                    )
+                    .child(
+                        slot(126.0).when(!enabled, |slot| slot.opacity(0.65)).child(
                             Selector::new(
                                 "subtitle-font-weight",
-                                "Regular",
+                                "Weight",
                                 cx.entity().downgrade(),
                                 move |weight, editor, _, cx| {
-                                    editor.set_font_weight(id, weight, cx);
+                                    if let Some(id) = cue_id {
+                                        editor.set_font_weight(id, weight, cx);
+                                    }
                                 },
                             )
                             .width(px(126.0))
                             .group("", weights)
-                            .selected(Some(weight))
-                            .disabled(cue.text.is_empty()),
-                        )
-                        .child(
-                            div().w(px(82.0)).flex_none().child(
+                            .selected(weight)
+                            .disabled(cue.is_none_or(|cue| cue.text.is_empty())),
+                        ),
+                    )
+                    .child(slot(82.0).when_else(
+                        enabled,
+                        |field| {
+                            field.child(
                                 self.numeric_field(
                                     Field::Value(Property::Size),
                                     "toolbar-font-size",
                                     cx,
                                 )
                                 .h(px(26.0)),
-                            ),
-                        ),
-                )
-                .child(div().flex().items_center().gap(px(4.0)).children([
-                    emphasis(Emphasis::Bold, weight >= 600, |cue| &mut cue.bold, cx),
-                    emphasis(Emphasis::Italic, cue.italic, |cue| &mut cue.italic, cx),
-                    emphasis(
-                        Emphasis::Underline,
-                        cue.underline,
-                        |cue| &mut cue.underline,
-                        cx,
-                    ),
-                    emphasis(Emphasis::Strike, cue.strike, |cue| &mut cue.strike, cx),
-                ]))
-                .child(
-                    group()
-                        .child(
-                            div()
-                                .w(px(92.0))
-                                .flex_none()
-                                .child(self.inspector.colors[0].clone()),
-                        )
-                        .child(self.alignment_buttons(
-                            alignment,
-                            [
-                                ("align-left", horizontal),
-                                ("align-center", horizontal + 1),
-                                ("align-right", horizontal + 2),
-                            ],
-                            cx,
-                        )),
+                            )
+                        },
+                        |field| {
+                            field.child(
+                                disabled_field("inactive-font-size", 26.0)
+                                    .child(button_label("Size", p.muted)),
+                            )
+                        },
+                    )),
+            )
+            .child(div().flex().items_center().gap(px(4.0)).children([
+                emphasis(
+                    Emphasis::Bold,
+                    weight.is_some_and(|weight| weight >= 600),
+                    |cue| &mut cue.bold,
+                    cx,
                 ),
-        )
+                emphasis(
+                    Emphasis::Italic,
+                    cue.is_some_and(|cue| cue.italic),
+                    |cue| &mut cue.italic,
+                    cx,
+                ),
+                emphasis(
+                    Emphasis::Underline,
+                    cue.is_some_and(|cue| cue.underline),
+                    |cue| &mut cue.underline,
+                    cx,
+                ),
+                emphasis(
+                    Emphasis::Strike,
+                    cue.is_some_and(|cue| cue.strike),
+                    |cue| &mut cue.strike,
+                    cx,
+                ),
+            ]))
+            .child(
+                group()
+                    .child(slot(92.0).when_else(
+                        enabled,
+                        |field| field.child(self.inspector.colors[0].clone()),
+                        |field| {
+                            field.child(
+                                disabled_field("inactive-fill", 26.0)
+                                    .child(button_label("Fill", p.muted)),
+                            )
+                        },
+                    ))
+                    .child(self.alignment_buttons(
+                        alignment,
+                        [
+                            ("align-left", horizontal),
+                            ("align-center", horizontal + 1),
+                            ("align-right", horizontal + 2),
+                        ],
+                        cx,
+                    )),
+            )
     }
 
     fn appearance_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
@@ -1675,7 +1733,7 @@ impl Editor {
                     p,
                 )
                 .child(self.alignment_buttons(
-                    alignment,
+                    Some(alignment),
                     [
                         ("align-left", horizontal),
                         ("align-center", horizontal + 1),
@@ -1686,7 +1744,7 @@ impl Editor {
             )
             .child(
                 choice_row("Vertical anchor", p).child(self.alignment_buttons(
-                    alignment,
+                    Some(alignment),
                     [
                         ("layout-align-top", vertical + 6),
                         ("layout-align-middle", vertical + 3),
@@ -1763,7 +1821,6 @@ impl Editor {
                             ))
                         })
                         .when(!vector, |form| {
-                            use super::selector::{Choice, Selector};
                             let id = cue.id;
                             form.child(field_label("Wrapping", p)).child(
                                 Selector::new(
@@ -1890,7 +1947,7 @@ impl Editor {
 
     fn alignment_buttons(
         &self,
-        alignment: u8,
+        alignment: Option<u8>,
         choices: [(&'static str, u8); 3],
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1898,8 +1955,10 @@ impl Editor {
             .flex()
             .gap(px(4.0))
             .children(choices.map(|(glyph, value)| {
-                choice_button(glyph, alignment == value, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                choice_button(glyph, alignment == Some(value), cx)
+                    .disabled(alignment.is_none())
+                    .when(alignment.is_none(), |button| button.opacity(0.55))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(cue) = this.cue_mut() {
                             cue.layout.alignment = value + 1;
                             for change in cue
@@ -1914,8 +1973,7 @@ impl Editor {
                             }
                             this.note_change(cx);
                         }
-                    },
-                ))
+                    }))
             }))
     }
 
