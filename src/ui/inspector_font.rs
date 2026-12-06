@@ -83,13 +83,14 @@ impl FontPicker {
             || self.open && self.list.focus_handle(cx).contains_focused(window, cx)
     }
 
-    pub(super) fn view(&self, family: &str, cx: &mut Context<Editor>) -> Popover {
+    pub(super) fn view(&self, family: &str, height: Pixels, cx: &mut Context<Editor>) -> Popover {
         let p = palette(cx);
         let list = self.list.clone();
         let trigger = SelectorTrigger::new(
             Button::new("font-family")
+                .small()
                 .w_full()
-                .h(px(32.0))
+                .h(height)
                 .outline()
                 .track_focus(&self.focus)
                 .on_click(cx.listener(|editor, event, window, cx| {

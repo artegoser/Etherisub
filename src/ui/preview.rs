@@ -727,10 +727,11 @@ impl Editor {
                 div()
                     .absolute()
                     .left(controls_left)
-                    .right(gutter)
+                    .right(controls_left)
                     .top(gutter)
                     .flex()
                     .items_start()
+                    .justify_center()
                     .child(self.text_toolbar(cx)),
             )
     }

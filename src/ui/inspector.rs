@@ -12,7 +12,7 @@ use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::selector::{Choice, Selector, SelectorTrigger};
 use super::theme::{Palette, palette};
-use super::{Editor, IconLabel, MONO, button, button_label, icon, icon_button};
+use super::{Editor, IconLabel, MONO, button, button_base, button_label, icon, icon_button};
 use crate::formats::ass::{
     drawing as ass_drawing,
     inline::{self as ass_inline, Emphasis},
@@ -25,6 +25,7 @@ const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
 const VALUE_WIDTH: f32 = 92.0;
 const KEY_BUTTON_WIDTH: f32 = 20.0;
+const TOOLBAR_CONTROL_HEIGHT: Pixels = px(26.0);
 
 actions!(inspector, [FocusNextField, FocusPreviousField]);
 
@@ -1458,7 +1459,7 @@ impl Editor {
                             .map(|selection| style.active(cue, selection.start))
                     })
                     .unwrap_or(active);
-                choice_button(style.name().1, active, cx)
+                toolbar_choice_button(style.name().1, active, cx)
                     .disabled(!enabled)
                     .when(!enabled, |button| button.opacity(0.55))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1510,47 +1511,48 @@ impl Editor {
         let horizontal = (alignment.unwrap_or(0) / 3) * 3;
         let group = || div().flex().flex_none().items_center().gap(px(6.0));
         let slot = |width| div().w(px(width)).flex_none();
-        let disabled_field = |id, height| {
+        let disabled_field = |id| {
             Button::new(id)
                 .small()
                 .outline()
                 .w_full()
-                .h(px(height))
+                .h(TOOLBAR_CONTROL_HEIGHT)
                 .disabled(true)
         };
 
         div()
             .flex()
             .items_center()
+            .justify_center()
             .flex_wrap()
             .max_w_full()
             .gap(px(6.0))
-            .p(px(4.0))
+            .p(px(5.0))
             .bg(rgb(p.panel))
             .rounded(super::theme::radii(cx).control)
-            .border_1()
-            .border_color(rgb(p.line))
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 group()
                     .child(
-                        slot(180.0)
+                        slot(164.0)
                             .children(cue.map(|cue| {
-                                self.inspector
-                                    .font
-                                    .view(self.inspector.font_family(cue), cx)
+                                self.inspector.font.view(
+                                    self.inspector.font_family(cue),
+                                    TOOLBAR_CONTROL_HEIGHT,
+                                    cx,
+                                )
                             }))
                             .when(!enabled, |field| {
                                 field.child(SelectorTrigger::new(
-                                    disabled_field("inactive-font", 32.0),
+                                    disabled_field("inactive-font"),
                                     "Font",
                                     Palette { text: p.muted, ..p },
                                 ))
                             }),
                     )
                     .child(
-                        slot(126.0).when(!enabled, |slot| slot.opacity(0.65)).child(
+                        slot(116.0).when(!enabled, |slot| slot.opacity(0.65)).child(
                             Selector::new(
                                 "subtitle-font-weight",
                                 "Weight",
@@ -1561,7 +1563,8 @@ impl Editor {
                                     }
                                 },
                             )
-                            .width(px(126.0))
+                            .width(px(116.0))
+                            .height(TOOLBAR_CONTROL_HEIGHT)
                             .group("", weights)
                             .selected(weight)
                             .disabled(cue.is_none_or(|cue| cue.text.is_empty())),
@@ -1576,12 +1579,12 @@ impl Editor {
                                     "toolbar-font-size",
                                     cx,
                                 )
-                                .h(px(26.0)),
+                                .h(TOOLBAR_CONTROL_HEIGHT),
                             )
                         },
                         |field| {
                             field.child(
-                                disabled_field("inactive-font-size", 26.0)
+                                disabled_field("inactive-font-size")
                                     .child(button_label("Size", p.muted)),
                             )
                         },
@@ -1620,7 +1623,7 @@ impl Editor {
                         |field| field.child(self.inspector.colors[0].clone()),
                         |field| {
                             field.child(
-                                disabled_field("inactive-fill", 26.0)
+                                disabled_field("inactive-fill")
                                     .child(button_label("Fill", p.muted)),
                             )
                         },
@@ -1632,6 +1635,7 @@ impl Editor {
                             ("align-center", horizontal + 1),
                             ("align-right", horizontal + 2),
                         ],
+                        toolbar_choice_button,
                         cx,
                     )),
             )
@@ -1739,6 +1743,7 @@ impl Editor {
                         ("align-center", horizontal + 1),
                         ("align-right", horizontal + 2),
                     ],
+                    choice_button,
                     cx,
                 )),
             )
@@ -1750,6 +1755,7 @@ impl Editor {
                         ("layout-align-middle", vertical + 3),
                         ("layout-align-bottom", vertical),
                     ],
+                    choice_button,
                     cx,
                 )),
             )
@@ -1949,13 +1955,14 @@ impl Editor {
         &self,
         alignment: Option<u8>,
         choices: [(&'static str, u8); 3],
+        make_button: fn(&'static str, bool, &App) -> Button,
         cx: &mut Context<Self>,
     ) -> Div {
         div()
             .flex()
             .gap(px(4.0))
             .children(choices.map(|(glyph, value)| {
-                choice_button(glyph, alignment == Some(value), cx)
+                make_button(glyph, alignment == Some(value), cx)
                     .disabled(alignment.is_none())
                     .when(alignment.is_none(), |button| button.opacity(0.55))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2235,6 +2242,14 @@ fn choice_button(glyph: &'static str, active: bool, cx: &App) -> Button {
                 .hover(rgb(if active { p.selected_hover() } else { p.field }).into())
                 .active(rgb(p.selected_hover()).into()),
         )
+        .icon(icon(glyph).text_color(rgb(foreground)))
+}
+
+fn toolbar_choice_button(glyph: &'static str, active: bool, cx: &App) -> Button {
+    let p = palette(cx);
+    let foreground = if active { p.accent_text() } else { p.text };
+    button_base(glyph, active, p, foreground, cx)
+        .size(TOOLBAR_CONTROL_HEIGHT)
         .icon(icon(glyph).text_color(rgb(foreground)))
 }
 
