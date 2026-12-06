@@ -721,6 +721,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resizing_a_manual_ass_caption_wraps_inside_its_box() -> Result<()> {
+        let Ok(mut renderer) = Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let fixture = tempfile::Builder::new().suffix(".ass").tempfile()?;
+        let text = "The subtitle should wrap within this edited box.";
+        std::fs::write(
+            fixture.path(),
+            format!(
+                concat!(
+                    "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 400\n",
+                    "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+                    "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,30,30,0,,",
+                    "{{\\an7\\pos(120,125)\\fs24\\q2}}{}\n",
+                ),
+                text,
+            ),
+        )?;
+        let (mut project, _) = formats::read(fixture.path())?;
+        renderer.render(&project, 1.0, (640, 400))?;
+        let original = renderer.overlay().context("Render manual subtitle")?;
+        assert_eq!(original.ink_bands.len(), 1);
+        assert!(original.width > 220);
+
+        let default_wrap = project.rendering.wrapping;
+        let cue = &mut project.cues[0];
+        cue.resize_wrap(
+            1.0,
+            220.0 / 640.0,
+            cue.wrap_center(1.0),
+            false,
+            default_wrap,
+        );
+        assert_eq!(cue.text, text);
+        renderer.render(&project, 1.0, (640, 400))?;
+        let wrapped = renderer.overlay().context("Render resized subtitle")?;
+        assert!(wrapped.ink_bands.len() >= 2);
+        assert!(
+            wrapped.width <= 222,
+            "wrapped subtitle width: {}",
+            wrapped.width
+        );
+        Ok(())
+    }
+
+    #[test]
     fn export_coverage_skips_gaps_between_distant_bitmaps() {
         let visible = [255, 128, 0, 64];
         let bitmap = |x, y, color, next| Image {

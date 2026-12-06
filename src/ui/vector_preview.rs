@@ -593,6 +593,7 @@ impl Editor {
         ];
         let editing_mask = self.preview_tool == Tool::EditMask;
         let editing_path = self.preview_tool == Tool::EditPath;
+        let on_frame = frame.contains(&at);
         let hit = if editing_mask {
             self.cue()
                 .filter(|cue| cue.contains(self.time))
@@ -619,7 +620,9 @@ impl Editor {
             self.project
                 .cues
                 .iter()
-                .filter(|cue| cue.contains(self.time))
+                .filter(|cue| {
+                    cue.contains(self.time) && (on_frame || Some(cue.id) == self.selected)
+                })
                 .flat_map(|cue| Shape::all(cue, frame, script, self.time))
                 .filter_map(|shape| {
                     let handle = (Some(shape.id) == self.selected)

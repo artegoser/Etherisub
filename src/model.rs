@@ -582,7 +582,10 @@ impl AssEvent {
             Underline => cue.underline != base.underline,
             Strike => cue.strike != base.strike,
             Alignment => cue.layout.alignment != base.layout.alignment,
-            Wrap => cue.layout.wrap != base.layout.wrap,
+            Wrap => {
+                cue.layout.wrap != base.layout.wrap
+                    || cue.layout.wrap_from_project != base.layout.wrap_from_project
+            }
             BorderStyle => cue.layout.border_style != base.layout.border_style,
             InverseClip => cue.layout.inverse_clip != base.layout.inverse_clip,
         }
@@ -815,7 +818,52 @@ impl Cue {
             + self.sample(Property::Width, time) * (0.5 - horizontal_anchor(self.layout.alignment))
     }
 
-    pub fn resize_wrap(&mut self, time: f64, width: f64, center: f64, auto_key: bool) {
+    pub(crate) fn wrapping(&self, project_wrap: Option<u8>) -> u8 {
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+            .filter_map(|change| match change {
+                formatting::Change::Wrapping(mode) => Some(*mode),
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| {
+                if self.layout.wrap_from_project {
+                    project_wrap.unwrap_or(1)
+                } else {
+                    self.layout.wrap
+                }
+            })
+    }
+
+    pub fn resize_wrap(
+        &mut self,
+        time: f64,
+        width: f64,
+        center: f64,
+        auto_key: bool,
+        project_wrap: Option<u8>,
+    ) {
+        let manual_wrapping = if self.layout.wrap_from_project {
+            project_wrap == Some(2)
+        } else {
+            self.layout.wrap == 2
+        };
+        if manual_wrapping {
+            self.layout.wrap = 1;
+            self.layout.wrap_from_project = false;
+        }
+        for change in self
+            .layout
+            .formatting
+            .iter_mut()
+            .flat_map(|block| &mut block.changes)
+        {
+            if let formatting::Change::Wrapping(mode @ 2) = change {
+                *mode = 1;
+            }
+        }
         let width = Property::Width.clamp(width);
         self.move_property(Property::Width, time, width, auto_key);
         let anchor = horizontal_anchor(self.layout.alignment);
@@ -1151,7 +1199,7 @@ mod tests {
             let mut cue = Cue::new(1, 0.0, 2.0, "Centered resizing");
             cue.layout.alignment = alignment;
             let center = cue.wrap_center(0.0);
-            cue.resize_wrap(0.0, 0.45, center, false);
+            cue.resize_wrap(0.0, 0.45, center, false, None);
             assert!((cue.wrap_center(0.0) - center).abs() < 1e-10);
             assert_eq!(cue.sample(Property::Width, 0.0), 0.45);
         }

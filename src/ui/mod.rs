@@ -1036,6 +1036,7 @@ impl Editor {
     fn set_value(&mut self, property: Property, value: f64, cx: &mut Context<Self>) {
         let time = self.property_edit_time(property);
         let auto_key = self.auto_key;
+        let project_wrap = self.project.rendering.wrapping;
         let value = property.clamp(value);
         if let Some(cue) = self.cue_mut()
             && ((cue.sample(property, time) - value).abs() > f64::EPSILON || auto_key)
@@ -1046,7 +1047,7 @@ impl Editor {
                 cue.layout.automatic_placement = Some(false);
             }
             if property == Property::Width {
-                cue.resize_wrap(time, value, cue.wrap_center(time), auto_key);
+                cue.resize_wrap(time, value, cue.wrap_center(time), auto_key, project_wrap);
             } else {
                 cue.set_value(property, time, value, auto_key);
             }

@@ -53,11 +53,7 @@ impl<'a> CueCheck<'a> {
         let Some(first) = candidates.next() else {
             return false;
         };
-        let wrap = if cue.layout.wrap_from_project {
-            self.render.sample.rendering.wrapping.unwrap_or(1)
-        } else {
-            cue.layout.wrap
-        };
+        let wrap = cue.wrapping(self.render.sample.rendering.wrapping);
         if wrap == 2 {
             return true;
         }

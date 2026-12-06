@@ -328,11 +328,7 @@ impl Caption {
             underline: cue.underline,
             strike: cue.strike,
             alignment: cue.canvas_alignment(),
-            wrap: if cue.layout.wrap_from_project {
-                project.rendering.wrapping.unwrap_or(1)
-            } else {
-                cue.layout.wrap
-            },
+            wrap: cue.wrapping(project.rendering.wrapping),
         }
     }
 }
@@ -914,12 +910,11 @@ impl Editor {
                         });
                         let rotation = (|| {
                             let mut handle = rotate_handle?.into_any_element();
-                            let visible = frame.intersect(&bounds);
                             let (edge, center) = controls
-                                .and_then(|selection| rotation_grip(selection, visible))
+                                .and_then(|selection| rotation_grip(selection, bounds))
                                 .or_else(|| {
                                     shapes.iter().find_map(|shape| {
-                                        shape_rotation_grip(shape.transform_corners(), visible)
+                                        shape_rotation_grip(shape.transform_corners(), bounds)
                                     })
                                 })?;
                             let available = AvailableSpace::Definite(ROTATION_HIT_SIZE);
@@ -990,24 +985,6 @@ impl Editor {
                                     caption.paint(window, cx);
                                 }
                             }
-                            if !editing_mask && let Some(controls) = controls {
-                                Shaped::controls(
-                                    controls,
-                                    selected == edit_id,
-                                    p.accent_text(),
-                                    window,
-                                );
-                            }
-                            if let Some((edge, center)) = rotation {
-                                line(window, edge, center, p.accent_text(), 1.0);
-                            }
-                            for shape in &shapes {
-                                if editing_mask {
-                                    shape.paint(window, p.playhead, ShapeControls::Mask);
-                                } else {
-                                    shape.paint(window, p.accent_text(), shape_controls);
-                                }
-                            }
                             if let Some(draft) = draft.as_ref() {
                                 draft.paint(frame, p.accent_text(), window);
                             }
@@ -1017,6 +994,24 @@ impl Editor {
                                 line(window, split.caret, bottom, p.playhead, 2.0);
                             }
                         });
+                        if !editing_mask && let Some(controls) = controls {
+                            Shaped::controls(
+                                controls,
+                                selected == edit_id,
+                                p.accent_text(),
+                                window,
+                            );
+                        }
+                        if let Some((edge, center)) = rotation {
+                            line(window, edge, center, p.accent_text(), 1.0);
+                        }
+                        for shape in &shapes {
+                            if editing_mask {
+                                shape.paint(window, p.playhead, ShapeControls::Mask);
+                            } else {
+                                shape.paint(window, p.accent_text(), shape_controls);
+                            }
+                        }
                     },
                 )
                 .size_full(),
@@ -1695,7 +1690,17 @@ impl Editor {
             return;
         }
         let frame = self.preview_bounds.get();
-        if !contains(frame, event.position) {
+        let on_frame = contains(frame, event.position);
+        let can_use_controls = self.selected.is_some()
+            && !self.loading
+            && !self.waiting_picture
+            && self.clock.is_none()
+            && !self.scrubbing()
+            && matches!(
+                self.preview_tool,
+                Tool::Select | Tool::EditPath | Tool::EditMask
+            );
+        if !on_frame && !can_use_controls {
             if self.preview_tool == Tool::Select {
                 self.finish_inline(false, window, cx);
                 self.focus.focus(window);
@@ -1724,7 +1729,7 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        let picked = if self.preview_tool == Tool::Select {
+        let picked = if on_frame && self.preview_tool == Tool::Select {
             self.ass_preview
                 .borrow()
                 .pick(frame, event.position, self.preview_sync())
@@ -1739,7 +1744,7 @@ impl Editor {
             .project
             .cues
             .iter()
-            .filter(|cue| cue.contains(self.time))
+            .filter(|cue| cue.contains(self.time) && (on_frame || Some(cue.id) == self.selected))
             .filter(|cue| !ass_drawing::is_drawing(cue))
             .filter_map(|cue| {
                 let caption = Caption::new(cue, self.time, &self.project);
@@ -1751,13 +1756,14 @@ impl Editor {
                 let bounds =
                     ink.map_or(shape.bounds, |ink| ink.controls(shape.bounds, shape.height));
                 let position = event.position;
-                let on_text = picked == Some(cue.id)
-                    || (picked.is_none()
-                        && ink.is_some_and(|ink| {
-                            ink.bands
-                                .iter()
-                                .any(|band| band.dilate(px(4.0)).contains(&position))
-                        }));
+                let on_text = on_frame
+                    && (picked == Some(cue.id)
+                        || (picked.is_none()
+                            && ink.is_some_and(|ink| {
+                                ink.bands
+                                    .iter()
+                                    .any(|band| band.dilate(px(4.0)).contains(&position))
+                            })));
                 let edge = if !on_text && (position.y - bounds.center().y).abs() <= px(12.0) {
                     if (position.x - bounds.left()).abs() <= px(9.0) {
                         -1
@@ -1789,7 +1795,7 @@ impl Editor {
                 self.toggle_play(window, cx);
             }
             self.select(caption.id, false, window, cx);
-            if event.click_count > 1 && edge == 0 {
+            if on_frame && event.click_count > 1 && edge == 0 {
                 self.begin_inline(caption.id, false, Some(event.position), window, cx);
                 cx.stop_propagation();
                 return;
@@ -1929,7 +1935,7 @@ impl Editor {
         };
         let delta = drag.delta(point, window.modifiers().shift);
         let previous = std::mem::replace(&mut drag.last_delta, delta);
-        if delta == previous {
+        if delta == previous || (drag.edge != 0 && delta.x == previous.x) {
             return;
         }
         let dx = f64::from(f32::from(delta.x)) / f64::from(f32::from(drag.frame.size.width));
@@ -2007,6 +2013,7 @@ impl Editor {
                 drag.width + 2.0 * dx * f64::from(drag.edge),
                 drag.wrap_center,
                 auto_key,
+                self.project.rendering.wrapping,
             );
         }
         self.note_change(cx);
