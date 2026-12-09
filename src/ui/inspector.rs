@@ -48,9 +48,17 @@ pub(super) enum Field {
     ShapeHeight,
     ShapeBaseline,
     Value(Property),
+    ToolbarSize,
 }
 
 impl Field {
+    fn model_field(self) -> Self {
+        match self {
+            Self::ToolbarSize => Self::Value(Property::Size),
+            field => field,
+        }
+    }
+
     fn shape_axis(self) -> usize {
         usize::from(self == Self::ShapeHeight)
     }
@@ -72,7 +80,7 @@ impl Field {
                 },
             });
         }
-        let Self::Value(property) = self else {
+        let Self::Value(property) = self.model_field() else {
             return (self == Self::Layer).then_some(number_input::NumberFormat {
                 unit: "",
                 scale: 1.0,
@@ -189,6 +197,7 @@ impl Inspector {
             Field::ShapeWidth,
             Field::ShapeHeight,
             Field::ShapeBaseline,
+            Field::ToolbarSize,
         ]
         .into_iter()
         .chain(
@@ -396,7 +405,7 @@ impl Inspector {
     }
 
     fn number_at(&self, field: Field, cue: &Cue, time: f64) -> f64 {
-        match field {
+        match field.model_field() {
             Field::Value(property) => self.value_at(cue, property, time).scalar(),
             _ => field.number(cue, time),
         }
@@ -646,7 +655,7 @@ impl Editor {
         if !self
             .cue()
             .is_some_and(|cue| self.inspector.selected_text(cue).is_some())
-            && let Field::Value(property) = field
+            && let Field::Value(property) = field.model_field()
         {
             self.choose_property(property, cx);
         }
@@ -672,7 +681,7 @@ impl Editor {
         let Some(((field, _), value)) = drag.advance(delta) else {
             return false;
         };
-        match field {
+        match field.model_field() {
             Field::Value(property) => self.set_inspector_value(property, value, cx),
             Field::Layer => self.set_layer(value.round() as i32, cx),
             Field::ShapeWidth | Field::ShapeHeight | Field::ShapeBaseline => {
@@ -686,9 +695,15 @@ impl Editor {
                 window,
                 cx,
             );
-            if field == Field::Value(Property::Width) {
-                self.inspector.number(Field::Value(Property::X)).sync(
-                    cue.sample(Property::X, self.time),
+            let linked = match field {
+                Field::Value(Property::Width) => Some(Field::Value(Property::X)),
+                Field::Value(Property::Size) => Some(Field::ToolbarSize),
+                Field::ToolbarSize => Some(Field::Value(Property::Size)),
+                _ => None,
+            };
+            if let Some(linked) = linked {
+                self.inspector.number(linked).sync(
+                    self.inspector.number_at(linked, cue, self.time),
                     window,
                     cx,
                 );
@@ -752,7 +767,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reject = match field {
+        let reject = match field.model_field() {
             Field::Start | Field::End => {
                 let time = parse_time(value);
                 if let Some(cue) = self.cue() {
@@ -791,7 +806,7 @@ impl Editor {
             | Field::ShapeBaseline => {
                 let format = self.inspector.number(field).format;
                 if let Some(value) = format.parse(value) {
-                    match field {
+                    match field.model_field() {
                         Field::Layer if value == format.clamp(value) => {
                             self.set_layer(value as i32, cx)
                         }
@@ -825,6 +840,7 @@ impl Editor {
                 }
             }
             Field::Text => false,
+            Field::ToolbarSize => unreachable!(),
         };
         if reject {
             self.report(
@@ -1574,12 +1590,8 @@ impl Editor {
                         enabled,
                         |field| {
                             field.child(
-                                self.numeric_field(
-                                    Field::Value(Property::Size),
-                                    "toolbar-font-size",
-                                    cx,
-                                )
-                                .h(TOOLBAR_CONTROL_HEIGHT),
+                                self.numeric_field(Field::ToolbarSize, "toolbar-font-size", cx)
+                                    .h(TOOLBAR_CONTROL_HEIGHT),
                             )
                         },
                         |field| {
@@ -2051,23 +2063,13 @@ impl Editor {
                 .disabled(!enabled)
                 .tooltip(label)
         };
-        let in_toolbar = !ass_drawing::is_drawing(cue)
-            && matches!(property, Property::Size | Property::FillColor);
+        let in_toolbar = !ass_drawing::is_drawing(cue) && property == Property::FillColor;
         let input = if in_toolbar {
-            let value = self.inspector.value_at(cue, property, self.time);
-            let value = if property.is_color() {
-                let [r, g, b] = value.rgb();
-                format!("#{r:02X}{g:02X}{b:02X}")
-            } else {
-                self.inspector
-                    .number(Field::Value(property))
-                    .format
-                    .format(value.scalar())
-            };
+            let [r, g, b] = self.inspector.value_at(cue, property, self.time).rgb();
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(p.muted))
-                .child(value)
+                .child(format!("#{r:02X}{g:02X}{b:02X}"))
                 .into_any_element()
         } else if let Some(index) = Property::COLORS.iter().position(|&p| p == property) {
             self.inspector.colors[index].clone().into_any_element()
