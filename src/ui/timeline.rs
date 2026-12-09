@@ -565,16 +565,6 @@ impl ClipPlacement {
             };
             (project.frame_time(first), project.frame_time(last))
         };
-        if edge == 0
-            && let Some(other) = project.cue_layer_swap(id, self.layer, self.start, self.end)
-        {
-            if project.cue_layer_swap(id, self.layer, start, end) == Some(other) {
-                (self.start, self.end) = (start, end);
-            }
-            self.allowed = true;
-            self.swap_cue = Some(other);
-            return;
-        }
         // Compare unsnapped pointer positions so nearby edges remain reachable.
         if snap && raw_delta.abs() > 1e-8 {
             self.snap_to_edges(
@@ -584,6 +574,16 @@ impl ClipPlacement {
                 edge,
                 [start + raw_delta, end + raw_delta],
             );
+        }
+        if edge == 0
+            && let Some(other) = project.cue_layer_swap(id, self.layer, self.start, self.end)
+        {
+            if project.cue_layer_swap(id, self.layer, start, end) == Some(other) {
+                (self.start, self.end) = (start, end);
+            }
+            self.allowed = true;
+            self.swap_cue = Some(other);
+            return;
         }
         self.allowed = project.can_place_cue(id, self.layer, self.start, self.end);
     }
@@ -3054,6 +3054,35 @@ mod tests {
         let mut blocked = draft(1.0, 3.2);
         blocked.snap_to_edges(&project, axis, id, 1, [1.0, 3.2]);
         assert_eq!((blocked.end, blocked.snap), (3.24, Some(3.24)));
+    }
+
+    #[test]
+    fn clip_snaps_beside_a_cue_before_considering_a_layer_swap() {
+        let mut project = Project::default();
+        let id = project.add(1.0, 2.0, "Drag");
+        project.add_layer_cue(3.0, 4.0, "Destination", 1);
+        let axis = Axis::new(
+            View::default(),
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(200.0))),
+        );
+        let original = ClipPlacement {
+            start: 1.0,
+            end: 2.0,
+            layer: 1,
+            allowed: true,
+            swap_cue: None,
+            new_layer: None,
+            snap: None,
+        };
+        let mut moved = original;
+        moved.retime(&project, axis, id, 0, 1.04, true);
+        assert_eq!((moved.start, moved.end, moved.snap), (2.0, 3.0, Some(3.0)));
+        assert_eq!(moved.swap_cue, None);
+
+        let mut free = original;
+        free.retime(&project, axis, id, 0, 1.04, false);
+        assert_eq!(free.snap, None);
+        assert!(free.swap_cue.is_some());
     }
 
     #[test]

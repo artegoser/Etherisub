@@ -311,8 +311,7 @@ fn clip_move(
 
     if snap && raw.abs() > 1e-8 {
         let tolerance = (super::CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
-        let mut closest = tolerance;
-        let mut target = None;
+        let mut targets = Vec::new();
         for other in project.cues.iter().filter(|cue| !ids.contains(&cue.id)) {
             for edge in [other.start, other.end] {
                 if !(axis.view.start..=axis.view.end()).contains(&edge) {
@@ -322,18 +321,20 @@ fn clip_move(
                     for moved_edge in [cue.start, cue.end] {
                         let distance = (edge - (moved_edge + raw)).abs();
                         let align = timing.units(edge) - timing.units(moved_edge);
-                        if distance < closest && align >= minimum {
-                            closest = distance;
-                            target = Some((align, edge));
+                        if distance < tolerance && align >= minimum {
+                            targets.push((distance, align, edge));
                         }
                     }
                 }
             }
         }
-        if let Some((aligned, edge)) = target {
+        if !targets.is_empty() {
+            targets.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut scene = project.clone();
-            if scene.place_cues(&placements(aligned)).is_ok() {
-                return (Some(scene), false, Some(edge));
+            for (_, aligned, edge) in targets {
+                if scene.place_cues(&placements(aligned)).is_ok() {
+                    return (Some(scene), false, Some(edge));
+                }
             }
         }
     }
@@ -587,5 +588,29 @@ mod tests {
         let (moved, blocked, _) = clip_move(&project, &ids, first, axis, 0, group, 2.0, false);
         assert!(blocked && moved.is_none());
         assert_eq!((project.cues[0].start, project.cues[1].start), (1.0, 2.0));
+    }
+
+    #[test]
+    fn clip_group_snaps_to_the_nearest_edge_that_fits() {
+        let mut project = Project::default();
+        let first = project.add(1.0, 2.0, "One");
+        let second = project.add(2.0, 3.0, "Two");
+        project.add(4.0, 5.0, "Destination");
+        project.add_layer_cue(3.8, 4.02, "Closer edge on another layer", 1);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(100.0)));
+        let axis = Axis::new(super::super::View::default(), bounds);
+        let group = GroupDrag {
+            target: DragTarget::Clips(first),
+            press: bounds.origin,
+            mouse_time: 1.0,
+            row: 0,
+            active: true,
+        };
+        let ids = BTreeSet::from([first, second]);
+
+        let (moved, blocked, snap) = clip_move(&project, &ids, first, axis, 0, group, 1.02, true);
+        assert_eq!((blocked, snap), (false, Some(4.0)));
+        let moved = moved.unwrap();
+        assert_eq!((moved.cues[0].start, moved.cues[1].end), (2.0, 4.0));
     }
 }
