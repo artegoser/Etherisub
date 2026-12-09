@@ -557,11 +557,7 @@ impl Editor {
     }
 
     fn note_change(&mut self, cx: &mut Context<Self>) {
-        self.timeline_selection.keys.clear();
-        if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
-            self.leave_mask_edit();
-        }
-        self.cue_list_rows.invalidate();
+        self.invalidate_edit(cx);
         self.dirty = true;
         if self.preview_drag.is_none()
             && self.vector_gesture.is_none()
@@ -575,6 +571,19 @@ impl Editor {
         {
             self.finish_history();
         }
+    }
+
+    fn note_discrete_change(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_edit(cx);
+        self.finish_history();
+    }
+
+    fn invalidate_edit(&mut self, cx: &mut Context<Self>) {
+        self.timeline_selection.keys.clear();
+        if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
+            self.leave_mask_edit();
+        }
+        self.cue_list_rows.invalidate();
         cx.notify();
     }
 
@@ -826,17 +835,29 @@ impl Editor {
         cx.notify();
     }
 
+    fn add_empty_cue(
+        &mut self,
+        start: f64,
+        end: f64,
+        layer: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.finish_inline(false, window, cx);
+        // A focused caption field can still have an unrecorded text edit.
+        self.finish_history();
+        self.project.add_layer_cue(start, end, "", layer)
+    }
+
     fn add_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = self.project.snap(self.time);
         let end = start + 2.0;
-        let id = self
-            .project
-            .add_layer_cue(start, end, "", self.selected_layer.unwrap_or(0));
+        let id = self.add_empty_cue(start, end, self.selected_layer.unwrap_or(0), window, cx);
         self.select(id, true, window, cx);
         if let Some(layer) = self.selected_layer {
             self.reveal_layer(layer);
         }
-        self.note_change(cx);
+        self.note_discrete_change(cx);
         self.inspector.focus_text(window, cx);
     }
 
@@ -937,12 +958,16 @@ impl Editor {
                                 cx,
                             ),
                             CueAction::Duplicate => {
-                                let mut cue = editor.cue().unwrap().clone();
-                                let id = editor.project.add_layer_cue(
+                                editor.finish_inline(false, window, cx);
+                                let Some(mut cue) = editor.cue().cloned() else {
+                                    return;
+                                };
+                                let id = editor.add_empty_cue(
                                     cue.start,
                                     cue.end,
-                                    "",
                                     cue.layer.saturating_add(1),
+                                    window,
+                                    cx,
                                 );
                                 let layer = editor.project.cues.last().unwrap().layer;
                                 cue.id = id;
@@ -950,7 +975,7 @@ impl Editor {
                                 cue.source_layer = None;
                                 *editor.project.cues.last_mut().unwrap() = cue;
                                 editor.select(id, false, window, cx);
-                                editor.note_change(cx);
+                                editor.note_discrete_change(cx);
                             }
                         }
                     });

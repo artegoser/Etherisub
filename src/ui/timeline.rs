@@ -1429,14 +1429,15 @@ impl Editor {
             let now = Instant::now();
             range.update(x, &self.project, now);
             if range.start != range.end {
-                let id = self.project.add_layer_cue(
+                let id = self.add_empty_cue(
                     range.start.min(range.end),
                     range.start.max(range.end),
-                    "",
                     range.layer,
+                    window,
+                    cx,
                 );
                 self.select(id, false, window, cx);
-                self.note_change(cx);
+                self.note_discrete_change(cx);
             } else if let Some((id, pressed)) = range.jump_to
                 && now.duration_since(pressed) < CUE_RANGE_HOLD
             {

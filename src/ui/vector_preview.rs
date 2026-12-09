@@ -917,11 +917,12 @@ impl Editor {
             .map(|cue| cue.layer)
             .max()
             .map_or(0, |layer| layer.saturating_add(1));
-        let id = self.project.add_layer_cue(
+        let id = self.add_empty_cue(
             start,
             start + 2.0,
-            "",
             self.selected_layer.unwrap_or(layer),
+            window,
+            cx,
         );
         let cue = self.project.cues.last_mut().expect("new vector cue");
         cue.shape = Some(shape);
@@ -934,7 +935,7 @@ impl Editor {
         self.preview_tool = Tool::Select;
         self.select(id, true, window, cx);
         self.inspector.show_shape(window, cx);
-        self.note_change(cx);
+        self.note_discrete_change(cx);
     }
 
     pub(super) fn vector_draft(&self) -> Option<Draft> {

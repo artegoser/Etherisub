@@ -1651,12 +1651,15 @@ impl Editor {
         if self.clock.is_some() {
             self.toggle_play(window, cx);
         }
-        self.finish_inline(false, window, cx);
         self.preview_tool = Tool::Select;
         let start = self.project.snap(self.time);
-        let id =
-            self.project
-                .add_layer_cue(start, start + 2.0, "", self.selected_layer.unwrap_or(0));
+        let id = self.add_empty_cue(
+            start,
+            start + 2.0,
+            self.selected_layer.unwrap_or(0),
+            window,
+            cx,
+        );
         let cue = self.project.cues.last_mut().unwrap();
         let x = f64::from((at.x - frame.left()) / frame.size.width);
         let y = f64::from((at.y - frame.top()) / frame.size.height);
