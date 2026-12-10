@@ -92,16 +92,18 @@ impl History {
         project.apply_frame_grid(frames)
     }
 
-    pub fn update_media_info(&mut self, project: &Project, fit_canvas: bool) {
+    pub fn update_media_info(&mut self, project: &Project, update_fps: bool) {
         for state in std::iter::once(&mut self.present)
             .chain(&mut self.undo)
             .chain(&mut self.redo)
             .chain(&mut self.saved)
             .filter(|state| state.media == project.media)
         {
-            state.fps = project.fps;
-            if fit_canvas && state.cues.is_empty() && state.rendering.reference_size.is_none() {
-                (state.width, state.height) = (project.width, project.height);
+            if project.canvas_from_video {
+                state.fit_video_canvas(project.canvas_size());
+            }
+            if update_fps {
+                state.fps = project.fps;
             }
         }
     }
@@ -121,6 +123,9 @@ impl History {
 
     pub fn saved(&mut self, project: &Project) {
         let mut saved = project.clone();
+        if saved.media == self.present.media && self.present.canvas_from_video {
+            saved.fit_video_canvas(self.present.canvas_size());
+        }
         if saved.frames.starts().is_empty()
             && saved.media == self.present.media
             && !self.present.frames.starts().is_empty()

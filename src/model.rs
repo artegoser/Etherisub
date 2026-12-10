@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+mod canvas;
 pub(crate) mod cue_search;
 pub(crate) mod cue_tools;
 pub(crate) mod formatting;
@@ -985,8 +986,18 @@ pub(crate) fn horizontal_anchor(alignment: u8) -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
+    #[serde(
+        default = "default_canvas_width",
+        skip_serializing_if = "is_default_canvas_width"
+    )]
     pub width: u32,
+    #[serde(
+        default = "default_canvas_height",
+        skip_serializing_if = "is_default_canvas_height"
+    )]
     pub height: u32,
+    #[serde(skip)]
+    pub(crate) canvas_from_video: bool,
     pub fps: f64,
     #[serde(skip)]
     pub(crate) frames: FrameGrid,
@@ -1010,12 +1021,31 @@ pub struct Project {
     pub rendering: Arc<formatting::RenderSettings>,
 }
 
+pub(crate) const DEFAULT_CANVAS: [u32; 2] = [1920, 1080];
+
+fn default_canvas_width() -> u32 {
+    DEFAULT_CANVAS[0]
+}
+
+fn default_canvas_height() -> u32 {
+    DEFAULT_CANVAS[1]
+}
+
+fn is_default_canvas_width(width: &u32) -> bool {
+    *width == default_canvas_width()
+}
+
+fn is_default_canvas_height(height: &u32) -> bool {
+    *height == default_canvas_height()
+}
+
 impl Default for Project {
     fn default() -> Self {
         Self {
             version: 1,
-            width: 1920,
-            height: 1080,
+            width: default_canvas_width(),
+            height: default_canvas_height(),
+            canvas_from_video: false,
             fps: 24.0,
             frames: FrameGrid::default(),
             media: None,

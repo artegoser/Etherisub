@@ -147,9 +147,8 @@ impl Editor {
                         editor.finish_inline(false, window, cx);
                         if let Some(info) = &editor.info {
                             project.fps = info.fps;
-                            if track.format != SubtitleFormat::Ass && info.video {
-                                project.width = info.width;
-                                project.height = info.height;
+                            if info.video {
+                                project.fit_video_canvas([info.width, info.height]);
                             }
                         }
                         project.apply_frame_grid(editor.project.frames.clone());
@@ -160,7 +159,12 @@ impl Editor {
                                 .into_iter()
                                 .map(str::to_owned),
                         );
-                        project.styles.clone_from(&editor.project.styles);
+                        for (name, style) in &editor.project.styles {
+                            project
+                                .styles
+                                .entry(name.clone())
+                                .or_insert_with(|| style.clone());
+                        }
                         editor.discard_current_recovery(cx);
                         editor.cue_tools.reset(window, cx);
                         editor.path = None;

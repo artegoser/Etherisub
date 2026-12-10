@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use super::note;
 use crate::model::{
     AssDocument, AssEvent, AssField, AssLine, AssOverride, Cue, Project, Property, Value,
-    formatting::{Change, ColorMatrix, RenderSettings},
+    formatting::{Change, ColorMatrix},
     timecode,
 };
 
@@ -594,7 +594,7 @@ pub(super) fn encode_mapped(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}",
         project.width, project.height,
     )?;
-    write_render_settings(out, &project.rendering)?;
+    write_render_settings(out, project)?;
     let fallback_styles = ["Default", "Box"].map(|name| {
         if !project.styles.contains_key(name) {
             return name.to_owned();
@@ -632,12 +632,16 @@ pub(super) fn encode_mapped(
     Ok(warnings)
 }
 
-fn write_render_settings(out: &mut impl Write, render: &RenderSettings) -> Result<()> {
+fn write_render_settings(out: &mut impl Write, project: &Project) -> Result<()> {
     use ColorMatrix::*;
+    let render = &project.rendering;
     if !render.title.is_empty() {
         writeln!(out, "Title: {}", render.title.replace(['\n', '\r'], ""))?;
     }
-    if let Some([width, height]) = render.reference_size {
+    let reference = render
+        .reference_size
+        .or_else(|| project.canvas_from_video.then(|| project.canvas_size()));
+    if let Some([width, height]) = reference {
         writeln!(out, "LayoutResX: {width}\nLayoutResY: {height}")?;
     }
     if let Some(matrix) = render.color_matrix {
@@ -1010,6 +1014,7 @@ fn encode_source_cue(
                 extra.push_str("\\fn");
             }
             Some(ass_text(
+                project,
                 cue,
                 |tag| {
                     ((automatic || position_changed) && position_tag(tag))
@@ -1131,7 +1136,7 @@ fn encode_cue(
     let omit = |tag: &str| automatic && position_tag(tag);
     let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
     let static_text =
-        (!animated_path && !restores_cue_style).then(|| ass_text(cue, omit, "", 0.0, ""));
+        (!animated_path && !restores_cue_style).then(|| ass_text(project, cue, omit, "", 0.0, ""));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]
             .iter()
@@ -1292,7 +1297,16 @@ fn encode_cue(
             u8::from(cue.strike)
         );
         let text = static_text.as_deref().map_or_else(
-            || std::borrow::Cow::Owned(ass_text(cue, omit, "", cue.local(sample), &appearance)),
+            || {
+                std::borrow::Cow::Owned(ass_text(
+                    project,
+                    cue,
+                    omit,
+                    "",
+                    cue.local(sample),
+                    &appearance,
+                ))
+            },
             std::borrow::Cow::Borrowed,
         );
         writeln!(
@@ -1306,6 +1320,7 @@ fn encode_cue(
 }
 
 fn ass_text(
+    project: &Project,
     cue: &Cue,
     omit: impl Fn(&str) -> bool,
     after_leading: &str,
@@ -1313,12 +1328,19 @@ fn ass_text(
     appearance: &str,
 ) -> String {
     let spacing = source_spacing(cue);
-    ass_body(cue, omit, after_leading, time, appearance, |index| {
-        spacing.get(&index).copied()
-    })
+    ass_body(
+        project,
+        cue,
+        omit,
+        after_leading,
+        time,
+        appearance,
+        |index| spacing.get(&index).copied(),
+    )
 }
 
 fn ass_body(
+    project: &Project,
     cue: &Cue,
     omit: impl Fn(&str) -> bool,
     after_leading: &str,
@@ -1361,6 +1383,11 @@ fn ass_body(
                 markup::write(change, &mut code);
                 if matches!(change, Change::ResetStyle(None)) {
                     code.push_str(appearance);
+                } else if let Change::ResetStyle(Some(name)) = change
+                    && project.ass.is_none()
+                    && let Some(style) = project.styles.get(name)
+                {
+                    write_style_effects(&mut code, style);
                 }
             }
         }
@@ -1403,6 +1430,27 @@ fn ass_body(
         native(&mut output, block);
     }
     output
+}
+
+fn write_style_effects(out: &mut String, style: &crate::model::track_tools::CueStyle) {
+    use Property::*;
+    // ASS style rows use one value for both border axes and one for both shadows.
+    for (property, base) in [
+        (OutlineX, Outline),
+        (OutlineY, Outline),
+        (ShadowY, ShadowX),
+        (Blur, Blur),
+        (EdgeBlur, EdgeBlur),
+    ] {
+        let fallback = if property == base {
+            base.default_value()
+        } else {
+            style.value(base).unwrap_or_else(|| base.default_value())
+        };
+        if let Some(value) = style.value(property).filter(|&value| value != fallback) {
+            markup::write(&Change::Property { property, value }, out);
+        }
+    }
 }
 
 pub(super) fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {

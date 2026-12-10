@@ -703,6 +703,7 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
     Project {
         width: project.width,
         height: project.height,
+        canvas_from_video: project.canvas_from_video,
         fps: project.fps,
         cues,
         ass: project.ass.clone(),

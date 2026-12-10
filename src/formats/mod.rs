@@ -44,6 +44,19 @@ pub fn write_preview(project: &Project, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn for_video_canvas(
+    project: &Project,
+    size: [u32; 2],
+) -> (std::borrow::Cow<'_, Project>, Vec<&'static str>) {
+    if project.canvas_from_video && project.canvas_size() == size {
+        return (std::borrow::Cow::Borrowed(project), Vec::new());
+    }
+    let (project, warnings) = native::project(project);
+    let mut project = project.into_owned();
+    project.fit_video_canvas(size);
+    (std::borrow::Cow::Owned(project), warnings)
+}
+
 pub(crate) fn for_editing(
     project: Project,
     mut warnings: Vec<&'static str>,
@@ -202,7 +215,8 @@ pub(crate) fn serialize_project<S: serde::Serializer>(
     project: &Project,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serde::Serialize::serialize(native::project(project).0.as_ref(), serializer)
+    let (project, _) = native::project(project);
+    serde::Serialize::serialize(project.with_storage_canvas().as_ref(), serializer)
 }
 
 pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {
@@ -237,7 +251,7 @@ pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
         warnings = if is_project_json(path) {
             project.validate()?;
             let (project, warnings) = native::project(project);
-            serde_json::to_writer_pretty(&mut out, project.as_ref())?;
+            serde_json::to_writer_pretty(&mut out, project.with_storage_canvas().as_ref())?;
             writeln!(out)?;
             warnings
         } else {
@@ -548,6 +562,92 @@ mod tests {
     use crate::model::{Property, Value};
 
     #[test]
+    fn fitting_ass_to_video_keeps_rendered_text_and_drawing_positions() -> Result<()> {
+        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let input = concat!(
+            "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 240\n",
+            "ScaledBorderAndShadow: yes\n",
+            "[V4+ Styles]\n",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
+            "Style: Alternate,DejaVu Sans,24,&HFFFFFF,&HFFFFFF,&H000000,&H000000,0,0,0,0,100,100,1,0,1,2,1,5,0,0,0,1\n",
+            "[Events]\n",
+            "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,10,20,12,,",
+            "{\\an5\\pos(160,150)\\fs24\\bord2\\xshad3\\yshad2\\fsp2}Cap{\\rAlternate}tion\n",
+            "Dialogue: 1,0:00:00.00,0:00:03.00,Default,,0,0,0,,",
+            "{\\an7\\pos(20,30)\\bord0\\clip(10,25,70,100)\\p1}m 0 0 l 60 0 60 45 0 45{\\p0}\n",
+        );
+        let (source, warnings) = decode(Format::Ass, input)?;
+        let (mut project, _) = for_editing(source, warnings);
+        let size = (640, 360);
+        renderer.render(&project, 1.0, size)?;
+        let alpha = |overlay: &crate::libass::Overlay| {
+            let mut canvas = vec![0; (size.0 * size.1) as usize];
+            for (row, pixels) in overlay
+                .bgra
+                .chunks_exact(overlay.width as usize * 4)
+                .enumerate()
+            {
+                let start = ((overlay.y as usize + row) * size.0 as usize) + overlay.x as usize;
+                for (column, pixel) in pixels.chunks_exact(4).enumerate() {
+                    canvas[start + column] = pixel[3];
+                }
+            }
+            canvas
+        };
+        let before = renderer.overlay().unwrap();
+        let expected = (before.ink_bands.clone(), alpha(before));
+        project.fit_video_canvas([size.0, size.1]);
+        renderer.render(&project, 1.0, size)?;
+        let after = renderer.overlay().unwrap();
+        assert_eq!(after.ink_bands, expected.0);
+        let difference: usize = alpha(after)
+            .into_iter()
+            .zip(&expected.1)
+            .map(|(after, before)| usize::from(after.abs_diff(*before)))
+            .sum();
+        let coverage: usize = expected.1.into_iter().map(usize::from).sum();
+        // ASS rounds clipping coordinates to whole pixels.
+        assert!(difference * 50 < coverage, "{difference} / {coverage}");
+        Ok(())
+    }
+
+    #[test]
+    fn video_linked_projects_persist_without_canvas_sizes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut project = Project {
+            media: Some("video.mkv".into()),
+            ..Project::default()
+        };
+        project.add(1.0, 3.0, "Caption");
+        project.fit_video_canvas([2560, 1440]);
+        assert_eq!(project.cues[0].sample(Property::Size, 1.0), 72.0);
+        for extension in ["ether", "json"] {
+            let path = directory.path().join(format!("project.{extension}"));
+            write(&project, &path)?;
+            let bytes = fs::read(&path)?;
+            assert!(!bytes.windows(5).any(|window| window == b"width"));
+            assert!(!bytes.windows(6).any(|window| window == b"height"));
+            let (mut reopened, _) = read(&path)?;
+            assert_eq!(reopened.canvas_size(), crate::model::DEFAULT_CANVAS);
+            assert_eq!(reopened.media, project.media);
+            reopened.fit_video_canvas([2560, 1440]);
+            assert_eq!(reopened, project);
+        }
+        let ass = ass_source(&project)?.text;
+        assert!(ass.contains("PlayResX: 2560\nPlayResY: 1440"));
+        assert!(ass.contains("LayoutResX: 2560\nLayoutResY: 1440"));
+        let mut track = Vec::new();
+        encode(&project, Format::Eths, &mut track)?;
+        assert_eq!(
+            decode_bytes(Format::Eths, &track)?.0.canvas_size(),
+            [2560, 1440]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn ass_import_keeps_default_wrapping_editable() -> Result<()> {
         let input = concat!(
             "[Script Info]\nScriptType: v4.00+\n",
@@ -738,16 +838,16 @@ mod tests {
         assert!(read(&path).is_err());
         write(&project, &path)?;
         let mut bytes = fs::read(&path)?;
-        assert!(bytes.starts_with(b"ETHP\x01\x00"));
+        assert!(bytes.starts_with(b"ETHP\x02\x00"));
         assert_eq!(read(&path)?.0, project);
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
-        bytes[4] = 2;
+        bytes[4] = 3;
         assert!(
             decode_bytes(Format::Project, &bytes)
                 .unwrap_err()
                 .to_string()
-                .contains("format version 2")
+                .contains("format version 3")
         );
         Ok(())
     }

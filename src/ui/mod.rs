@@ -1419,16 +1419,16 @@ impl Editor {
                     self.loading = false;
                     self.indexing_frames &= info.video;
                     self.waiting_picture &= info.video;
-                    if self.fit_on_open && info.video {
-                        let fit_canvas = self.project.cues.is_empty()
-                            && self.project.rendering.reference_size.is_none();
-                        if fit_canvas {
-                            self.project.width = info.width;
-                            self.project.height = info.height;
+                    if info.video {
+                        self.project.fit_video_canvas([info.width, info.height]);
+                        if self.fit_on_open {
+                            self.project.fps = info.fps;
                         }
-                        self.project.fps = info.fps;
-                        self.history.update_media_info(&self.project, fit_canvas);
+                        self.history
+                            .update_media_info(&self.project, self.fit_on_open);
                         self.dirty = self.history.dirty(&self.project);
+                        self.inspector
+                            .sync(self.cue(), self.time, false, window, cx);
                     }
                     self.ass_preview.borrow_mut().use_video_assets(
                         info.fonts.clone(),
@@ -1673,6 +1673,9 @@ impl Editor {
             self.embedded = None;
         }
         self.auto_open_track = edited && self.project.cues.is_empty();
+        if self.project.media.as_ref() != Some(&path) {
+            self.project.canvas_from_video = false;
+        }
         self.project.media = Some(path.clone());
         self.project.frames = Default::default();
         self.pending_frame_grid = None;
@@ -1716,6 +1719,9 @@ impl Editor {
             project.media = self.project.media.clone();
             if let Some(info) = &self.info {
                 project.fps = info.fps;
+                if info.video {
+                    project.fit_video_canvas([info.width, info.height]);
+                }
             }
             project.apply_frame_grid(self.project.frames.clone());
             project
@@ -1901,11 +1907,6 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.finish_layer_edit(false, window, cx);
         let current = self.project.clone();
-        let video_canvas = self
-            .info
-            .as_ref()
-            .filter(|info| info.video)
-            .map(|info| (info.width, info.height));
         debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
         let caption = if Format::from_path(&path).ok() == Some(Format::Project) {
             "Opening project…"
@@ -1918,12 +1919,6 @@ impl Editor {
             let result = Format::from_path(&path).and_then(|format| {
                 let (project, warnings) = formats::read(&path)?;
                 let (mut project, warnings) = formats::for_editing(project, warnings);
-                if matches!(format, Format::Srt | Format::Vtt)
-                    && let Some((width, height)) = video_canvas
-                {
-                    project.width = width;
-                    project.height = height;
-                }
                 project.separate_layer_overlaps();
                 if format == Format::Project
                     && let Some(media) = &mut project.media

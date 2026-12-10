@@ -575,8 +575,16 @@ fn remux(
             chosen.label(),
             container.extension()
         );
-        let mut prepared = Captions::prepare(project, chosen, replace.is_some())?;
-        warnings = std::mem::take(&mut prepared.warnings);
+        let project = if let Some(video) = crate::media::video_stream(&input) {
+            let (project, additional) =
+                formats::for_video_canvas(project, crate::media::video_size(&video));
+            warnings.extend(additional);
+            project
+        } else {
+            std::borrow::Cow::Borrowed(project)
+        };
+        let mut prepared = Captions::prepare(&project, chosen, replace.is_some())?;
+        warnings.append(&mut prepared.warnings);
         captions = Some(prepared);
     }
     let mut rewritten = BTreeMap::new();
@@ -969,6 +977,11 @@ pub(crate) fn write_packet(
 
 pub fn convert_extract(path: &Path, index: usize, output: &Path) -> Result<Vec<&'static str>> {
     let (mut project, mut warnings) = extract(path, index)?;
+    if let Some(size) = crate::media::probe_video_size(path)? {
+        let (fitted, additional) = formats::for_video_canvas(&project, size);
+        project = fitted.into_owned();
+        warnings.extend(additional);
+    }
     if Format::from_path(output)? != Format::Project {
         project.media = None;
     }

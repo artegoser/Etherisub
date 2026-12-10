@@ -158,6 +158,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.project.canvas_from_video {
+            project.fit_video_canvas(self.project.canvas_size());
+        }
         project.apply_frame_grid(self.project.frames.clone());
         self.project = project;
         self.close_ass_source(window, cx);

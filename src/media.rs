@@ -316,6 +316,29 @@ struct Input {
     origin: f64,
 }
 
+pub(crate) fn video_stream(
+    input: &ff::format::context::Input,
+) -> Option<ff::format::stream::Stream<'_>> {
+    input.streams().best(Medium::Video).filter(|stream| {
+        !stream
+            .disposition()
+            .contains(ff::format::stream::Disposition::ATTACHED_PIC)
+    })
+}
+
+pub(crate) fn video_size(stream: &ff::format::stream::Stream<'_>) -> [u32; 2] {
+    let parameters = stream.parameters();
+    // SAFETY: parameters owns the stream parameter reference for this scope.
+    let (width, height) = unsafe { ((*parameters.as_ptr()).width, (*parameters.as_ptr()).height) };
+    [width.max(1) as u32, height.max(1) as u32]
+}
+
+pub(crate) fn probe_video_size(path: &Path) -> Result<Option<[u32; 2]>> {
+    ff::init()?;
+    let input = ff::format::input(path).with_context(|| format!("Open {}", path.display()))?;
+    Ok(video_stream(&input).map(|stream| video_size(&stream)))
+}
+
 impl Input {
     fn open(path: &Path) -> Result<Self> {
         ff::init()?;
@@ -329,11 +352,7 @@ impl Input {
             start as f64 / 1_000_000.0
         };
         let duration = container.duration().max(0) as f64 / 1_000_000.0;
-        let video = container.streams().best(Medium::Video).filter(|stream| {
-            !stream
-                .disposition()
-                .contains(ff::format::stream::Disposition::ATTACHED_PIC)
-        });
+        let video = video_stream(&container);
         let selected_audio = container
             .streams()
             .best(Medium::Audio)
@@ -344,10 +363,7 @@ impl Input {
             "The file has no video or audio stream"
         );
         let (width, height, fps) = if let Some(stream) = video.as_ref() {
-            let parameters = stream.parameters();
-            // SAFETY: parameters owns the stream parameter reference for this scope.
-            let dimensions =
-                unsafe { ((*parameters.as_ptr()).width, (*parameters.as_ptr()).height) };
+            let [width, height] = video_size(stream);
             let average = f64::from(stream.avg_frame_rate());
             let nominal = f64::from(stream.rate());
             let fps = if (0.01..=480.0).contains(&nominal)
@@ -358,8 +374,8 @@ impl Input {
                 average
             };
             (
-                dimensions.0.max(1) as u32,
-                dimensions.1.max(1) as u32,
+                width,
+                height,
                 if (0.01..=480.0).contains(&fps) {
                     fps
                 } else {

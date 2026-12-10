@@ -232,44 +232,15 @@ impl Editor {
     fn resolution_fields(&self, size: [u32; 2], cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let custom = self.project.rendering.reference_size.is_some();
-        let canvas = [self.project.width, self.project.height];
-        let video = self
-            .info
-            .as_ref()
-            .filter(|info| info.video)
-            .map(|info| [info.width, info.height]);
+        let canvas = self.project.canvas_size();
+        if self.project.canvas_from_video {
+            let [width, height] = canvas;
+            return value_field::label(format!("Video canvas · {width} × {height}"), cx);
+        }
         div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .when_some(video, |fields, [width, height]| {
-                fields.child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(value_field::label(format!("Video {width} × {height}"), cx))
-                        .when(
-                            self.project.cues.is_empty() && canvas != [width, height],
-                            |row| {
-                                row.child(button(
-                                    "use-video-canvas",
-                                    "Use video size",
-                                    false,
-                                    cx.listener(move |editor, _, _, cx| {
-                                        if editor.project.cues.is_empty() {
-                                            editor.project.width = width;
-                                            editor.project.height = height;
-                                            editor.note_change(cx);
-                                        }
-                                    }),
-                                    cx,
-                                ))
-                            },
-                        ),
-                )
-            })
             .child(dimensions(
                 "Subtitle canvas",
                 "subtitle-canvas",
@@ -416,7 +387,8 @@ fn dimensions(
                         0,
                         cx,
                         move |value, editor, _, cx| {
-                            if !(1.0..=32768.0).contains(&value) {
+                            if editor.project.canvas_from_video || !(1.0..=32768.0).contains(&value)
+                            {
                                 return false;
                             }
                             apply(editor, axis, value as u32);

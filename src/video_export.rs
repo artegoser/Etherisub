@@ -181,10 +181,9 @@ fn render_once(
         .tempfile_in(parent)?;
     let mut input = format::input(source)?;
     let mut output = format::output_as(temp.path(), muxer)?;
-    let source_video = input
-        .streams()
-        .best(ff::media::Type::Video)
-        .context("The source has no video")?;
+    let source_video = crate::media::video_stream(&input).context("The source has no video")?;
+    let (project, _) =
+        crate::formats::for_video_canvas(project, crate::media::video_size(&source_video));
     let video_id = source_video.index();
     let input_origin = origin(&input);
     let duration = input.duration().max(0) as f64 / 1_000_000.0;
@@ -195,7 +194,7 @@ fn render_once(
         input_origin,
         settings,
         &fonts,
-        SubtitleTiming::new(project),
+        SubtitleTiming::new(&project),
         selected_encoder,
     )?;
     update(Update::Encoder(pipeline.backend));
@@ -229,7 +228,7 @@ fn render_once(
                 .decoder
                 .send_packet(&packet)
                 .context("Decode source video")?;
-            let time = pipeline.drain(project, &mut output)?;
+            let time = pipeline.drain(&project, &mut output)?;
             if duration > 0.0 && last_progress.elapsed() >= Duration::from_millis(180) {
                 update(Update::Progress((time / duration).clamp(0.0, 0.99)));
                 last_progress = Instant::now();
@@ -247,7 +246,7 @@ fn render_once(
         }
     }
     pipeline.decoder.send_eof()?;
-    pipeline.drain(project, &mut output)?;
+    pipeline.drain(&project, &mut output)?;
     ensure!(
         pipeline.last_pts.is_some(),
         "The source video had no decodable frames"

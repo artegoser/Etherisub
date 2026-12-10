@@ -30,10 +30,14 @@ pub struct CueStyle {
     font: String,
     emphasis: [bool; 4],
     border_style: u8,
-    values: BTreeMap<Property, Value>,
+    pub(super) values: BTreeMap<Property, Value>,
 }
 
 impl CueStyle {
+    pub(crate) fn value(&self, property: Property) -> Option<Value> {
+        self.values.get(&property).copied()
+    }
+
     pub(crate) fn from_cue(cue: &Cue, time: f64) -> Self {
         Self {
             font: cue.font.clone(),
