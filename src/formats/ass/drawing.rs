@@ -44,7 +44,16 @@ pub(in crate::formats) fn compile(path: &Geometry, multiplier: f64) -> String {
         }
         text.push(command_token(segment.command));
         for [x, y] in &segment.points {
-            let _ = write!(text, " {} {}", x * multiplier, y * multiplier);
+            let [x, y] = [*x, *y].map(|coordinate| {
+                let scaled = coordinate * multiplier;
+                let whole = scaled.round();
+                if (scaled - whole).abs() < 1e-8 {
+                    whole
+                } else {
+                    scaled
+                }
+            });
+            let _ = write!(text, " {x} {y}");
         }
     }
     text

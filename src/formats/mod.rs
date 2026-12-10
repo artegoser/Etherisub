@@ -638,12 +638,15 @@ mod tests {
         let ass = ass_source(&project)?.text;
         assert!(ass.contains("PlayResX: 2560\nPlayResY: 1440"));
         assert!(ass.contains("LayoutResX: 2560\nLayoutResY: 1440"));
+        // Embedded extraction discards the media path before exporting the track.
+        project.media = None;
         let mut track = Vec::new();
         encode(&project, Format::Eths, &mut track)?;
-        assert_eq!(
-            decode_bytes(Format::Eths, &track)?.0.canvas_size(),
-            [2560, 1440]
-        );
+        let (mut track, _) = decode_bytes(Format::Eths, &track)?;
+        assert_eq!(track.canvas_size(), crate::model::DEFAULT_CANVAS);
+        assert_eq!(track.cues[0].sample(Property::Size, 1.0), 54.0);
+        track.fit_video_canvas([1280, 720]);
+        assert_eq!(track.cues[0].sample(Property::Size, 1.0), 36.0);
         Ok(())
     }
 

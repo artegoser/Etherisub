@@ -638,9 +638,9 @@ fn write_render_settings(out: &mut impl Write, project: &Project) -> Result<()> 
     if !render.title.is_empty() {
         writeln!(out, "Title: {}", render.title.replace(['\n', '\r'], ""))?;
     }
-    let reference = render
-        .reference_size
-        .or_else(|| project.canvas_from_video.then(|| project.canvas_size()));
+    let reference = render.reference_size.or_else(|| {
+        (project.canvas_from_video || render.scale_blur_with_canvas).then(|| project.canvas_size())
+    });
     if let Some([width, height]) = reference {
         writeln!(out, "LayoutResX: {width}\nLayoutResY: {height}")?;
     }
