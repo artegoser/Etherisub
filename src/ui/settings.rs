@@ -16,15 +16,26 @@ use super::window_chrome::{client_frame, client_title_bar, round_surface, window
 use super::{APP_ID, Editor, button_label, icon};
 use custom_theme::ThemeDraft;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Settings {
     theme: ThemeSelection,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     custom_themes: Vec<CustomTheme>,
+    snap_grid_inset: Option<u8>,
 }
 
 impl Global for Settings {}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeSelection::default(),
+            custom_themes: Vec::new(),
+            snap_grid_inset: Some(5),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -47,6 +58,11 @@ struct CustomTheme {
 }
 
 impl Settings {
+    pub(super) fn snap_grid_inset(&self) -> Option<f32> {
+        self.snap_grid_inset
+            .map(|inset| f32::from(inset.min(49)) / 100.0)
+    }
+
     fn custom(&self, id: u64) -> Option<&CustomTheme> {
         self.custom_themes.iter().find(|theme| theme.id == id)
     }
@@ -256,6 +272,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .child(self.snap_grid_options(&settings, p, cx))
             .child(
                 div()
                     .flex()
@@ -426,7 +443,7 @@ impl SettingsView {
                             view.cancel_edit(window, cx);
                         }
                     }
-                    Err(error) => view.error = Some(format!("Couldn’t save the theme. {error:#}.")),
+                    Err(error) => view.error = Some(format!("Couldn’t save settings. {error:#}.")),
                 }
                 cx.notify();
             });
@@ -441,6 +458,43 @@ impl SettingsView {
             settings.theme = choice;
             self.commit_settings(settings, false, window, cx);
         }
+    }
+
+    fn snap_grid_options(&self, settings: &Settings, p: Palette, cx: &mut Context<Self>) -> Div {
+        theme_group("Canvas snap grid inset", p)
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .pb(px(12.0))
+            .child(
+                div().flex().flex_wrap().gap(px(4.0)).children(
+                    [None, Some(0), Some(5), Some(10), Some(15), Some(20)]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, inset)| {
+                            let selected = settings.snap_grid_inset == inset;
+                            let label =
+                                inset.map_or_else(|| "Off".into(), |inset| format!("{inset}%"));
+                            Button::new(("snap-grid-inset", index))
+                                .small()
+                                .when_else(
+                                    selected,
+                                    |button| button.primary(),
+                                    |button| button.outline(),
+                                )
+                                .child(button_label(
+                                    label,
+                                    if selected { p.on_accent } else { p.text },
+                                ))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    let mut settings = cx.global::<Settings>().clone();
+                                    if settings.snap_grid_inset != inset {
+                                        settings.snap_grid_inset = inset;
+                                        view.commit_settings(settings, false, window, cx);
+                                    }
+                                }))
+                        }),
+                ),
+            )
     }
 
     fn theme_option(

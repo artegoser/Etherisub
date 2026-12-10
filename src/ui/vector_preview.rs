@@ -663,7 +663,12 @@ impl Editor {
                 time,
             })));
         } else {
-            self.begin_caption_move(at, frame, 0);
+            let corners = shape.transform_corners();
+            let center = corners
+                .into_iter()
+                .fold(Point::default(), |sum, corner| sum + corner)
+                / 4.0;
+            self.begin_caption_move(at, frame, 0, Some(center), cx);
         }
         true
     }

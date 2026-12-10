@@ -209,6 +209,7 @@ pub(super) struct MoveDrag {
     frame: Bounds<Pixels>,
     last_delta: Point<Pixels>,
     axis: Option<MoveAxis>,
+    snap_grid: Option<SnapGrid>,
     x: f64,
     y: f64,
     position_tracks: [Option<Track>; 2],
@@ -217,6 +218,43 @@ pub(super) struct MoveDrag {
     wrap_center: f64,
     clipped_shape: Option<Cue>,
     position_effect: Option<(usize, usize, crate::model::formatting::Change)>,
+}
+
+struct SnapGrid {
+    center: Point<Pixels>,
+    inset: f32,
+    guides: [Option<Pixels>; 2],
+}
+
+impl SnapGrid {
+    fn snap(
+        &mut self,
+        frame: Bounds<Pixels>,
+        delta: Point<Pixels>,
+        axis: Option<MoveAxis>,
+    ) -> Point<Pixels> {
+        self.guides = [None; 2];
+        if delta == Point::default() {
+            return delta;
+        }
+        let guide = |at: Pixels, start: Pixels, length: Pixels| {
+            [self.inset, 0.5, 1.0 - self.inset]
+                .map(|fraction| start + length * fraction)
+                .into_iter()
+                .min_by(|a, b| f32::from((*a - at).abs()).total_cmp(&f32::from((*b - at).abs())))
+                .filter(|&line| (line - at).abs() <= px(6.0))
+        };
+        if !matches!(axis, Some(MoveAxis::Vertical)) {
+            self.guides[0] = guide(self.center.x + delta.x, frame.left(), frame.size.width);
+        }
+        if !matches!(axis, Some(MoveAxis::Horizontal)) {
+            self.guides[1] = guide(self.center.y + delta.y, frame.top(), frame.size.height);
+        }
+        point(
+            self.guides[0].map_or(delta.x, |line| line - self.center.x),
+            self.guides[1].map_or(delta.y, |line| line - self.center.y),
+        )
+    }
 }
 
 impl MoveDrag {
@@ -811,6 +849,10 @@ impl Editor {
             frame_bounds.set(frame);
         }
         let sampling_color = self.color_sample.is_some();
+        let guides = match &self.preview_drag {
+            Some(Drag::Move(drag)) => drag.snap_grid.as_ref().map(|grid| grid.guides),
+            _ => None,
+        };
         let inline = self
             .inline_edit
             .as_ref()
@@ -990,6 +1032,27 @@ impl Editor {
                             }
                             if let Some(draft) = draft.as_ref() {
                                 draft.paint(frame, p.accent_text(), window);
+                            }
+                            if let Some([vertical, horizontal]) = guides {
+                                let color = p.accent_text();
+                                if let Some(x) = vertical {
+                                    line(
+                                        window,
+                                        point(x, frame.top()),
+                                        point(x, frame.bottom()),
+                                        color,
+                                        1.0,
+                                    );
+                                }
+                                if let Some(y) = horizontal {
+                                    line(
+                                        window,
+                                        point(frame.left(), y),
+                                        point(frame.right(), y),
+                                        color,
+                                        1.0,
+                                    );
+                                }
                             }
                             if let Some(split) = &split {
                                 let bottom = split.caret + point(px(0.0), split.height);
@@ -1816,7 +1879,16 @@ impl Editor {
                 return;
             }
             self.focus.focus(window);
-            self.begin_caption_move(event.position, frame, edge);
+            let center = (edge == 0).then(|| {
+                self.ass_preview
+                    .borrow()
+                    .ink_bands(frame, caption.id, self.preview_sync())
+                    .into_iter()
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap_or_else(|| shape(caption, frame, self.project.height, window).bounds)
+                    .center()
+            });
+            self.begin_caption_move(event.position, frame, edge, center, cx);
             cx.stop_propagation();
         } else {
             self.focus.focus(window);
@@ -1849,6 +1921,8 @@ impl Editor {
         start: Point<Pixels>,
         frame: Bounds<Pixels>,
         edge: i32,
+        center: Option<Point<Pixels>>,
+        cx: &App,
     ) {
         let Some(cue) = self.cue() else { return };
         let position_effect = if edge == 0 {
@@ -1886,6 +1960,14 @@ impl Editor {
             frame,
             last_delta: Point::default(),
             axis: None,
+            snap_grid: center.and_then(|center| {
+                let inset = cx.global::<super::settings::Settings>().snap_grid_inset()?;
+                Some(SnapGrid {
+                    center,
+                    inset,
+                    guides: [None; 2],
+                })
+            }),
             x: cue.sample(Property::X, self.property_edit_time(Property::X)),
             y: cue.sample(Property::Y, self.property_edit_time(Property::Y)),
             position_tracks: [Property::X, Property::Y].map(|property| {
@@ -1948,7 +2030,14 @@ impl Editor {
         let Some(Drag::Move(drag)) = &mut self.preview_drag else {
             unreachable!();
         };
-        let delta = drag.delta(point, window.modifiers().shift);
+        let mut delta = drag.delta(point, window.modifiers().shift);
+        if let Some(grid) = &mut drag.snap_grid {
+            let previous_guides = grid.guides;
+            delta = grid.snap(drag.frame, delta, drag.axis);
+            if grid.guides != previous_guides {
+                cx.notify();
+            }
+        }
         let previous = std::mem::replace(&mut drag.last_delta, delta);
         if delta == previous || (drag.edge != 0 && delta.x == previous.x) {
             return;
@@ -2042,8 +2131,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Camera, MoveDrag, PendingPreview, RotateDrag, rotation_grip, shape_rotation_grip,
-        wheel_zoom,
+        Camera, MoveAxis, MoveDrag, PendingPreview, RotateDrag, SnapGrid, rotation_grip,
+        shape_rotation_grip, wheel_zoom,
     };
     use gpui::{Bounds, RenderImage, ScrollDelta, point, px, size};
 
@@ -2112,6 +2201,7 @@ mod tests {
             frame: Bounds::new(at(0.0, 0.0), size(px(800.0), px(450.0))),
             last_delta: at(0.0, 0.0),
             axis: None,
+            snap_grid: None,
             x: 0.5,
             y: 0.5,
             position_tracks: [None, None],
@@ -2128,6 +2218,33 @@ mod tests {
         assert_eq!(drag.delta(at(60.0, 100.0), true), at(0.0, 80.0));
         drag.edge = 1;
         assert_eq!(drag.delta(at(60.0, 100.0), true), at(50.0, 80.0));
+    }
+
+    #[test]
+    fn translation_snaps_the_cue_center_to_canvas_guides() {
+        let at = |x, y| point(px(x), px(y));
+        let frame = Bounds::new(at(100.0, 50.0), size(px(800.0), px(400.0)));
+        let mut grid = SnapGrid {
+            center: at(400.0, 200.0),
+            inset: 0.1,
+            guides: [None; 2],
+        };
+
+        assert_eq!(grid.snap(frame, at(97.0, 54.0), None), at(100.0, 50.0));
+        assert_eq!(grid.guides, [Some(px(500.0)), Some(px(250.0))]);
+        assert_eq!(grid.snap(frame, at(-215.0, 208.0), None), at(-220.0, 210.0));
+        assert_eq!(grid.guides, [Some(px(180.0)), Some(px(410.0))]);
+        assert_eq!(grid.snap(frame, at(-213.0, 202.0), None), at(-213.0, 202.0));
+        assert_eq!(grid.guides, [None; 2]);
+
+        grid.center = at(400.0, 246.0);
+        assert_eq!(
+            grid.snap(frame, at(97.0, 0.0), Some(MoveAxis::Horizontal)),
+            at(100.0, 0.0)
+        );
+        assert_eq!(grid.guides, [Some(px(500.0)), None]);
+        assert_eq!(grid.snap(frame, at(0.0, 0.0), None), at(0.0, 0.0));
+        assert_eq!(grid.guides, [None; 2]);
     }
 
     #[test]
