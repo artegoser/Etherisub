@@ -420,6 +420,34 @@ impl Input {
         Ok(())
     }
 
+    fn seek_video(&mut self, index: usize, time: f64) -> Result<()> {
+        let stream = self
+            .container
+            .stream(index)
+            .context("Find preview video stream")?;
+        let time_base = f64::from(stream.time_base());
+        let timestamp =
+            (((time + self.origin) / time_base).floor() as i64).max(stream.start_time());
+        // SAFETY: The input and the selected stream are live. The timestamps
+        // use this stream's time base and seeking is confined to its keyframes.
+        let result = unsafe {
+            ff::ffi::avformat_seek_file(
+                self.container.as_mut_ptr(),
+                index
+                    .try_into()
+                    .context("Video stream index is out of range")?,
+                i64::MIN,
+                timestamp,
+                timestamp,
+                0,
+            )
+        };
+        if result < 0 {
+            return Err(ff::Error::from(result)).context("Seek preview video stream");
+        }
+        Ok(())
+    }
+
     fn video_loop(&mut self, control: &Control, target_frame: &Mutex<Option<Event>>) -> Result<()> {
         let mut reader = VideoReader::open(self, true)?;
         let mut frames = VideoFrames::default();
@@ -650,7 +678,7 @@ impl<'a> VideoReader<'a> {
     }
 
     fn seek(&mut self, time: f64) -> Result<()> {
-        self.input.seek(time)?;
+        self.input.seek_video(self.index, time)?;
         self.decoder.flush();
         self.eof = false;
         self.next_pts = time;
@@ -1601,6 +1629,35 @@ fn waveform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires FFmpeg with libsvtav1 and libx264 encoders"]
+    fn seeks_on_the_selected_av1_stream() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("av1-seek.mkv");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reproduce-av1-seek.sh");
+        let status = std::process::Command::new("bash")
+            .arg(script)
+            .arg(&path)
+            .status()?;
+        ensure!(status.success(), "Generate the AV1 seek fixture");
+        let mut input = Input::open(&path)?;
+        let mut reader = VideoReader::open(&mut input, false)?;
+        assert_eq!(reader.index, 1);
+
+        for time in [10.25, 20.25, 5.75, 0.75] {
+            reader.seek(time)?;
+            let mut frames = VideoFrames::default();
+            reader.advance_to(&mut frames, time, &|| true)?;
+            let frame = frames.active.context("No frame decoded after seeking")?;
+            assert!(
+                (frame.pts - time).abs() <= 1.0 / 24.0,
+                "{time}: {}",
+                frame.pts
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn rewinding_keeps_the_decoded_frames_in_playback_order() {
