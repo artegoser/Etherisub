@@ -239,4 +239,23 @@ mod tests {
         assert!(!project.normalize_frame_timings());
         project.validate().unwrap();
     }
+
+    #[test]
+    fn imported_cues_collapsing_to_one_frame_keep_separate_editor_rows() {
+        let mut project = Project::default();
+        project.add(0.026, 0.029, "First");
+        project.add(0.029, 0.033, "Second");
+        project.separate_layer_overlaps();
+        assert_eq!(project.cues[0].layer, project.cues[1].layer);
+
+        assert!(project.apply_frame_grid(FrameGrid::new(vec![0.0, 0.031, 0.082], 0.1, 24.0)));
+        for cue in &project.cues {
+            assert_eq!((cue.start, cue.end), (0.031, 0.082));
+        }
+        assert_ne!(project.cues[0].layer, project.cues[1].layer);
+        assert_eq!(
+            project.cues[0].render_layer(),
+            project.cues[1].render_layer()
+        );
+    }
 }

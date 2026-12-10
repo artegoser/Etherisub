@@ -153,11 +153,12 @@ impl Editor {
 
     fn install_ass_source(
         &mut self,
-        project: crate::model::Project,
+        mut project: crate::model::Project,
         warnings: Vec<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        project.apply_frame_grid(self.project.frames.clone());
         self.project = project;
         self.close_ass_source(window, cx);
         if let Some(id) = self

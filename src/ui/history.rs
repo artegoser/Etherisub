@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use crate::model::Project;
+use crate::model::{FrameGrid, Project};
 
 const LIMIT: usize = 100;
 
@@ -44,9 +44,30 @@ impl History {
         self.redo.clear();
     }
 
-    pub fn update_media_info(&mut self, project: &Project) {
-        // Media discovery completes after the edit that selected the media.
-        self.present = project.clone();
+    pub fn update_frame_grid(&mut self, project: &mut Project, frames: FrameGrid) -> bool {
+        for state in std::iter::once(&mut self.present)
+            .chain(&mut self.undo)
+            .chain(&mut self.redo)
+            .chain(&mut self.saved)
+            .filter(|state| state.media == project.media)
+        {
+            state.apply_frame_grid(frames.clone());
+        }
+        project.apply_frame_grid(frames)
+    }
+
+    pub fn update_media_info(&mut self, project: &Project, fit_canvas: bool) {
+        for state in std::iter::once(&mut self.present)
+            .chain(&mut self.undo)
+            .chain(&mut self.redo)
+            .chain(&mut self.saved)
+            .filter(|state| state.media == project.media)
+        {
+            state.fps = project.fps;
+            if fit_canvas && state.cues.is_empty() && state.rendering.reference_size.is_none() {
+                (state.width, state.height) = (project.width, project.height);
+            }
+        }
     }
 
     pub fn relink_media(&mut self, source: &Path, destination: &Path, saved: bool) {
@@ -63,7 +84,14 @@ impl History {
     }
 
     pub fn saved(&mut self, project: &Project) {
-        self.saved = Some(project.clone());
+        let mut saved = project.clone();
+        if saved.frames.starts().is_empty()
+            && saved.media == self.present.media
+            && !self.present.frames.starts().is_empty()
+        {
+            saved.apply_frame_grid(self.present.frames.clone());
+        }
+        self.saved = Some(saved);
     }
 
     pub fn dirty(&self, project: &Project) -> bool {
@@ -164,6 +192,32 @@ mod tests {
         let mut restored = history.restore(&project, false).unwrap();
         restored.add(2.0, 5.0, "B");
         assert!(history.restore(&restored, true).is_none());
+    }
+
+    #[test]
+    fn late_frame_index_aligns_saved_and_undo_states_without_an_edit() {
+        let mut project = Project {
+            media: Some("video.mkv".into()),
+            ..Project::default()
+        };
+        project.add(0.028, 0.164, "Original");
+        let mut history = History::default();
+        history.reset(&project, true);
+        let saved_before_indexing = project.clone();
+        project.cues[0].text = "Changed".into();
+        history.record(&project);
+        project = history.restore(&project, false).unwrap();
+        let frames = FrameGrid::new(vec![0.0, 0.031, 0.082, 0.160], 0.22, 24.0);
+
+        assert!(history.update_frame_grid(&mut project, frames));
+        history.saved(&saved_before_indexing);
+        assert!(!history.dirty(&project));
+        assert_eq!((project.cues[0].start, project.cues[0].end), (0.031, 0.160));
+        let changed = history.restore(&project, true).unwrap();
+        assert_eq!(changed.cues[0].text, "Changed");
+        assert_eq!((changed.cues[0].start, changed.cues[0].end), (0.031, 0.160));
+        assert_eq!(history.restore(&changed, false), Some(project.clone()));
+        assert!(history.restore(&project, false).is_none());
     }
 
     #[test]

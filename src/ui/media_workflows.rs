@@ -152,6 +152,7 @@ impl Editor {
                                 project.height = info.height;
                             }
                         }
+                        project.apply_frame_grid(editor.project.frames.clone());
                         project.speakers.extend(
                             editor
                                 .project

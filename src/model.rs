@@ -1063,6 +1063,15 @@ impl Project {
         (first <= last).then(|| self.frame_time(self.frame(self.snap(time)).clamp(first, last)))
     }
 
+    pub(crate) fn apply_frame_grid(&mut self, frames: FrameGrid) -> bool {
+        self.frames = frames;
+        let changed = self.normalize_frame_timings();
+        if changed {
+            self.separate_layer_overlaps();
+        }
+        changed
+    }
+
     pub fn normalize_frame_timings(&mut self) -> bool {
         if self.frames.starts().is_empty() {
             return false;

@@ -50,7 +50,7 @@ use window_chrome::{client_frame, icon, round_surface, window_corners};
 use crate::debug_log;
 use crate::formats::{self, Format};
 use crate::media::{self, Media};
-use crate::model::{Cue, Project, Property, Value, timecode};
+use crate::model::{Cue, FrameGrid, Project, Property, Value, timecode};
 use inspector::Inspector;
 use timeline::{TimelineDrag, View};
 
@@ -346,6 +346,7 @@ struct Editor {
     media_epoch: u64,
     loading: bool,
     indexing_frames: bool,
+    pending_frame_grid: Option<FrameGrid>,
     waiting_picture: bool,
     upcoming_pictures: Vec<media::PreviewFrame>,
     clamp_restored_playhead: bool,
@@ -483,6 +484,7 @@ impl Editor {
             media_epoch: 0,
             loading: false,
             indexing_frames: false,
+            pending_frame_grid: None,
             waiting_picture: false,
             upcoming_pictures: Vec::new(),
             clamp_restored_playhead: false,
@@ -637,6 +639,7 @@ impl Editor {
                 self.clear_picture(window);
                 self.loading = false;
                 self.indexing_frames = false;
+                self.pending_frame_grid = None;
                 self.waiting_picture = false;
             }
         }
@@ -1421,14 +1424,15 @@ impl Editor {
                     self.indexing_frames &= info.video;
                     self.waiting_picture &= info.video;
                     if self.fit_on_open && info.video {
-                        if self.project.cues.is_empty()
-                            && self.project.rendering.reference_size.is_none()
-                        {
+                        let fit_canvas = self.project.cues.is_empty()
+                            && self.project.rendering.reference_size.is_none();
+                        if fit_canvas {
                             self.project.width = info.width;
                             self.project.height = info.height;
                         }
                         self.project.fps = info.fps;
-                        self.history.update_media_info(&self.project);
+                        self.history.update_media_info(&self.project, fit_canvas);
+                        self.dirty = self.history.dirty(&self.project);
                     }
                     self.ass_preview.borrow_mut().use_video_assets(
                         info.fonts.clone(),
@@ -1472,16 +1476,7 @@ impl Editor {
                 media::Event::Frame { .. } => {}
                 media::Event::FrameGrid(frames) => {
                     self.indexing_frames = false;
-                    if let Some(frames) = frames {
-                        debug_log::event(
-                            "media.frame_grid.ready",
-                            format_args!("frames={}", frames.starts().len()),
-                        );
-                        self.project.frames = frames;
-                        self.note_change(cx);
-                        self.inspector
-                            .sync(self.cue(), self.time, false, window, cx);
-                    }
+                    self.pending_frame_grid = frames;
                 }
                 media::Event::Waveform(waveform) => {
                     if waveform.complete {
@@ -1502,6 +1497,7 @@ impl Editor {
                     debug_log::event("media.failed", format_args!("{error}"));
                     self.loading = false;
                     self.indexing_frames = false;
+                    self.pending_frame_grid = None;
                     self.waiting_picture = false;
                     self.waveform.complete = true;
                     self.report(error, cx);
@@ -1520,6 +1516,16 @@ impl Editor {
             self.waiting_picture = false;
             self.replace_pictures(Some(current), upcoming, window);
             cx.notify();
+        }
+        if self.timeline_drag.is_none()
+            && self.cue_range.is_none()
+            && self.preview_drag.is_none()
+            && self.vector_gesture.is_none()
+            && !self.audio_timeline.editing()
+            && !self.inspector.scrubbing()
+            && let Some(frames) = self.pending_frame_grid.take()
+        {
+            self.install_frame_grid(frames, window, cx);
         }
         if self
             .video_render
@@ -1542,11 +1548,42 @@ impl Editor {
             || self.view_transition.is_some()
             || self.loading
             || self.indexing_frames
+            || self.pending_frame_grid.is_some()
             || self.waiting_picture
             || self
                 .info
                 .as_ref()
                 .is_some_and(|info| info.audio && !self.waveform.complete)
+    }
+
+    fn install_frame_grid(
+        &mut self,
+        frames: FrameGrid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        debug_log::event(
+            "media.frame_grid.ready",
+            format_args!("frames={}", frames.starts().len()),
+        );
+        let at_cue_start = self.clock.is_none()
+            && self
+                .cue()
+                .is_some_and(|cue| (self.time - cue.start).abs() < 1e-6);
+        if self.history.update_frame_grid(&mut self.project, frames) {
+            self.cue_list_rows.invalidate();
+            self.selected_layer = self.cue().map(|cue| cue.layer).or(self.selected_layer);
+            self.key = None;
+            self.timeline_selection.keys.clear();
+            if at_cue_start && let Some(start) = self.cue().map(|cue| cue.start) {
+                self.set_time(start, media::Seek::CueStart, window, cx);
+            } else {
+                self.inspector
+                    .sync(self.cue(), self.time, false, window, cx);
+            }
+        }
+        self.dirty = self.history.dirty(&self.project);
+        cx.notify();
     }
 
     fn clear_picture(&mut self, window: &mut Window) {
@@ -1642,6 +1679,7 @@ impl Editor {
         self.auto_open_track = edited && self.project.cues.is_empty();
         self.project.media = Some(path.clone());
         self.project.frames = Default::default();
+        self.pending_frame_grid = None;
         self.status = None;
         self.clock = None;
         self.loop_cue = false;
@@ -1680,11 +1718,10 @@ impl Editor {
         self.project = if importing {
             let mut project = project;
             project.media = self.project.media.clone();
-            project.frames = self.project.frames.clone();
             if let Some(info) = &self.info {
                 project.fps = info.fps;
             }
-            project.normalize_frame_timings();
+            project.apply_frame_grid(self.project.frames.clone());
             project
         } else {
             project
@@ -1710,6 +1747,7 @@ impl Editor {
             self.clear_picture(window);
             self.loading = false;
             self.indexing_frames = false;
+            self.pending_frame_grid = None;
             self.waiting_picture = false;
             self.ass_preview
                 .borrow_mut()
