@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, ensure};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::formatting::{Change, FormatChange, Highlight};
 use super::{Bezier, Cue, Keyframe, Project, Property, Track, Value};
 
 pub const READING_TARGET: f64 = 17.0;
@@ -45,6 +48,43 @@ fn phrase_break(text: &str, total: usize) -> Option<usize> {
 }
 
 impl Project {
+    pub fn merge_cues(&mut self, ids: &BTreeSet<u64>) -> Result<u64> {
+        let mut cues: Vec<_> = self
+            .cues
+            .iter()
+            .filter(|cue| ids.contains(&cue.id))
+            .collect();
+        ensure!(cues.len() >= 2, "Select at least two cues to merge");
+        ensure!(
+            cues.iter()
+                .all(|cue| !crate::formats::ass::drawing::is_drawing(cue)),
+            "Choose text cues to merge"
+        );
+        cues.sort_unstable_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
+        let first = cues[0];
+        let mut merged = first.clone();
+        merged.end = cues.iter().map(|cue| cue.end).fold(first.end, f64::max);
+        ensure!(
+            self.cues.iter().all(|cue| {
+                ids.contains(&cue.id)
+                    || cue.layer != first.layer
+                    || cue.end <= merged.start
+                    || cue.start >= merged.end
+            }),
+            "The merged cue would overlap an unselected clip on {}",
+            self.layer_label(first.layer)
+        );
+        for cue in cues.into_iter().skip(1) {
+            append_styled_text(&mut merged, cue);
+        }
+        merged.ass_event = None;
+        let id = merged.id;
+        self.cues
+            .retain(|cue| cue.id == id || !ids.contains(&cue.id));
+        *self.cues.iter_mut().find(|cue| cue.id == id).unwrap() = merged;
+        Ok(id)
+    }
+
     pub fn split_point<'a>(&self, cue: &'a Cue, at: usize) -> Result<(f64, &'a str, &'a str)> {
         ensure!(
             cue.shape.is_none() && crate::formats::ass::drawing::spans(cue).next().is_none(),
@@ -155,6 +195,189 @@ impl Project {
     }
 }
 
+fn append_styled_text(merged: &mut Cue, cue: &Cue) {
+    let start = merged.text.chars().count() + 1;
+    let offset = cue.start - merged.start;
+    let duration = cue.end - cue.start;
+    merged.text.push('\n');
+    merged.text.push_str(&cue.text);
+    merged
+        .layout
+        .soft_breaks
+        .extend(cue.layout.soft_breaks.iter().map(|at| start + at));
+
+    let appearance = line_appearance(cue);
+    let mut leading = vec![Change::ResetStyle(None)];
+    leading.extend(appearance.iter().cloned());
+    if cue
+        .layout
+        .formatting
+        .iter()
+        .flat_map(|block| &block.changes)
+        .any(|change| matches!(change, Change::Highlight { .. }))
+    {
+        leading.push(Change::Highlight {
+            mode: Highlight::Offset,
+            duration: offset,
+        });
+    }
+    merged.layout.formatting.push(FormatChange {
+        character: start,
+        changes: leading,
+    });
+    for block in &cue.layout.formatting {
+        let changes: Vec<_> = block
+            .changes
+            .iter()
+            .flat_map(|change| merge_text_change(change, &appearance, offset, duration))
+            .collect();
+        if !changes.is_empty() {
+            merged.layout.formatting.push(FormatChange {
+                character: start + block.character,
+                changes,
+            });
+        }
+    }
+}
+
+fn line_appearance(cue: &Cue) -> Vec<Change> {
+    use Property::*;
+
+    let mut changes = vec![
+        Change::Font(if cue.font.is_empty() {
+            "sans-serif".into()
+        } else {
+            cue.font.clone()
+        }),
+        Change::FontWeight(if cue.bold { 700 } else { 400 }),
+        Change::Italic(cue.italic),
+        Change::Underline(cue.underline),
+        Change::Strikethrough(cue.strike),
+    ];
+    // The alpha tags are per channel. Compose the cue-wide multiplier into
+    // each channel before writing the merged line's base style.
+    let opacity = cue.sample(Opacity, cue.start);
+    changes.extend(
+        [
+            Size,
+            ScaleX,
+            ScaleY,
+            Spacing,
+            RotationX,
+            RotationY,
+            RotationZ,
+            ShearX,
+            ShearY,
+            Outline,
+            OutlineX,
+            OutlineY,
+            ShadowX,
+            ShadowY,
+            Blur,
+            EdgeBlur,
+            FillColor,
+            SecondaryColor,
+            StrokeColor,
+            ShadowColor,
+            FillOpacity,
+            SecondaryOpacity,
+            StrokeOpacity,
+            ShadowOpacity,
+        ]
+        .into_iter()
+        .map(|property| {
+            let value = if property.is_color() {
+                cue.value(property, cue.start)
+            } else {
+                let sample = cue.sample(property, cue.start);
+                Value::Scalar(match property {
+                    FillOpacity | SecondaryOpacity | StrokeOpacity | ShadowOpacity => {
+                        sample * opacity
+                    }
+                    _ => sample,
+                })
+            };
+            Change::Property { property, value }
+        }),
+    );
+    changes
+}
+
+fn merge_text_change(
+    change: &Change,
+    appearance: &[Change],
+    offset: f64,
+    duration: f64,
+) -> Vec<Change> {
+    use Change::*;
+
+    let is_line_property = |property| {
+        property == super::Property::Opacity || appearance.iter().any(|change| {
+            matches!(change, Property { property: style_property, .. } if *style_property == property)
+        })
+    };
+    match change {
+        ResetStyle(None) => std::iter::once(change.clone())
+            .chain(appearance.iter().cloned())
+            .collect(),
+        ResetProperty(property) => appearance
+            .iter()
+            .filter(|change| {
+                matches!(change, Property { property: base, .. } if base == property
+                || (*property == super::Property::Opacity && matches!(base,
+                    super::Property::FillOpacity | super::Property::SecondaryOpacity
+                        | super::Property::StrokeOpacity | super::Property::ShadowOpacity)))
+            })
+            .cloned()
+            .collect(),
+        Font(font) if font.is_empty() => appearance.iter().take(1).cloned().collect(),
+        Transition {
+            interval,
+            exponent,
+            target,
+        } => {
+            let target: Vec<_> = target
+                .iter()
+                .flat_map(|change| merge_text_change(change, appearance, offset, duration))
+                .collect();
+            if target.is_empty() {
+                Vec::new()
+            } else {
+                let interval = Some(
+                    interval
+                        .unwrap_or([0.0, duration])
+                        .map(|time| time + offset),
+                );
+                vec![Transition {
+                    interval,
+                    exponent: *exponent,
+                    target,
+                }]
+            }
+        }
+        Highlight {
+            mode: super::formatting::Highlight::Offset,
+            duration,
+        } => {
+            vec![Highlight {
+                mode: super::formatting::Highlight::Offset,
+                duration: duration + offset,
+            }]
+        }
+        Property { property, .. } if is_line_property(*property) => vec![change.clone()],
+        Font(_)
+        | FontWeight(_)
+        | Italic(_)
+        | Underline(_)
+        | Strikethrough(_)
+        | FontSizeFactor(_)
+        | Encoding(_)
+        | ResetStyle(Some(_))
+        | Highlight { .. } => vec![change.clone()],
+        _ => Vec::new(),
+    }
+}
+
 fn split_track(track: &Track, at: f64, property: Property) -> Result<(Track, Track)> {
     let index = track.keys.partition_point(|key| key.at < at);
     let mut left = track.clone();
@@ -248,6 +471,117 @@ fn split_curve(a: &Keyframe, b: &Keyframe, x: f64) -> (Bezier, Value, Bezier) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_in_time_order_with_independent_line_styles_and_offsets() -> Result<()> {
+        use crate::formats::{self, Format};
+
+        let mut project = Project::default();
+        let later = project.add(3.0, 5.0, "界A\nB");
+        let earlier = project.add(1.0, 2.0, "é");
+        let cue = &mut project.cues[0];
+        cue.font = "Serif".into();
+        cue.italic = true;
+        cue.set_value(Property::Size, 3.0, 69.0, false);
+        cue.set(
+            Property::FillColor,
+            3.0,
+            Value::Rgb([0.0, 255.0, 0.0]),
+            false,
+        );
+        cue.layout.soft_breaks.insert(2);
+        cue.layout.formatting.push(FormatChange {
+            character: 1,
+            changes: vec![
+                Change::ResetStyle(None),
+                Change::Transition {
+                    interval: None,
+                    exponent: 1.0,
+                    target: vec![Change::Property {
+                        property: Property::Size,
+                        value: Value::Scalar(72.0),
+                    }],
+                },
+            ],
+        });
+        project.cues[1].bold = true;
+        project.cues[1].set(
+            Property::FillColor,
+            1.0,
+            Value::Rgb([255.0, 0.0, 0.0]),
+            false,
+        );
+
+        assert_eq!(
+            project.merge_cues(&BTreeSet::from([later, earlier]))?,
+            earlier
+        );
+        let cue = &project.cues[0];
+        assert_eq!(project.cues.len(), 1);
+        assert_eq!(
+            (cue.start, cue.end, cue.text.as_str()),
+            (1.0, 5.0, "é\n界A\nB")
+        );
+        assert_eq!(cue.layout.soft_breaks, BTreeSet::from([4]));
+        assert!(cue.bold);
+        let next_line = &cue.layout.formatting[0];
+        assert_eq!(next_line.character, 2);
+        assert!(next_line.changes.contains(&Change::Font("Serif".into())));
+        assert!(next_line.changes.contains(&Change::FontWeight(400)));
+        assert!(next_line.changes.contains(&Change::Italic(true)));
+        assert!(next_line.changes.contains(&Change::Property {
+            property: Property::FillColor,
+            value: Value::Rgb([0.0, 255.0, 0.0]),
+        }));
+        let reset = &cue.layout.formatting[1];
+        assert_eq!(reset.character, 3);
+        assert!(reset.changes.contains(&Change::Font("Serif".into())));
+        assert!(reset.changes.iter().any(|change| matches!(
+            change,
+            Change::Transition {
+                interval: Some([2.0, 4.0]),
+                ..
+            }
+        )));
+
+        let path = tempfile::Builder::new()
+            .suffix(".eths")
+            .tempfile()?
+            .into_temp_path();
+        formats::write(&project, &path)?;
+        let (saved, _) = formats::read(&path)?;
+        assert_eq!(saved.cues[0].text, cue.text);
+        assert_eq!(saved.cues[0].layout.soft_breaks, cue.layout.soft_breaks);
+        let mut ass = Vec::new();
+        formats::encode(&saved, Format::Ass, &mut ass)?;
+        let ass = String::from_utf8(ass)?;
+        assert!(ass.contains(r"\1c&H0000FF&"));
+        assert!(ass.contains(r"\fnSerif\b0\i1"));
+        assert!(ass.contains(r"\1c&H00FF00&"));
+        assert!(ass.contains(r"\t(2000,4000,\fs72)"));
+        if let Ok(mut renderer) = crate::libass::Renderer::new(&[]) {
+            renderer.render(&saved, 1.5, (640, 360))?;
+            let pixels = &renderer
+                .overlay()
+                .context("No text rendered after merging")?
+                .bgra;
+            let (pixels, _) = pixels.as_chunks::<4>();
+            assert!(pixels.iter().any(|p| p[2] > 180 && p[1] < 40));
+            assert!(pixels.iter().any(|p| p[1] > 180 && p[2] < 40));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn merging_across_an_unselected_clip_is_atomic() {
+        let mut project = Project::default();
+        let first = project.add(1.0, 2.0, "First");
+        project.add(2.0, 3.0, "Between");
+        let last = project.add(3.0, 4.0, "Last");
+        let original = project.clone();
+        assert!(project.merge_cues(&BTreeSet::from([first, last])).is_err());
+        assert_eq!(project, original);
+    }
 
     #[test]
     fn splits_at_a_phrase_and_preserves_absolute_animation_time() -> Result<()> {

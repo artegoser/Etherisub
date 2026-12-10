@@ -153,6 +153,22 @@ impl Editor {
         }
     }
 
+    pub(super) fn merge_selected_cues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_cue_list_edit(false, window, cx);
+        self.finish_inline(false, window, cx);
+        let ids = self.selected_cue_ids();
+        match self.project.merge_cues(&ids) {
+            Ok(id) => {
+                self.cue_tools.clear_selection();
+                self.select(id, true, window, cx);
+                self.focus.focus(window);
+                self.note_change(cx);
+                self.status(format!("Merged {} cues", ids.len()), cx);
+            }
+            Err(error) => self.report(error, cx),
+        }
+    }
+
     fn shift_subtitle_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_cue_list_edit(false, window, cx);
         let value = self.cue_tools.offset.read(cx).value();

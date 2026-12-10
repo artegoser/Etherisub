@@ -898,8 +898,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let merge = self.tab == Tab::Cues
+            && self.cue_tools.selected.len() > 1
+            && self.cue_tools.selected.contains(&id);
         self.open_timeline_menu(position, window, cx, move |menu, editor| {
-            Self::cue_menu(menu, editor, id)
+            Self::cue_menu(menu, editor, id, merge)
         });
     }
 
@@ -929,7 +932,23 @@ impl Editor {
         cx.notify();
     }
 
-    fn cue_menu(mut menu: PopupMenu, editor: WeakEntity<Self>, id: u64) -> PopupMenu {
+    fn cue_menu(mut menu: PopupMenu, editor: WeakEntity<Self>, id: u64, merge: bool) -> PopupMenu {
+        if merge {
+            let editor = editor.clone();
+            let shortcut = if cfg!(target_os = "macos") {
+                "Cmd+Shift+M"
+            } else {
+                "Ctrl+Shift+M"
+            };
+            menu = menu.item(
+                PopupMenuItem::new(format!("Merge selected cues · {shortcut}"))
+                    .icon(icon("timeline"))
+                    .on_click(move |_, window, cx| {
+                        let _ =
+                            editor.update(cx, |editor, cx| editor.merge_selected_cues(window, cx));
+                    }),
+            );
+        }
         for (name, glyph, action) in [
             ("Edit properties", "adjustments", CueAction::Edit),
             ("Auto split", "timeline", CueAction::AutoSplit),
@@ -2317,6 +2336,15 @@ impl Editor {
             }
             match key.key.as_str() {
                 "n" => self.confirm_new_project(window, cx),
+                "m" if key.modifiers.shift
+                    && self.tab == Tab::Cues
+                    && self.inline_edit.is_none()
+                    && self.cue_list_edit.is_none()
+                    && !self.inspector.has_focus(window, cx)
+                    && !self.cue_tools.has_focus(window, cx) =>
+                {
+                    self.merge_selected_cues(window, cx)
+                }
                 "s" if key.modifiers.shift => self.save(Save::ProjectAs, window, cx),
                 "s" => self.save(Save::Project, window, cx),
                 "o" if key.modifiers.shift => self.open_dialog(Open::Media, window, cx),
