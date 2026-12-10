@@ -872,7 +872,11 @@ impl Editor {
         } else {
             self.split_target(window.mouse_position(), window)
         };
-        let rotate_handle = if ready && selected.is_some() {
+        let rotate_handle = if ready
+            && selected.is_some()
+            && self.track_sync.is_none()
+            && !self.inspector.font.confirming()
+        {
             self.rotate_handle(cx)
         } else {
             None

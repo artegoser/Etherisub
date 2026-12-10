@@ -1,3 +1,4 @@
+pub(crate) mod sync;
 mod timed_text;
 
 use std::collections::{BTreeMap, VecDeque};

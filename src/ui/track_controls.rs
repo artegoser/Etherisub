@@ -272,6 +272,22 @@ impl Editor {
                     }),
             );
         }
+        if supported
+            && !info.audio_tracks.is_empty()
+            && (info.audio_tracks.len() > 1 || !info.subtitles.is_empty())
+        {
+            bar = bar.child(
+                icon_button(
+                    "sync-tracks",
+                    "wave-sine",
+                    IconLabel::Hint("Sync audio and subtitle tracks"),
+                    false,
+                    cx.listener(|editor, _, window, cx| editor.open_track_sync(window, cx)),
+                    cx,
+                )
+                .disabled(working),
+            );
+        }
         bar
     }
 

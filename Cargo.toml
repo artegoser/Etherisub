@@ -4,6 +4,9 @@ version = "0.1.0-alpha.2"
 edition = "2024"
 license = "AGPL-3.0-only"
 
+[workspace]
+members = ["crates/track-sync"]
+
 [features]
 static-ffmpeg = ["ffmpeg-next/static"]
 
@@ -24,6 +27,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_bytes = "0.11"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
+track-sync = { path = "crates/track-sync" }
 ttf-parser = "0.25.1"
 unicode-segmentation = "1"
 

@@ -28,6 +28,7 @@ mod text_input;
 mod theme;
 mod timeline;
 mod track_controls;
+mod track_sync;
 mod unsaved;
 mod value_field;
 mod vector_preview;
@@ -271,6 +272,7 @@ struct Editor {
     video_render: Option<media_workflows::VideoRender>,
     mux_settings_open: bool,
     track_settings: Option<track_controls::TrackSettings>,
+    track_sync: Option<track_sync::TrackSync>,
     formatting_editor: formatting::FormattingEditor,
     subtitle_settings_open: bool,
     subtitle_settings_scroll: ScrollHandle,
@@ -408,6 +410,7 @@ impl Editor {
             video_render: None,
             mux_settings_open: false,
             track_settings: None,
+            track_sync: None,
             formatting_editor: Default::default(),
             subtitle_settings_open: false,
             subtitle_settings_scroll: ScrollHandle::new(),
@@ -599,6 +602,7 @@ impl Editor {
         if self.unsaved.is_some()
             || self.ass_source.is_some()
             || self.video_render.is_some()
+            || self.track_sync.is_some()
             || self.inspector.font.confirming()
         {
             return;
@@ -2146,6 +2150,15 @@ impl Editor {
             }
             return;
         }
+        if self.track_sync.is_some() {
+            if key.key == "escape" {
+                if !self.cancel_file_picker(window, cx) {
+                    self.close_track_sync(window, cx);
+                }
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.inspector.font.confirming() {
             if key.key == "escape" {
                 self.finish_font_confirmation(false, window, cx);
@@ -2656,6 +2669,7 @@ impl Render for Editor {
                     && this.video_render.is_none()
                     && !this.mux_settings_open
                     && this.track_settings.is_none()
+                    && this.track_sync.is_none()
                     && !this.inspector.font.confirming()
                     && !this.recovery.open
                 {
@@ -2817,6 +2831,9 @@ impl Render for Editor {
             )
             .when_some(self.track_settings.as_ref(), |editor, settings| {
                 editor.child(self.track_settings_dialog(settings, corners, cx))
+            })
+            .when_some(self.track_sync.as_ref(), |editor, sync| {
+                editor.child(self.track_sync_dialog(sync, corners, cx))
             })
             .children(self.font_confirmation(corners, cx))
             .when(self.mux_settings_open, |editor| {
