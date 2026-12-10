@@ -12,6 +12,7 @@ const MAGIC: &[u8; 4] = b"ETHP";
 const VERSION: u16 = 1;
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProjectFile {
     subtitles: ByteBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,13 +28,6 @@ struct ProjectFile {
     scale_outline_and_shadow: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     scale_blur_with_canvas: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum SavedProject {
-    WithSubtitles(ProjectFile),
-    Legacy(Project),
 }
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
@@ -75,36 +69,29 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         .context("Truncated Etherisub project header")?;
     let version = u16::from_le_bytes(*version);
     ensure!(
-        matches!(version, VERSION | 2),
+        version == VERSION,
         "Unsupported Etherisub project format version {version}"
     );
-    let saved: SavedProject =
+    let file: ProjectFile =
         ciborium::from_reader(&mut payload).context("Decode Etherisub project")?;
     ensure!(payload.is_empty(), "Trailing data in Etherisub project");
-    let project = match saved {
-        SavedProject::WithSubtitles(file) => {
-            let mut project =
-                super::eths::read(&file.subtitles).context("Decode project subtitles")?;
-            project.media = file.media;
-            project.playhead = file.playhead;
-            project.fps = file.fps;
-            let rendering = Arc::make_mut(&mut project.rendering);
-            rendering.reference_size = file.reference_size;
-            rendering.scale_outline_and_shadow = file.scale_outline_and_shadow;
-            rendering.scale_blur_with_canvas = file.scale_blur_with_canvas;
-            if let Some(canvas) = file.canvas {
-                ensure!(
-                    canvas
-                        .into_iter()
-                        .all(|length| (1..=32768).contains(&length)),
-                    "Invalid canvas size"
-                );
-                project.resize_canvas(canvas);
-            }
-            project
-        }
-        SavedProject::Legacy(project) => project,
-    };
+    let mut project = super::eths::read(&file.subtitles).context("Decode project subtitles")?;
+    project.media = file.media;
+    project.playhead = file.playhead;
+    project.fps = file.fps;
+    let rendering = Arc::make_mut(&mut project.rendering);
+    rendering.reference_size = file.reference_size;
+    rendering.scale_outline_and_shadow = file.scale_outline_and_shadow;
+    rendering.scale_blur_with_canvas = file.scale_blur_with_canvas;
+    if let Some(canvas) = file.canvas {
+        ensure!(
+            canvas
+                .into_iter()
+                .all(|length| (1..=32768).contains(&length)),
+            "Invalid canvas size"
+        );
+        project.resize_canvas(canvas);
+    }
     project.validate()?;
     Ok(project)
 }

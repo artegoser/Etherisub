@@ -845,12 +845,12 @@ mod tests {
         assert_eq!(read(&path)?.0, project);
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
-        bytes[4] = 3;
+        bytes[4] = 2;
         assert!(
             decode_bytes(Format::Project, &bytes)
                 .unwrap_err()
                 .to_string()
-                .contains("format version 3")
+                .contains("format version 2")
         );
         Ok(())
     }

@@ -13,11 +13,8 @@ const VERSION: u16 = 1;
 /// The subtitle document uses the same editable cues and visual resources as
 /// the project. Its envelope contains only the data of the subtitle track.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Subtitles<Cues> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    canvas: Option<[u32; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fps: Option<f64>,
     cues: Cues,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layers: BTreeMap<i32, String>,
@@ -38,8 +35,6 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
 pub(super) fn write_native(mut project: Project, out: &mut impl Write) -> Result<()> {
     project.encode_track_percentages();
     let subtitles = Subtitles {
-        canvas: None,
-        fps: None,
         cues: &project.cues,
         layers: project.layers.clone(),
         speakers: project.speakers.clone(),
@@ -60,10 +55,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         .split_first_chunk::<2>()
         .context("Truncated ETHS header")?;
     let version = u16::from_le_bytes(*version);
-    ensure!(
-        matches!(version, VERSION | 2),
-        "Unsupported ETHS version {version}"
-    );
+    ensure!(version == VERSION, "Unsupported ETHS version {version}");
     let subtitles: Subtitles<Vec<Cue>> =
         ciborium::from_reader(&mut payload).context("Decode Etherisub subtitles")?;
     ensure!(payload.is_empty(), "Trailing data in ETHS file");
@@ -75,14 +67,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         rendering: subtitles.rendering,
         ..Project::default()
     };
-    match (subtitles.canvas, subtitles.fps) {
-        (Some(canvas), Some(fps)) => {
-            [project.width, project.height] = canvas;
-            project.fps = fps;
-        }
-        (None, None) => project.restore_track_percentages(),
-        _ => anyhow::bail!("Incomplete legacy ETHS canvas and frame rate"),
-    }
+    project.restore_track_percentages();
     project.validate()?;
     Ok(project)
 }
@@ -119,7 +104,6 @@ mod tests {
         write(&project, &mut bytes).unwrap();
         assert_eq!(&bytes[..6], b"ETHS\x01\x00");
         let payload: Subtitles<Vec<Cue>> = ciborium::from_reader(&bytes[6..]).unwrap();
-        assert_eq!((payload.canvas, payload.fps), (None, None));
         assert_eq!(
             payload.cues[0].tracks[&Property::X].keys[0].value,
             Value::Scalar(20.0)
@@ -158,8 +142,8 @@ mod tests {
                 .to_string()
                 .contains("Trailing data")
         );
-        bytes[4] = 4;
-        assert!(read(&bytes).unwrap_err().to_string().contains("version 4"));
+        bytes[4] = 2;
+        assert!(read(&bytes).unwrap_err().to_string().contains("version 2"));
         assert!(read(b"ETHS\x01\x00").is_err());
     }
 

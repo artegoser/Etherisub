@@ -52,7 +52,7 @@ impl Project {
         }
         self.use_relative_track_effects();
         self.scale_canvas(PERCENT_CANVAS, None, 100.0);
-        // The track version implies that blur is relative to the canvas.
+        // ETHS layout always uses canvas-relative blur.
         Arc::make_mut(&mut self.rendering).scale_blur_with_canvas = false;
     }
 
