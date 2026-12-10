@@ -1,0 +1,59 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust and check formatting
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          echo 'RUSTUP_TOOLCHAIN=stable' >> "$GITHUB_ENV"
+          cargo +stable fmt --all -- --check
+
+      - name: Install Linux build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev pkg-config nasm \
+            libasound2-dev libudev-dev libwayland-dev libx11-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libva-dev \
+            ffmpeg fonts-dejavu-core libass9 libdav1d-dev
+
+      - name: Build FFmpeg
+        env:
+          FFMPEG_VENDOR_DIR: ${{ runner.temp }}/etherisub-ffmpeg
+        run: |
+          source scripts/ffmpeg.sh
+          prefix="$FFMPEG_VENDOR_DIR/checks"
+          prepare_ffmpeg
+          build_ffmpeg "$prefix" --disable-static --enable-shared --enable-libdav1d --enable-decoder=libdav1d
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: checks-${{ hashFiles('scripts/ffmpeg.sh', '.github/workflows/checks.yml') }}
+          cache-bin: false
+
+      - name: Test workspace
+        run: cargo test --workspace --locked
+
+      - name: Test seeking on the selected AV1 stream
+        run: cargo test --locked seeks_on_the_selected_av1_stream -- --ignored
