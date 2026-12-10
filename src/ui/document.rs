@@ -1,14 +1,21 @@
+mod files;
+mod history;
+
 use std::path::{Path, PathBuf};
 
+use gpui::{Context, Window};
+
+use crate::formats::Format;
 use crate::media;
 use crate::model::{FrameGrid, Project};
 
-use super::{history, media_workflows};
+use super::{Editor, media_workflows, vector_preview};
+use history::History;
 
 #[derive(Default)]
 pub(super) struct Document {
     pub(super) project: Project,
-    history: history::History,
+    history: History,
     pub(super) path: Option<PathBuf>,
     pub(super) embedded: Option<media_workflows::Embedded>,
     pub(super) dirty: bool,
@@ -85,5 +92,139 @@ impl Document {
         if let Some(track) = &mut self.embedded {
             track.path = path.to_owned();
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Open {
+    Project,
+    Subtitles,
+    Media,
+}
+
+impl Open {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Open project",
+            Self::Subtitles => "Open subtitles",
+            Self::Media => "Open media",
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Self::Project => "folder-open",
+            Self::Subtitles => "file-text",
+            Self::Media => "video",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Save {
+    Project,
+    ProjectAs,
+    Export(Format),
+}
+
+impl Save {
+    pub(super) fn format(self) -> Format {
+        match self {
+            Self::Project | Self::ProjectAs => Format::Project,
+            Self::Export(format) => format,
+        }
+    }
+
+    pub(super) fn is_project(self) -> bool {
+        matches!(self, Self::Project | Self::ProjectAs)
+    }
+}
+
+impl Editor {
+    pub(super) fn note_change(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_edit(cx);
+        self.document.dirty = true;
+        if self.preview_drag.is_none()
+            && self.vector_gesture.is_none()
+            && self.timeline_drag.is_none()
+            && !self.audio_timeline.editing()
+            && !self.inspector.scrubbing()
+            && !self.inspector.dragging_color(cx)
+            && !self.formatting_editor.dragging_color
+            && self.inline_edit.is_none()
+        {
+            self.finish_history();
+        }
+    }
+
+    pub(super) fn note_caption_edit(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.invalidate_edit(cx);
+        self.document.record_caption_edit(index);
+    }
+
+    fn invalidate_edit(&mut self, cx: &mut Context<Self>) {
+        self.timeline_selection.keys.clear();
+        if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
+            self.leave_mask_edit();
+        }
+        self.cue_list_rows.invalidate();
+        cx.notify();
+    }
+
+    pub(super) fn finish_history(&mut self) {
+        if self.document.commit_edit() {
+            self.cue_list_rows.invalidate();
+        }
+    }
+
+    pub(super) fn restore_history(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unsaved.is_some()
+            || self.ass_source.is_some()
+            || self.video_render.is_some()
+            || self.track_sync.is_some()
+            || self.inspector.font.confirming()
+        {
+            return;
+        }
+        self.finish_inline(false, window, cx);
+        self.finish_cue_list_edit(false, window, cx);
+        self.finish_property_scrub(cx);
+        window.focus(&self.focus);
+        self.preview_drag = None;
+        self.vector_gesture = None;
+        self.timeline_drag = None;
+        self.timeline_selection = Default::default();
+        self.timeline_motion = Default::default();
+        self.cue_range = None;
+        self.audio_timeline.cancel_drag();
+        let Some(media_changed) = self.document.restore(forward) else {
+            return;
+        };
+        if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
+            self.leave_mask_edit();
+        }
+        self.selected_layer = self.cue().map(|cue| cue.layer);
+        self.cue_list_rows.invalidate();
+        if media_changed {
+            if let Some(media) = self.document.project.media.clone() {
+                self.load_media(media, false, window, cx);
+            } else {
+                self.audio_timeline.reset(window);
+                self.unload_media(window);
+            }
+        }
+        if self.cue().is_none() {
+            self.deselect(cx);
+        }
+        self.key = None;
+        self.graph_range = None;
+        self.inspector
+            .sync(self.cue(), self.playback.time, true, window, cx);
+        cx.notify();
     }
 }

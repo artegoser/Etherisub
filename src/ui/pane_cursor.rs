@@ -2,7 +2,9 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{prelude::*, *};
 
-use super::{MIN_EDITOR_WIDTH, MIN_PLAYER_HEIGHT, MIN_PROPERTIES_WIDTH, MIN_TIMELINE_HEIGHT};
+use super::workspace::{
+    MIN_EDITOR_WIDTH, MIN_PLAYER_HEIGHT, MIN_PROPERTIES_WIDTH, MIN_TIMELINE_HEIGHT,
+};
 
 pub(super) fn limits(preview: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     canvas(

@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, RenderImage, Window};
 
@@ -568,5 +568,57 @@ impl Editor {
         if edited {
             self.note_change(cx);
         }
+    }
+
+    pub(super) fn reveal_time(&mut self) {
+        if self.playback.time < self.view.start || self.playback.time > self.view.end() {
+            self.view_transition = None;
+            self.view.start = (self.playback.time - self.view.span * 0.15).max(0.0);
+            self.clamp_time_scroll();
+        }
+    }
+
+    pub(super) fn ensure_task(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.task.is_some() {
+            return;
+        }
+        self.task = Some(cx.spawn_in(window, async move |editor, cx| {
+            let interval = Duration::from_nanos(16_666_667);
+            let mut deadline = Instant::now() + interval;
+            loop {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let keep = editor
+                    .update_in(cx, |editor, window, cx| editor.tick(window, cx))
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+                deadline += interval;
+                let now = Instant::now();
+                if deadline < now {
+                    deadline = now + interval;
+                }
+            }
+            let _ = editor.update_in(cx, |editor, _, _| {
+                editor.task.take();
+            });
+        }));
+    }
+
+    pub(super) fn animate_view(&mut self, to: View, window: &Window, cx: &mut Context<Self>) {
+        self.view_transition = Some((Instant::now(), self.view, to));
+        self.ensure_task(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn zoom_view(&mut self, factor: f64, window: &Window, cx: &mut Context<Self>) {
+        let mut to = self.view_transition.map_or(self.view, |(_, _, to)| to);
+        to.zoom(factor, self.playback.time);
+        to.start = to
+            .start
+            .min(((self.duration() * 1.02).max(10.0) - to.span).max(0.0));
+        self.animate_view(to, window, cx);
     }
 }
