@@ -2708,6 +2708,7 @@ impl Render for Editor {
                     .flex_1()
                     .min_h_0()
                     .relative()
+                    .child(self.timeline_wheel_shortcuts(cx))
                     .child(
                         h_resizable("workspace-columns")
                             .child(

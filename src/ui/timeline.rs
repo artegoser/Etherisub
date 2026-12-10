@@ -16,7 +16,7 @@ use super::drawing::{
 };
 use super::scrolling::THUMB_TARGET;
 use super::theme::{Palette, mix, palette, radii};
-use super::{Editor, IconLabel, MONO, icon_button};
+use super::{Editor, IconLabel, MONO, Tab, icon_button};
 use crate::model::vector::PathKeyframe;
 use crate::model::{Cue, FrameGrid, Keyframe, Project, Property, Track, Value};
 
@@ -130,6 +130,33 @@ pub(super) struct Axis {
     lane: f32,
     cue_lanes: usize,
     key_lanes: usize,
+}
+
+#[derive(Clone, Copy)]
+enum WheelShortcut {
+    Zoom,
+    Time,
+    Tracks,
+}
+
+impl WheelShortcut {
+    fn for_modifiers(modifiers: Modifiers) -> Option<Self> {
+        match (
+            modifiers.control || modifiers.platform,
+            modifiers.shift,
+            modifiers.alt,
+        ) {
+            (true, false, false) => Some(Self::Zoom),
+            (false, true, false) => Some(Self::Time),
+            (false, false, true) => Some(Self::Tracks),
+            _ => None,
+        }
+    }
+}
+
+fn wheel_axis(delta: Point<Pixels>) -> Pixels {
+    // X11 exposes Shift + vertical wheel as a horizontal delta.
+    if delta.y == px(0.0) { delta.x } else { delta.y }
 }
 
 #[derive(Clone, Copy)]
@@ -1480,7 +1507,13 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::ruler_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::ruler_down))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                this.wheel(event, window, cx, window.line_height(), Self::scroll_ruler);
+                this.wheel(
+                    event,
+                    window,
+                    cx,
+                    window.line_height(),
+                    Self::scroll_time_axis,
+                );
             }))
             .child(
                 canvas(
@@ -2281,14 +2314,79 @@ impl Editor {
             .children(self.track_scrollbars(cx))
     }
 
-    fn scroll_ruler(
+    pub(super) fn timeline_wheel_shortcuts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let listener = cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            if WheelShortcut::for_modifiers(event.modifiers).is_some() {
+                this.wheel(
+                    event,
+                    window,
+                    cx,
+                    window.line_height(),
+                    Self::apply_wheel_shortcut,
+                );
+            }
+        });
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                    if phase.capture() && hitbox.should_handle_scroll(window) {
+                        listener(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn apply_wheel_shortcut(
         &mut self,
         event: &ScrollWheelEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let axis = Axis::new(self.view, self.ruler_bounds.get());
-        self.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
+        let wheel = wheel_axis(event.delta.pixel_delta(window.line_height()));
+        match WheelShortcut::for_modifiers(event.modifiers) {
+            Some(WheelShortcut::Zoom) => {
+                self.view_transition = None;
+                let anchor = if (axis.start_x()..=axis.end_x()).contains(&event.position.x) {
+                    axis.time(event.position.x)
+                } else {
+                    self.view.start + self.view.span * 0.5
+                };
+                let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
+                self.view.zoom(factor, anchor);
+                if self.clock.is_some() && !self.scrubbing() {
+                    self.view.follow_playhead(self.time);
+                }
+                self.clamp_time_scroll();
+            }
+            Some(WheelShortcut::Time) => self.pan_time(axis, wheel),
+            Some(WheelShortcut::Tracks) if self.tab == Tab::Timeline => {
+                self.scroll_track(self.timeline_y - wheel);
+            }
+            Some(WheelShortcut::Tracks) => {
+                let list = &self.cue_list_scroll.0.borrow().base_handle;
+                let offset = list.offset();
+                let y = (offset.y + wheel).clamp(-list.max_offset().height, px(0.0));
+                list.set_offset(point(offset.x, y));
+            }
+            None => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn scroll_time_axis(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let axis = Axis::new(self.view, self.ruler_bounds.get());
+        self.pan_time(axis, event.delta.pixel_delta(window.line_height()).x);
         cx.stop_propagation();
         cx.notify();
     }
@@ -2302,8 +2400,7 @@ impl Editor {
         self.view_transition = None;
         let axis = self.timeline_axis();
         let delta = event.delta.pixel_delta(window.line_height());
-        // X11 can put a shifted vertical wheel event into the horizontal delta.
-        let wheel = if delta.y == px(0.0) { delta.x } else { delta.y };
+        let wheel = wheel_axis(delta);
         let horizontal_modifier = event.modifiers.control || event.modifiers.platform;
         if event.modifiers.shift
             && horizontal_modifier
@@ -2319,21 +2416,17 @@ impl Editor {
                 min: center + (range.min - center) * factor,
                 max: center + (range.max - center) * factor,
             });
+        } else if event.modifiers.shift && event.modifiers.alt && !horizontal_modifier {
+            let viewport = self.timeline_viewport.get();
+            let relative = event.position.y - viewport.top();
+            let height = self.track_height(viewport.size.height);
+            self.timeline_track_scale =
+                (self.timeline_track_scale * (f32::from(wheel) * 0.006).exp()).clamp(0.65, 2.5);
+            let new_height = self.track_height(viewport.size.height);
+            self.scroll_track((self.timeline_y + relative) * (new_height / height) - relative);
         } else {
-            if event.modifiers.shift && !event.modifiers.alt && !horizontal_modifier {
-                let viewport = self.timeline_viewport.get();
-                let relative = event.position.y - viewport.top();
-                let height = self.track_height(viewport.size.height);
-                self.timeline_track_scale =
-                    (self.timeline_track_scale * (f32::from(wheel) * 0.006).exp()).clamp(0.65, 2.5);
-                let new_height = self.track_height(viewport.size.height);
-                self.scroll_track((self.timeline_y + relative) * (new_height / height) - relative);
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            self.pan_zoom_timeline(axis, event, delta);
-            if !event.modifiers.alt && !event.modifiers.control && !event.modifiers.platform {
+            self.pan_time(axis, if horizontal_modifier { wheel } else { delta.x });
+            if !horizontal_modifier {
                 self.scroll_track(self.timeline_y - delta.y);
             }
         }
@@ -2341,28 +2434,9 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn pan_zoom_timeline(
-        &mut self,
-        axis: Axis,
-        event: &ScrollWheelEvent,
-        delta: Point<Pixels>,
-    ) {
+    fn pan_time(&mut self, axis: Axis, offset: Pixels) {
         self.view_transition = None;
-        if event.modifiers.alt {
-            let wheel = if delta.y == px(0.0) { delta.x } else { delta.y };
-            let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
-            self.view.zoom(factor, axis.time(event.position.x));
-            if self.clock.is_some() && !self.scrubbing() {
-                self.view.follow_playhead(self.time);
-            }
-        } else {
-            let offset = if event.modifiers.control || event.modifiers.platform {
-                if delta.x != px(0.0) { delta.x } else { delta.y }
-            } else {
-                delta.x
-            };
-            self.view.start -= f64::from(f32::from(offset)) / axis.width() * self.view.span;
-        }
+        self.view.start -= f64::from(f32::from(offset)) / axis.width() * self.view.span;
         self.clamp_time_scroll();
     }
 

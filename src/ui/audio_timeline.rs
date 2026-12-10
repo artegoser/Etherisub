@@ -230,7 +230,13 @@ impl Editor {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_timeline_pan))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::audio_end_here))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                this.wheel(event, window, cx, window.line_height(), Self::audio_scroll);
+                this.wheel(
+                    event,
+                    window,
+                    cx,
+                    window.line_height(),
+                    Self::scroll_time_axis,
+                );
             }))
             .child(
                 canvas(
@@ -474,18 +480,6 @@ impl Editor {
             };
             self.place_selected_cue(cue.layer, cue.start, time.max(earliest), cx);
         }
-    }
-
-    fn audio_scroll(
-        &mut self,
-        event: &ScrollWheelEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let axis = self.audio_timeline.axis(self.view);
-        self.pan_zoom_timeline(axis, event, event.delta.pixel_delta(window.line_height()));
-        cx.stop_propagation();
-        cx.notify();
     }
 
     pub(super) fn move_audio_drag(
