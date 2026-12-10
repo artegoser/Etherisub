@@ -54,11 +54,11 @@ impl Editor {
 
     pub(super) fn subtitle_settings_panel(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let settings = &self.project.rendering;
+        let settings = &self.document.project.rendering;
         let target = cx.entity().downgrade();
         let size = settings
             .reference_size
-            .unwrap_or([self.project.width, self.project.height]);
+            .unwrap_or([self.document.project.width, self.document.project.height]);
         let resolution = self.resolution_fields(size, cx);
         let font_rows = settings.fonts.iter().map(|font| {
             let name = font.name.clone();
@@ -94,7 +94,8 @@ impl Editor {
                     IconLabel::None,
                     false,
                     cx.listener(move |editor, _, _, cx| {
-                        let fonts = &mut Arc::make_mut(&mut editor.project.rendering).fonts;
+                        let fonts =
+                            &mut Arc::make_mut(&mut editor.document.project.rendering).fonts;
                         Arc::make_mut(fonts).retain(|font| font.name != name);
                         editor.note_change(cx);
                     }),
@@ -111,7 +112,8 @@ impl Editor {
                 settings.title.clone(),
                 cx,
                 |title, editor, _, cx| {
-                    Arc::make_mut(&mut editor.project.rendering).title = title.trim().to_owned();
+                    Arc::make_mut(&mut editor.document.project.rendering).title =
+                        title.trim().to_owned();
                     editor.note_change(cx);
                     true
                 },
@@ -129,7 +131,8 @@ impl Editor {
                             "App default (wrap at words)",
                             target.clone(),
                             |value, editor, _, cx| {
-                                Arc::make_mut(&mut editor.project.rendering).wrapping = value;
+                                Arc::make_mut(&mut editor.document.project.rendering).wrapping =
+                                    value;
                                 editor.note_change(cx);
                             },
                         )
@@ -149,7 +152,8 @@ impl Editor {
                             "Unspecified",
                             target.clone(),
                             |value, editor, _, cx| {
-                                Arc::make_mut(&mut editor.project.rendering).color_matrix = value;
+                                Arc::make_mut(&mut editor.document.project.rendering)
+                                    .color_matrix = value;
                                 editor.note_change(cx);
                             },
                         )
@@ -177,7 +181,7 @@ impl Editor {
                             "Default",
                             target,
                             |value, editor, _, cx| {
-                                Arc::make_mut(&mut editor.project.rendering)
+                                Arc::make_mut(&mut editor.document.project.rendering)
                                     .scale_outline_and_shadow = value;
                                 editor.note_change(cx);
                             },
@@ -231,9 +235,9 @@ impl Editor {
 
     fn resolution_fields(&self, size: [u32; 2], cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let custom = self.project.rendering.reference_size.is_some();
-        let canvas = self.project.canvas_size();
-        if self.project.canvas_from_video {
+        let custom = self.document.project.rendering.reference_size.is_some();
+        let canvas = self.document.project.canvas_size();
+        if self.document.project.canvas_from_video {
             let [width, height] = canvas;
             return value_field::label(format!("Video canvas · {width} × {height}"), cx);
         }
@@ -248,9 +252,9 @@ impl Editor {
                 cx,
                 |editor, axis, n| {
                     if axis == 0 {
-                        editor.project.width = n;
+                        editor.document.project.width = n;
                     } else {
-                        editor.project.height = n;
+                        editor.document.project.height = n;
                     }
                 },
             ))
@@ -271,7 +275,7 @@ impl Editor {
                         if custom { "Custom" } else { "Use canvas" },
                         custom,
                         cx.listener(move |editor, _, _, cx| {
-                            Arc::make_mut(&mut editor.project.rendering).reference_size =
+                            Arc::make_mut(&mut editor.document.project.rendering).reference_size =
                                 (!custom).then_some(canvas);
                             editor.note_change(cx);
                         }),
@@ -285,7 +289,7 @@ impl Editor {
                     size,
                     cx,
                     move |editor, axis, n| {
-                        let size = Arc::make_mut(&mut editor.project.rendering)
+                        let size = Arc::make_mut(&mut editor.document.project.rendering)
                             .reference_size
                             .get_or_insert(size);
                         size[axis] = n;
@@ -310,22 +314,22 @@ impl Editor {
             cx,
             |editor, path, window, cx| {
                 let Some(path) = path else { return };
-                let project = editor.path.clone();
-                let media = editor.project.media.clone();
+                let project = editor.document.path.clone();
+                let media = editor.document.project.media.clone();
                 let task =
                     cx.background_spawn(async move { super::inspector_font::read_font(&path) });
                 cx.spawn_in(window, async move |editor, cx| {
                     let result = task.await;
                     let _ = editor.update_in(cx, |editor, _, cx| {
                         if !editor.subtitle_settings_open
-                            || editor.path != project
-                            || editor.project.media != media
+                            || editor.document.path != project
+                            || editor.document.project.media != media
                         {
                             return;
                         }
                         match result {
                             Ok(font) => {
-                                if editor.project.embed_font(font) {
+                                if editor.document.project.embed_font(font) {
                                     editor.note_change(cx);
                                 }
                             }
@@ -364,7 +368,8 @@ fn dimensions(
                         0,
                         cx,
                         move |value, editor, _, cx| {
-                            if editor.project.canvas_from_video || !(1.0..=32768.0).contains(&value)
+                            if editor.document.project.canvas_from_video
+                                || !(1.0..=32768.0).contains(&value)
                             {
                                 return false;
                             }

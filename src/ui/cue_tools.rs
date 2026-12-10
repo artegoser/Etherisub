@@ -157,7 +157,7 @@ impl Editor {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_inline(false, window, cx);
         let ids = self.selected_cue_ids();
-        match self.project.merge_cues(&ids) {
+        match self.document.project.merge_cues(&ids) {
             Ok(id) => {
                 self.cue_tools.clear_selection();
                 self.select(id, true, window, cx);
@@ -181,20 +181,28 @@ impl Editor {
         };
         let ids = match self.cue_tools.scope {
             TimingScope::Selected => self.selected_cue_ids(),
-            TimingScope::All => self.project.cues.iter().map(|cue| cue.id).collect(),
-            TimingScope::FromPlayhead => self
+            TimingScope::All => self
+                .document
                 .project
                 .cues
                 .iter()
-                .filter(|cue| cue.start >= self.time)
+                .map(|cue| cue.id)
+                .collect(),
+            TimingScope::FromPlayhead => self
+                .document
+                .project
+                .cues
+                .iter()
+                .filter(|cue| cue.start >= self.playback.time)
                 .map(|cue| cue.id)
                 .collect(),
         };
-        match self.project.shift_cues(&ids, ms / 1_000.0) {
+        match self.document.project.shift_cues(&ids, ms / 1_000.0) {
             Ok(0) => self.status("No cues shifted", cx),
             Ok(count) => {
                 self.note_change(cx);
-                self.inspector.sync(self.cue(), self.time, true, window, cx);
+                self.inspector
+                    .sync(self.cue(), self.playback.time, true, window, cx);
                 self.status(format!("Shifted {count} cues by {ms:+} ms"), cx);
             }
             Err(error) => self.report(error, cx),
@@ -206,12 +214,17 @@ impl Editor {
         let Some(id) = self.selected else {
             return;
         };
-        if !self.project.save_style(id, &name, self.time) {
+        if !self
+            .document
+            .project
+            .save_style(id, &name, self.playback.time)
+        {
             self.report("Select a text cue and enter a style name", cx);
             return;
         }
         self.note_change(cx);
-        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        self.inspector
+            .sync(self.cue(), self.playback.time, true, window, cx);
         self.status(format!("Saved style {}", name.trim()), cx);
     }
 
@@ -222,9 +235,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let ids = self.selected_cue_ids();
-        if self.project.assign_style(&ids, name) {
+        if self.document.project.assign_style(&ids, name) {
             self.note_change(cx);
-            self.inspector.sync(self.cue(), self.time, true, window, cx);
+            self.inspector
+                .sync(self.cue(), self.playback.time, true, window, cx);
         }
     }
 
@@ -314,7 +328,7 @@ impl Editor {
                     }
                     menu
                 });
-            let names: Vec<_> = self.project.styles.keys().cloned().collect();
+            let names: Vec<_> = self.document.project.styles.keys().cloned().collect();
             let current = self.cue().and_then(|cue| cue.style.as_ref()).map_or_else(
                 || "Apply style…".to_owned(),
                 |name| format!("Style: {name}"),

@@ -1312,7 +1312,7 @@ impl Editor {
     }
 
     pub(super) fn reveal_layer(&mut self, layer: i32) {
-        let layers = self.project.layer_ids();
+        let layers = self.document.project.layer_ids();
         self.cue_lanes.set(layers.len());
         let Some(row) = layers.iter().position(|&id| id == layer) else {
             return;
@@ -1416,7 +1416,7 @@ impl Editor {
         self.focus.focus(window);
         self.view_transition = None;
         let origin = event.position.x.clamp(axis.start_x(), axis.end_x());
-        let start = self.project.snap(axis.time(origin));
+        let start = self.document.project.snap(axis.time(origin));
         let layer = if pane == RangePane::Timeline {
             self.layer_at(axis, event.position.y)
         } else {
@@ -1444,7 +1444,7 @@ impl Editor {
     pub(super) fn move_cue_range(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if let Some(range) = &mut self.cue_range {
             if event.pressed_button == Some(MouseButton::Left) {
-                range.update(event.position.x, &self.project, Instant::now());
+                range.update(event.position.x, &self.document.project, Instant::now());
             } else {
                 self.cue_range = None;
             }
@@ -1460,7 +1460,7 @@ impl Editor {
     ) {
         if let Some(mut range) = self.cue_range.take() {
             let now = Instant::now();
-            range.update(x, &self.project, now);
+            range.update(x, &self.document.project, now);
             if range.start != range.end {
                 let id = self.add_empty_cue(
                     range.start.min(range.end),
@@ -1500,9 +1500,9 @@ impl Editor {
         let p = palette(cx);
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
-        let time = self.timeline_position(self.time);
-        let frames = self.project.frames.clone();
-        let fps = self.project.fps;
+        let time = self.timeline_position(self.playback.time);
+        let frames = self.document.project.frames.clone();
+        let fps = self.document.project.fps;
         div()
             .relative()
             .h(px(RULER_HEIGHT))
@@ -1600,7 +1600,7 @@ impl Editor {
             if self.has_video_preview() {
                 at
             } else {
-                self.project.snap(at)
+                self.document.project.snap(at)
             },
             window,
             cx,
@@ -1610,18 +1610,25 @@ impl Editor {
 
     pub(super) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let layers = self.project.layer_ids();
+        let layers = self.document.project.layer_ids();
         let project = if matches!(self.timeline_drag, Some(TimelineDrag::Group(_))) {
             self.timeline_preview_project()
         } else {
-            &self.project
+            &self.document.project
         };
         let mut visible = clips(project, &layers, self.timeline_axis().cue_paint_view());
         let cue_lanes = layers.len();
         self.cue_lanes.set(cue_lanes);
         let names: Vec<_> = layers
             .iter()
-            .map(|id| self.project.layers.get(id).cloned().unwrap_or_default())
+            .map(|id| {
+                self.document
+                    .project
+                    .layers
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default()
+            })
             .collect();
         let active_layer = self.selected_layer;
         let (rows, sliding_clip, moving) = self.timeline_motion.frame(cue_lanes, Instant::now());
@@ -1645,7 +1652,7 @@ impl Editor {
                     clip.lane = source;
                 }
                 let clip = row
-                    .zip(self.project.cues.iter().find(|cue| cue.id == id))
+                    .zip(self.document.project.cues.iter().find(|cue| cue.id == id))
                     .map(|(row, cue)| {
                         let mut clip = Clip::new(cue, row);
                         clip.start = draft.start;
@@ -1669,8 +1676,8 @@ impl Editor {
         });
         let layout_rows = cue_lanes + usize::from(new_layer.is_some());
         let outer_slots = (
-            dragging_clip && self.project.next_outer_layer(true).is_some(),
-            dragging_clip && self.project.next_outer_layer(false).is_some(),
+            dragging_clip && self.document.project.next_outer_layer(true).is_some(),
+            dragging_clip && self.document.project.next_outer_layer(false).is_some(),
         );
         let state = self.timeline_bounds.clone();
         let viewport_state = self.timeline_viewport.clone();
@@ -1686,8 +1693,8 @@ impl Editor {
         });
         let editing_row = rename.as_ref().map(|(index, _, _)| *index);
         let view = self.view;
-        let time = self.timeline_position(self.time);
-        let frames = self.project.frames.clone();
+        let time = self.timeline_position(self.playback.time);
+        let frames = self.document.project.frames.clone();
         let selected = project
             .cues
             .iter()
@@ -1703,9 +1710,9 @@ impl Editor {
         let trim_id = trim_clip.as_ref().map(|clip| clip.id);
         let has_cue = selected.is_some();
         let key_lanes = selected.as_ref().map_or(0, cue_key_lanes);
-        let fps = self.project.fps;
+        let fps = self.document.project.fps;
         let show_playhead_keys = self.show_playhead_keys();
-        let current_frame = show_playhead_keys.then(|| self.project.frame(time));
+        let current_frame = show_playhead_keys.then(|| self.document.project.frame(time));
         let property = self.property;
         let key = (key_selection.len() < 2)
             .then(|| self.graph_key(show_playhead_keys))
@@ -2364,8 +2371,8 @@ impl Editor {
                 };
                 let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
                 self.view.zoom(factor, anchor);
-                if self.clock.is_some() && !self.scrubbing() {
-                    self.view.follow_playhead(self.time);
+                if self.playback.clock.is_some() && !self.scrubbing() {
+                    self.view.follow_playhead(self.playback.time);
                 }
                 self.clamp_time_scroll();
             }
@@ -2448,7 +2455,7 @@ impl Editor {
 
     fn layer_at(&self, axis: Axis, y: Pixels) -> Option<i32> {
         let row = axis.cue_lane_at(y)?;
-        self.project.layer_ids().get(row).copied()
+        self.document.project.layer_ids().get(row).copied()
     }
 
     fn clip_target(
@@ -2470,13 +2477,13 @@ impl Editor {
         };
         if top + edge >= viewport.top()
             && (top - px(16.0)..=top + above).contains(&y)
-            && let Some(layer) = self.project.next_outer_layer(true)
+            && let Some(layer) = self.document.project.next_outer_layer(true)
         {
             return (layer, Some(NewLayer::Above));
         }
         if bottom - edge <= viewport.bottom()
             && (bottom - edge..=bottom + px(22.0)).contains(&y)
-            && let Some(layer) = self.project.next_outer_layer(false)
+            && let Some(layer) = self.document.project.next_outer_layer(false)
         {
             return (layer, Some(NewLayer::Below));
         }
@@ -2494,13 +2501,21 @@ impl Editor {
     }
 
     pub(super) fn timeline_preview_project(&self) -> &Project {
-        self.timeline_motion.scene.as_ref().unwrap_or(&self.project)
+        self.timeline_motion
+            .scene
+            .as_ref()
+            .unwrap_or(&self.document.project)
     }
 
     pub(super) fn cancel_placement_drag(&mut self) {
         let now = Instant::now();
         if let Some(TimelineDrag::Clip { id, layer, .. }) = self.timeline_drag
-            && let Some(row) = self.project.layer_ids().iter().position(|&id| id == layer)
+            && let Some(row) = self
+                .document
+                .project
+                .layer_ids()
+                .iter()
+                .position(|&id| id == layer)
         {
             self.timeline_motion.preview_clip(id, row, row, now);
         }
@@ -2513,8 +2528,9 @@ impl Editor {
 
     fn cue_at(&self, axis: Axis, at: Point<Pixels>) -> Option<Clip> {
         let row = axis.cue_lane_at(at.y)?;
-        let layer = self.project.layer_ids().get(row).copied()?;
-        self.project
+        let layer = self.document.project.layer_ids().get(row).copied()?;
+        self.document
+            .project
             .cues
             .iter()
             .filter(|cue| {
@@ -2540,18 +2556,19 @@ impl Editor {
             let blocked = std::mem::take(&mut self.timeline_selection.blocked);
             self.timeline_selection.snap = None;
             match drag {
-                TimelineDrag::Scrub(_) => self.seek(self.time, window, cx),
+                TimelineDrag::Scrub(_) => self.seek(self.playback.time, window, cx),
                 TimelineDrag::Marquee(marquee) => self.finish_marquee(marquee, window, cx),
                 TimelineDrag::Group(_) => {
                     if let Some(project) = scene {
-                        self.project = project;
+                        self.document.project = project;
                         if let Some(cue) = self.cue() {
                             self.selected_layer = Some(cue.layer);
                         }
                         let keys = std::mem::take(&mut self.timeline_selection.keys);
                         self.note_change(cx);
                         self.timeline_selection.keys = keys;
-                        self.inspector.sync(self.cue(), self.time, true, window, cx);
+                        self.inspector
+                            .sync(self.cue(), self.playback.time, true, window, cx);
                     } else if blocked {
                         self.report(
                             "Selected clips would overlap another clip on the same layer",
@@ -2560,7 +2577,7 @@ impl Editor {
                     }
                 }
                 TimelineDrag::Layer { from, to, .. } => {
-                    let layers = self.project.layer_ids();
+                    let layers = self.document.project.layer_ids();
                     if let (Some(a), Some(b)) = (
                         layers.iter().position(|&layer| layer == from),
                         layers.iter().position(|&layer| layer == to),
@@ -2581,9 +2598,14 @@ impl Editor {
                             self.timeline_motion
                                 .commit_new_row(new_layer == NewLayer::Above, Instant::now());
                         }
-                        self.inspector.sync(self.cue(), self.time, true, window, cx);
-                    } else if let Some(row) =
-                        self.project.layer_ids().iter().position(|&id| id == layer)
+                        self.inspector
+                            .sync(self.cue(), self.playback.time, true, window, cx);
+                    } else if let Some(row) = self
+                        .document
+                        .project
+                        .layer_ids()
+                        .iter()
+                        .position(|&id| id == layer)
                     {
                         self.timeline_motion
                             .preview_clip(id, row, row, Instant::now());
@@ -2633,7 +2655,7 @@ impl Editor {
             && let Some(clip) = &clip
         {
             let id = clip.id;
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             if self.timeline_selection.clips.is_empty()
@@ -2683,7 +2705,7 @@ impl Editor {
                     .map(|(key, _)| key)
             });
             self.focus.focus(window);
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             if let Some(key) = nearest {
@@ -2692,7 +2714,7 @@ impl Editor {
                     self.begin_group_drag(DragTarget::Keys(key), axis, at);
                 }
             } else if event.click_count > 1 {
-                let time = self.project.snap(axis.time(at.x));
+                let time = self.document.project.snap(axis.time(at.x));
                 let property = self
                     .cue()
                     .and_then(|cue| animated_tracks(cue).nth(row).map(|(p, _)| p));
@@ -2746,7 +2768,7 @@ impl Editor {
         self.focus.focus(window);
         self.view_transition = None;
         let unsnapped = axis.time(at.x);
-        let time = self.project.snap(unsnapped);
+        let time = self.document.project.snap(unsnapped);
         if event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt) {
             self.begin_timeline_pan(event, window, cx);
             return;
@@ -2811,14 +2833,14 @@ impl Editor {
             let edge = trim_handles(axis, &clip, clip_bounds(axis, &clip))
                 .find_map(|(edge, bounds)| contains(bounds, at).then_some(edge))
                 .unwrap_or(0);
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             if self.timeline_selection.clips.len() > 1
                 && self.timeline_selection.clips.contains(&clip.id)
             {
                 self.select_timeline_clip(clip.id, window, cx);
-                if self.project.cues.iter().any(|cue| {
+                if self.document.project.cues.iter().any(|cue| {
                     self.timeline_selection.clips.contains(&cue.id)
                         && axis.x(cue.end) - axis.x(cue.start) < MIN_EDITABLE_CLIP_WIDTH
                 }) {
@@ -2848,7 +2870,7 @@ impl Editor {
         } else {
             Area::Curve
         };
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.timeline_drag = Some(TimelineDrag::Marquee(Marquee {
@@ -2896,7 +2918,7 @@ impl Editor {
             self.key_lane_count(),
         );
         let at = axis.time(position.x.clamp(axis.start_x(), axis.end_x()));
-        let time = self.project.snap(at);
+        let time = self.document.project.snap(at);
         let property = self.property;
         match drag {
             TimelineDrag::Scrub(_) => {
@@ -2916,7 +2938,7 @@ impl Editor {
                 cx.notify();
             }
             TimelineDrag::Layer { from, to, press } => {
-                let layers = self.project.layer_ids();
+                let layers = self.document.project.layer_ids();
                 let row = axis.cue_lane_at(position.y);
                 if (from != to || (position.y - press).abs() >= px(4.0))
                     && let Some(row) = row
@@ -2929,7 +2951,7 @@ impl Editor {
                     self.timeline_motion.scene = if from == target {
                         None
                     } else {
-                        let mut scene = self.project.clone();
+                        let mut scene = self.document.project.clone();
                         scene.move_layer(from, target);
                         Some(scene)
                     };
@@ -2951,7 +2973,7 @@ impl Editor {
                 press_y,
                 draft: previous,
             } => {
-                let layers = self.project.layer_ids();
+                let layers = self.document.project.layer_ids();
                 let (target, new_layer) = if edge == 0 && (position.y - press_y).abs() >= px(4.0) {
                     self.clip_target(
                         axis,
@@ -2973,7 +2995,7 @@ impl Editor {
                     snap: None,
                 };
                 placement.retime(
-                    &self.project,
+                    &self.document.project,
                     axis,
                     id,
                     edge,
@@ -3004,7 +3026,7 @@ impl Editor {
                     self.timeline_motion.scene = draft
                         .filter(|draft| draft.allowed && edge == 0)
                         .and_then(|draft| {
-                            let mut scene = self.project.clone();
+                            let mut scene = self.document.project.clone();
                             scene
                                 .place_cue(id, draft.layer, draft.start, draft.end)
                                 .ok()?;
@@ -3055,7 +3077,8 @@ impl Editor {
                 };
                 let previous = index.checked_sub(1).map(|i| track.keys[i].at);
                 let next = track.keys.get(index + 1).map(|key| key.at);
-                let Some(to) = retime_key(&self.project, cue, at, previous, next, 0.00002) else {
+                let Some(to) = retime_key(&self.document.project, cue, at, previous, next, 0.00002)
+                else {
                     return;
                 };
                 let to = to - cue.start;
@@ -3098,7 +3121,7 @@ impl Editor {
                 }
                 self.note_change(cx);
                 self.inspector
-                    .sync(self.cue(), self.time, false, window, cx);
+                    .sync(self.cue(), self.playback.time, false, window, cx);
             }
         }
     }

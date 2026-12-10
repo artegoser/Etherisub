@@ -139,7 +139,7 @@ impl Editor {
 
     fn edit_cue_in_list(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_cue_list_edit(false, window, cx);
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.select(id, true, window, cx);
@@ -178,13 +178,20 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(edit) = self.cue_list_edit.take() {
-            if !cancel && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == edit.id)
+            if !cancel
+                && let Some(cue) = self
+                    .document
+                    .project
+                    .cues
+                    .iter_mut()
+                    .find(|cue| cue.id == edit.id)
             {
                 let value = edit.input.read(cx).value();
                 if cue.text != value.as_ref() {
                     cue.replace_text(&value);
                     self.note_change(cx);
-                    self.inspector.sync(self.cue(), self.time, true, window, cx);
+                    self.inspector
+                        .sync(self.cue(), self.playback.time, true, window, cx);
                 }
             }
             if edit.input.read(cx).focus_handle(cx).is_focused(window) {
@@ -199,10 +206,11 @@ impl Editor {
             return;
         }
         let revision = self.cue_list_rows.revision;
-        let project = self.project.clone();
+        let project = self.document.project.clone();
         let fonts = cx.text_system().clone();
         let dimensions = self.preview_dimensions();
         let attached_fonts = self
+            .playback
             .info
             .as_ref()
             .map(|info| info.fonts.clone())
@@ -258,7 +266,7 @@ impl Editor {
         self.request_cue_rows(window, cx);
         self.request_cue_matches(window, cx);
         let rows = self.cue_list_rows.rows.clone();
-        let checking = !self.cue_list_rows.ready() && !self.project.cues.is_empty();
+        let checking = !self.cue_list_rows.ready() && !self.document.project.cues.is_empty();
         let matches_only = self.cue_tools.search.matches_only;
         let matches = self
             .cue_tools

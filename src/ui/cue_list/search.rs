@@ -325,7 +325,7 @@ impl Editor {
                     return;
                 }
                 let mut count = 0;
-                for cue in &mut editor.project.cues {
+                for cue in &mut editor.document.project.cues {
                     if let Some(spans) = plan.remove(&cue.id) {
                         count += spans.len();
                         replace_spans(cue, spans);
@@ -335,7 +335,7 @@ impl Editor {
                     editor.note_change(cx);
                     editor
                         .inspector
-                        .sync(editor.cue(), editor.time, true, window, cx);
+                        .sync(editor.cue(), editor.playback.time, true, window, cx);
                 }
                 editor.status(
                     format!(
@@ -578,16 +578,18 @@ impl Editor {
         let p = palette(cx);
         let target = cx.entity().downgrade();
         let speakers: Vec<_> = self
+            .document
             .project
             .speaker_names()
             .into_iter()
             .map(str::to_owned)
             .collect();
         let layers: Vec<_> = self
+            .document
             .project
             .layer_ids()
             .into_iter()
-            .map(|id| (id, self.project.layer_label(id)))
+            .map(|id| (id, self.document.project.layer_label(id)))
             .collect();
         let speaker_target = target.clone();
         let speaker = button_base(
@@ -636,7 +638,7 @@ impl Editor {
                 button_label(
                     self.cue_tools.layer.map_or_else(
                         || "All layers".into(),
-                        |layer| self.project.layer_label(layer),
+                        |layer| self.document.project.layer_label(layer),
                     ),
                     p.text,
                 )

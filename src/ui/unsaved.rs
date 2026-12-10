@@ -35,7 +35,7 @@ impl Editor {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_layer_edit(false, window, cx);
         self.finish_history();
-        if self.dirty {
+        if self.document.dirty {
             self.confirm_unsaved(Target::NewProject, window, cx);
         } else {
             self.new_project(window, cx);
@@ -77,7 +77,7 @@ impl Editor {
         if !std::mem::take(&mut confirmation.saving) {
             return;
         }
-        if !self.dirty {
+        if !self.document.dirty {
             self.resolve_unsaved(true, window, cx);
         } else {
             confirmation.error = self
@@ -125,7 +125,7 @@ impl Editor {
                 Target::Recover => self.restore_recovery(window, cx),
                 Target::Close => {
                     self.remember_playhead();
-                    self.dirty = false;
+                    self.document.dirty = false;
                     self.discard_current_recovery(cx);
                     window.remove_window();
                 }

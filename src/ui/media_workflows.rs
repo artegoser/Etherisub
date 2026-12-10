@@ -104,6 +104,7 @@ impl Editor {
     ) {
         if self.media_job.is_some()
             || self
+                .document
                 .embedded
                 .as_ref()
                 .is_some_and(|embedded| embedded.index == track.index)
@@ -111,7 +112,7 @@ impl Editor {
             return;
         }
         self.finish_inline(false, window, cx);
-        if self.history.subtitles_dirty(&self.project) {
+        if self.document.subtitles_dirty() {
             self.confirm_unsaved(unsaved::Target::OpenTrack(track), window, cx);
         } else {
             self.open_track(track, window, cx);
@@ -119,7 +120,7 @@ impl Editor {
     }
 
     pub(super) fn open_track(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.project.media.clone() else {
+        let Some(source) = self.document.project.media.clone() else {
             return;
         };
         if self.media_job.is_some() {
@@ -139,27 +140,28 @@ impl Editor {
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 cx.notify();
-                if editor.project.media.as_ref() != Some(&source) {
+                if editor.document.project.media.as_ref() != Some(&source) {
                     return;
                 }
                 match result {
                     Ok((mut project, warnings)) => {
                         editor.finish_inline(false, window, cx);
-                        if let Some(info) = &editor.info {
+                        if let Some(info) = &editor.playback.info {
                             project.fps = info.fps;
                             if info.video {
                                 project.fit_video_canvas([info.width, info.height]);
                             }
                         }
-                        project.apply_frame_grid(editor.project.frames.clone());
+                        project.apply_frame_grid(editor.document.project.frames.clone());
                         project.speakers.extend(
                             editor
+                                .document
                                 .project
                                 .speaker_names()
                                 .into_iter()
                                 .map(str::to_owned),
                         );
-                        for (name, style) in &editor.project.styles {
+                        for (name, style) in &editor.document.project.styles {
                             project
                                 .styles
                                 .entry(name.clone())
@@ -167,21 +169,21 @@ impl Editor {
                         }
                         editor.discard_current_recovery(cx);
                         editor.cue_tools.reset(window, cx);
-                        editor.path = None;
+                        editor.document.path = None;
                         editor.timeline_y = px(0.0);
-                        editor.project = project;
+                        editor.document.project = project;
                         editor.ass_preview.borrow_mut().reset(window);
                         editor.cue_list_rows.clear();
-                        editor.embedded = Some(Embedded {
+                        editor.document.embedded = Some(Embedded {
                             path: source,
                             index: track.index,
                             format: track.format,
                         });
-                        editor.history.reset(&editor.project, true);
-                        editor.dirty = false;
-                        editor.clock = None;
+                        editor.document.reset_history(true);
+                        editor.playback.clock = None;
                         editor.deselect(cx);
-                        if let Some(id) = editor.project.sorted().first().map(|cue| cue.id) {
+                        if let Some(id) = editor.document.project.sorted().first().map(|cue| cue.id)
+                        {
                             editor.select(id, true, window, cx);
                         } else {
                             editor.seek(0.0, window, cx);
@@ -205,7 +207,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(track) = self.embedded.clone() else {
+        let Some(track) = self.document.embedded.clone() else {
             return;
         };
         if self.media_job.is_some() {
@@ -216,7 +218,7 @@ impl Editor {
         self.finish_history();
         self.media_job = Some(MediaJob::new("Saving embedded subtitles…"));
         cx.notify();
-        let project = self.project.clone();
+        let project = self.document.project.clone();
         let snapshot = project.clone();
         let chosen = format.unwrap_or(track.format);
         let source = track.clone();
@@ -229,11 +231,11 @@ impl Editor {
                 editor.media_job = None;
                 match result {
                     Ok(warnings) => {
-                        if editor.embedded.as_ref() == Some(&track) {
-                            if let Some(current) = &mut editor.embedded {
+                        if editor.document.embedded.as_ref() == Some(&track) {
+                            if let Some(current) = &mut editor.document.embedded {
                                 current.format = chosen;
                             }
-                            if let Some(info) = &mut editor.info
+                            if let Some(info) = &mut editor.playback.info
                                 && let Some(embedded) = info
                                     .subtitles
                                     .iter_mut()
@@ -241,10 +243,9 @@ impl Editor {
                             {
                                 embedded.format = chosen;
                             }
-                            if editor.path.is_none() {
-                                editor.history.saved(&snapshot);
-                                editor.dirty = editor.history.dirty(&editor.project);
-                                if !editor.dirty {
+                            if editor.document.path.is_none() {
+                                editor.document.mark_saved(&snapshot);
+                                if !editor.document.dirty {
                                     editor.discard_current_recovery(cx);
                                 }
                             }
@@ -276,7 +277,7 @@ impl Editor {
         }
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
-        if self.history.subtitles_dirty(&self.project) {
+        if self.document.subtitles_dirty() {
             self.confirm_unsaved(unsaved::Target::NewTrack, window, cx);
         } else {
             self.new_track(window, cx);
@@ -286,25 +287,26 @@ impl Editor {
     pub(super) fn new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_layer_edit(false, window, cx);
         self.discard_current_recovery(cx);
-        self.project.speakers = self
+        self.document.project.speakers = self
+            .document
             .project
             .speaker_names()
             .into_iter()
             .map(str::to_owned)
             .collect();
-        self.project.cues.clear();
-        self.project.layers.clear();
-        self.project.ass = None;
-        self.project.rendering = Default::default();
-        self.path = None;
-        self.embedded = None;
+        self.document.project.cues.clear();
+        self.document.project.layers.clear();
+        self.document.project.ass = None;
+        self.document.project.rendering = Default::default();
+        self.document.path = None;
+        self.document.embedded = None;
         self.deselect(cx);
         self.cue_tools.reset(window, cx);
         self.cue_list_rows.clear();
         self.timeline_y = px(0.0);
-        self.history.reset(&self.project, true);
-        self.dirty = false;
-        self.inspector.sync(None, self.time, true, window, cx);
+        self.document.reset_history(true);
+        self.inspector
+            .sync(None, self.playback.time, true, window, cx);
         self.status("New subtitle track. Add cues, then choose Add current as new track from the Project menu.", cx);
     }
 
@@ -385,7 +387,7 @@ impl Editor {
         if self.media_job.is_some() {
             return;
         }
-        let Some(source) = self.project.media.clone() else {
+        let Some(source) = self.document.project.media.clone() else {
             return;
         };
         let (container, title) = match copy {
@@ -415,7 +417,7 @@ impl Editor {
                 if let Some(path) = path {
                     if Container::from_path(&path) != Some(container) {
                         editor.report(format!("Choose a .{extension} filename"), cx);
-                    } else if editor.project.media.as_ref() == Some(&source) {
+                    } else if editor.document.project.media.as_ref() == Some(&source) {
                         let destination = match copy {
                             TrackCopy::Export(_) => TrackDestination::Export(path),
                             TrackCopy::ContinueEditing(_) => {
@@ -440,7 +442,7 @@ impl Editor {
         if self.media_job.is_some() {
             return;
         }
-        let Some(source) = self.project.media.clone() else {
+        let Some(source) = self.document.project.media.clone() else {
             return;
         };
         self.finish_inline(false, window, cx);
@@ -456,7 +458,8 @@ impl Editor {
         };
         self.media_job = Some(MediaJob::new(description));
         cx.notify();
-        let project = matches!(edit, TrackWrite::Subtitles(_)).then(|| self.project.clone());
+        let project =
+            matches!(edit, TrackWrite::Subtitles(_)).then(|| self.document.project.clone());
         let snapshot = project.clone();
         let input = source.clone();
         let request = edit.clone();
@@ -535,37 +538,33 @@ impl Editor {
                                 format!("Added an audio track to {name}")
                             }
                         };
-                        if continue_editing && editor.project.media.as_ref() == Some(&source) {
+                        if continue_editing
+                            && editor.document.project.media.as_ref() == Some(&source)
+                        {
                             if !in_place {
-                                editor.project.media = Some(path.clone());
-                                editor
-                                    .history
-                                    .relink_media(&source, &path, editor.path.is_none());
-                                if let Some(track) = &mut editor.embedded {
-                                    track.path.clone_from(&path);
-                                }
+                                editor.document.relink_media(&source, &path);
                             }
                             match appended {
                                 Some(Ok(track)) => {
-                                    editor.embedded = Some(Embedded {
+                                    editor.document.embedded = Some(Embedded {
                                         path: path.clone(),
                                         index: track.index,
                                         format: track.format,
                                     });
-                                    editor.path = None;
+                                    editor.document.path = None;
                                     if let Some(mut saved) = snapshot {
                                         saved.media = Some(path);
-                                        editor.history.saved(&saved);
+                                        editor.document.mark_saved(&saved);
                                     }
                                 }
                                 Some(Err(error)) => status.push_str(&format!(" · {error:#}")),
                                 None => {}
                             }
-                            editor.dirty = editor.history.dirty(&editor.project);
-                            if !editor.dirty {
+                            editor.document.refresh_dirty();
+                            if !editor.document.dirty {
                                 editor.discard_current_recovery(cx);
                             }
-                            editor.project.frames = Default::default();
+                            editor.document.project.frames = Default::default();
                             editor.reload_media_after_track_change(window, cx);
                         }
                         if !warnings.is_empty() {
@@ -576,7 +575,7 @@ impl Editor {
                     Err(error)
                         if in_place
                             && error.is::<DestinationNotWritable>()
-                            && editor.project.media.as_ref() == Some(&source)
+                            && editor.document.project.media.as_ref() == Some(&source)
                             && editor.file_picker.is_none()
                             && editor.unsaved.is_none()
                             && editor.track_settings.is_none()
@@ -756,7 +755,7 @@ impl Editor {
     }
 
     fn choose_render_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.project.media.clone() else {
+        let Some(source) = self.document.project.media.clone() else {
             return;
         };
         let prefs = self.render_prefs;
@@ -767,7 +766,7 @@ impl Editor {
             .unwrap_or("Video");
         let directory = self.file_directory(true);
         let name = format!("{base}-subtitled.{extension}");
-        let project = self.project.clone();
+        let project = self.document.project.clone();
         self.render_settings_open = false;
         self.pick_file(
             file_picker::Request {
@@ -926,7 +925,7 @@ impl Editor {
         if self.media_job.is_some() {
             return;
         }
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.autosave(cx);

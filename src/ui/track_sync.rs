@@ -31,7 +31,12 @@ impl Editor {
         if self.media_job.is_some() || self.track_sync.is_some() {
             return;
         }
-        let Some(reference) = self.info.as_ref().and_then(|info| info.selected_audio) else {
+        let Some(reference) = self
+            .playback
+            .info
+            .as_ref()
+            .and_then(|info| info.selected_audio)
+        else {
             return;
         };
         self.finish_inline(false, window, cx);
@@ -57,8 +62,10 @@ impl Editor {
     }
 
     fn analyze_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(source), Some(dialog)) = (self.project.media.clone(), self.track_sync.as_mut())
-        else {
+        let (Some(source), Some(dialog)) = (
+            self.document.project.media.clone(),
+            self.track_sync.as_mut(),
+        ) else {
             return;
         };
         if self.media_job.is_some() {
@@ -90,7 +97,7 @@ impl Editor {
         let Some(plan) = self.track_sync.as_ref().and_then(|sync| sync.plan.clone()) else {
             return;
         };
-        let Some(source) = self.project.media.as_ref() else {
+        let Some(source) = self.document.project.media.as_ref() else {
             return;
         };
         let Some(container) = Container::from_path(source) else {
@@ -162,6 +169,7 @@ impl Editor {
         let p = palette(cx);
         let working = self.media_job.is_some() || self.file_picker.is_some();
         let choices = self
+            .playback
             .info
             .iter()
             .flat_map(|info| &info.audio_tracks)

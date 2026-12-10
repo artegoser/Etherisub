@@ -250,6 +250,7 @@ impl Inspector {
                     InputEvent::Change if field == Field::Text => {
                         let value = state.read(cx).value();
                         if let Some((index, cue)) = editor
+                            .document
                             .project
                             .cues
                             .iter_mut()
@@ -286,10 +287,12 @@ impl Inspector {
                 &input,
                 window,
                 move |editor, _, event, window, cx| match *event {
-                    ColorEvent::Opened if editor.clock.is_some() => editor.toggle_play(window, cx),
+                    ColorEvent::Opened if editor.playback.clock.is_some() => {
+                        editor.toggle_play(window, cx)
+                    }
                     ColorEvent::Opened => {}
                     ColorEvent::SampleRequested => {
-                        if editor.picture.is_some() && editor.cue().is_some() {
+                        if editor.playback.picture.is_some() && editor.cue().is_some() {
                             editor.color_sample =
                                 Some(super::formatting::ColorSample::Property(property));
                             editor.inspector.close_colors(window, cx);
@@ -498,7 +501,7 @@ impl Editor {
         if self.inspector.text_selection != selection {
             self.inspector.text_selection = selection;
             self.inspector
-                .sync(self.cue(), self.time, false, window, cx);
+                .sync(self.cue(), self.playback.time, false, window, cx);
             cx.notify();
         }
     }
@@ -575,7 +578,7 @@ impl Editor {
         else {
             return false;
         };
-        let time = self.time;
+        let time = self.playback.time;
         if let Some(cue) = self.cue_mut()
             && ass_inline::set_value(cue, selection, property, value, time)
         {
@@ -647,13 +650,13 @@ impl Editor {
         if self.cue().is_none() {
             return;
         }
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         let cue = self.cue().unwrap();
         self.inspector.value_drag = Some(self.inspector.number(field).begin(
             (field, cue.id),
-            self.inspector.number_at(field, cue, self.time),
+            self.inspector.number_at(field, cue, self.playback.time),
             &self.focus,
             event,
             window,
@@ -698,7 +701,7 @@ impl Editor {
         }
         if let Some(cue) = self.cue() {
             self.inspector.number(field).sync(
-                self.inspector.number_at(field, cue, self.time),
+                self.inspector.number_at(field, cue, self.playback.time),
                 window,
                 cx,
             );
@@ -710,7 +713,7 @@ impl Editor {
             };
             if let Some(linked) = linked {
                 self.inspector.number(linked).sync(
-                    self.inspector.number_at(linked, cue, self.time),
+                    self.inspector.number_at(linked, cue, self.playback.time),
                     window,
                     cx,
                 );
@@ -824,7 +827,7 @@ impl Editor {
                         Field::ShapeWidth | Field::ShapeHeight | Field::ShapeBaseline => {
                             let value = format.clamp(value);
                             if self.cue().is_some_and(|cue| {
-                                (field.number(cue, self.time) - value).abs()
+                                (field.number(cue, self.playback.time) - value).abs()
                                     >= format.half_display_unit()
                             }) {
                                 self.set_shape_value(field, value, cx);
@@ -833,7 +836,8 @@ impl Editor {
                         Field::Value(property) => {
                             let value = format.clamp(value);
                             if self.cue().is_some_and(|cue| {
-                                (self.inspector.number_at(field, cue, self.time) - value).abs()
+                                (self.inspector.number_at(field, cue, self.playback.time) - value)
+                                    .abs()
                                     >= format.half_display_unit()
                             }) {
                                 self.set_inspector_value(property, value, cx);
@@ -860,7 +864,7 @@ impl Editor {
             );
         } else {
             self.inspector
-                .sync(self.cue(), self.time, false, window, cx);
+                .sync(self.cue(), self.playback.time, false, window, cx);
         }
     }
 
@@ -1081,7 +1085,7 @@ impl Editor {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(self.project.layer_label(layer)),
+                                .child(self.document.project.layer_label(layer)),
                         )
                         .child(button(
                             "rename-active-layer",
@@ -1257,8 +1261,8 @@ impl Editor {
     }
 
     fn margin_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
-        let canvas = f64::from(self.project.width);
-        let margin = (1.0 - cue.sample(Property::Width, self.time)) * canvas * 0.5;
+        let canvas = f64::from(self.document.project.width);
+        let margin = (1.0 - cue.sample(Property::Width, self.playback.time)) * canvas * 0.5;
         let current = cue.layout.margins.unwrap_or([margin, margin, 0.0]);
         let id = cue.id;
         section("Margins", palette(cx)).child(
@@ -1278,8 +1282,8 @@ impl Editor {
                                 if !(0.0..=32768.0).contains(&value) {
                                     return false;
                                 }
-                                let time = editor.time;
-                                let canvas = f64::from(editor.project.width);
+                                let time = editor.playback.time;
+                                let canvas = f64::from(editor.document.project.width);
                                 let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) else {
                                     return false;
                                 };
@@ -1323,14 +1327,15 @@ impl Editor {
 
     pub(super) fn path_key_at_frame(&self, time: f64) -> Option<usize> {
         let cue = self.cue()?;
-        let frame = self.project.frame(time);
+        let frame = self.document.project.frame(time);
         cue.shape
             .as_ref()?
             .keys
             .iter()
             .enumerate()
             .filter(|(_, key)| {
-                cue.start + key.at <= cue.end && self.project.frame(cue.start + key.at) == frame
+                cue.start + key.at <= cue.end
+                    && self.document.project.frame(cue.start + key.at) == frame
             })
             .min_by(|(_, a), (_, b)| {
                 (cue.start + a.at - time)
@@ -1343,10 +1348,10 @@ impl Editor {
     pub(super) fn path_edit_time(&self) -> f64 {
         self.cue()
             .and_then(|cue| {
-                let index = self.path_key_at_frame(self.time)?;
+                let index = self.path_key_at_frame(self.playback.time)?;
                 Some(cue.start + cue.shape.as_ref()?.keys[index].at)
             })
-            .unwrap_or(self.time)
+            .unwrap_or(self.playback.time)
     }
 
     pub(super) fn toggle_path_key_at(&mut self, time: f64, cx: &mut Context<Self>) {
@@ -1370,7 +1375,7 @@ impl Editor {
     fn path_key_controls(&self, cx: &mut Context<Self>) -> Div {
         let adjacent = |forward: bool| {
             let cue = self.cue()?;
-            let frame = self.project.frame(self.time);
+            let frame = self.document.project.frame(self.playback.time);
             let mut times = cue
                 .shape
                 .as_ref()?
@@ -1379,12 +1384,15 @@ impl Editor {
                 .map(|key| cue.start + key.at)
                 .filter(|&time| time <= cue.end);
             if forward {
-                times.find(|&time| self.project.frame(time) > frame)
+                times.find(|&time| self.document.project.frame(time) > frame)
             } else {
-                times.rev().find(|&time| self.project.frame(time) < frame)
+                times
+                    .rev()
+                    .find(|&time| self.document.project.frame(time) < frame)
             }
         };
-        let path_key = self.clock.is_none() && self.path_key_at_frame(self.time).is_some();
+        let path_key =
+            self.playback.clock.is_none() && self.path_key_at_frame(self.playback.time).is_some();
         let p = palette(cx);
         let step = |forward: bool, cx: &Context<Self>| {
             let target = adjacent(forward);
@@ -1410,7 +1418,7 @@ impl Editor {
                 }),
                 cx,
             )
-            .disabled(target.is_none() || self.clock.is_some())
+            .disabled(target.is_none() || self.playback.clock.is_some())
         };
         div()
             .flex()
@@ -1434,25 +1442,25 @@ impl Editor {
                     path_key,
                     cx.listener(|editor, _, window, cx| {
                         editor.focus.focus(window);
-                        editor.toggle_path_key_at(editor.time, cx);
+                        editor.toggle_path_key_at(editor.playback.time, cx);
                         editor
                             .inspector
-                            .sync(editor.cue(), editor.time, true, window, cx);
+                            .sync(editor.cue(), editor.playback.time, true, window, cx);
                     }),
                     cx,
                 )
                 .disabled(
-                    self.clock.is_some()
+                    self.playback.clock.is_some()
                         || !self
                             .cue()
-                            .is_some_and(|cue| (cue.start..=cue.end).contains(&self.time)),
+                            .is_some_and(|cue| (cue.start..=cue.end).contains(&self.playback.time)),
                 ),
             )
             .child(step(true, cx))
     }
 
     fn change_placement(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (time, auto_key) = (self.time, self.auto_key);
+        let (time, auto_key) = (self.playback.time, self.auto_key);
         if let Some(cue) = self.cue_mut() {
             if reset {
                 cue.reset_placement();
@@ -1465,7 +1473,8 @@ impl Editor {
             self.key = None;
             self.graph_range = None;
             self.note_change(cx);
-            self.inspector.sync(self.cue(), self.time, true, window, cx);
+            self.inspector
+                .sync(self.cue(), self.playback.time, true, window, cx);
         }
     }
 
@@ -1827,9 +1836,13 @@ impl Editor {
                                 cue.layout.automatic_placement =
                                     Some(!crate::formats::automatic_placement(cue));
                                 editor.note_change(cx);
-                                editor
-                                    .inspector
-                                    .sync(editor.cue(), editor.time, true, window, cx);
+                                editor.inspector.sync(
+                                    editor.cue(),
+                                    editor.playback.time,
+                                    true,
+                                    window,
+                                    cx,
+                                );
                             }
                         }),
                         cx,
@@ -1921,7 +1934,7 @@ impl Editor {
                             cx.listener(|this, _, window, cx| {
                                 if let Some(start) = this
                                     .cue()
-                                    .filter(|cue| !cue.contains(this.time))
+                                    .filter(|cue| !cue.contains(this.playback.time))
                                     .map(|cue| cue.start)
                                 {
                                     this.seek(start, window, cx);
@@ -2060,8 +2073,9 @@ impl Editor {
         let selection = self.inspector.selected_text(cue).is_some();
         let active = !selection && self.property == property;
         let playing = !self.show_playhead_keys();
-        let key_here = !playing && self.key_at_frame(property, self.time).is_some();
-        let toggle_enabled = playing || key_here || (cue.start..=cue.end).contains(&self.time);
+        let key_here = !playing && self.key_at_frame(property, self.playback.time).is_some();
+        let toggle_enabled =
+            playing || key_here || (cue.start..=cue.end).contains(&self.playback.time);
         let key_button = |action, glyph, label, enabled: bool| {
             Button::new((action, property as usize))
                 .small()
@@ -2078,7 +2092,10 @@ impl Editor {
         };
         let in_toolbar = !ass_drawing::is_drawing(cue) && property == Property::FillColor;
         let input = if in_toolbar {
-            let [r, g, b] = self.inspector.value_at(cue, property, self.time).rgb();
+            let [r, g, b] = self
+                .inspector
+                .value_at(cue, property, self.playback.time)
+                .rgb();
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(p.muted))

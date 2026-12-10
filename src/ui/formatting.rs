@@ -630,7 +630,7 @@ impl Editor {
             "None",
             cx.entity().downgrade(),
             move |kind, editor, _, cx| {
-                let h = f64::from(editor.project.height);
+                let h = f64::from(editor.document.project.height);
                 let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) else {
                     return;
                 };

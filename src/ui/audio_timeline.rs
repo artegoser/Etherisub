@@ -204,16 +204,16 @@ impl Editor {
             .filter(|range| range.pane == RangePane::Audio);
         let show_spectrum = audio.show_spectrum;
         let renderer = audio.renderer.clone();
-        let data = self.waveform.clone();
+        let data = self.playback.waveform.clone();
         let preview = data.clone();
-        let time = self.timeline_position(self.time);
+        let time = self.timeline_position(self.playback.time);
         let selected = self.selected;
         let paint_view = audio.axis(view).cue_paint_view();
-        let clips: Vec<_> = super::timeline::cues_in_view(&self.project, paint_view)
+        let clips: Vec<_> = super::timeline::cues_in_view(&self.document.project, paint_view)
             .into_iter()
             .map(|cue| (cue.id, cue.start, cue.end))
             .collect();
-        let heading = if self.info.as_ref().is_none_or(|info| !info.audio) {
+        let heading = if self.playback.info.as_ref().is_none_or(|info| !info.audio) {
             "No audio"
         } else if !data.complete {
             "Analyzing audio…"
@@ -444,7 +444,8 @@ impl Editor {
     }
 
     fn audio_cue_at(&self, time: f64) -> Option<u64> {
-        self.project
+        self.document
+            .project
             .sorted()
             .into_iter()
             .rev()
@@ -470,13 +471,14 @@ impl Editor {
             self.open_cue_menu(id, event.position, window, cx);
             return;
         }
-        let time = self.project.snap(at);
+        let time = self.document.project.snap(at);
         if let Some(cue) = self.cue() {
-            let earliest = if self.project.frames.starts().is_empty() {
-                cue.start + 1.0 / self.project.fps
+            let earliest = if self.document.project.frames.starts().is_empty() {
+                cue.start + 1.0 / self.document.project.fps
             } else {
-                self.project
-                    .frame_time(self.project.frame(cue.start).saturating_add(1))
+                self.document
+                    .project
+                    .frame_time(self.document.project.frame(cue.start).saturating_add(1))
             };
             self.place_selected_cue(cue.layer, cue.start, time.max(earliest), cx);
         }
@@ -498,6 +500,7 @@ impl Editor {
         }
         let axis = self.audio_timeline.axis(self.view);
         let at = self
+            .document
             .project
             .snap(axis.time(event.position.x.clamp(axis.start_x(), axis.end_x())));
         let BoundaryDrag {
@@ -509,10 +512,16 @@ impl Editor {
         if !changed && (event.position.x - origin).abs() < px(4.0) {
             return;
         }
-        if let Some(index) = self.project.cues.iter().position(|cue| cue.id == id) {
-            let cue = &self.project.cues[index];
-            let time = if self.project.frames.starts().is_empty() {
-                let frame = 1.0 / self.project.fps;
+        if let Some(index) = self
+            .document
+            .project
+            .cues
+            .iter()
+            .position(|cue| cue.id == id)
+        {
+            let cue = &self.document.project.cues[index];
+            let time = if self.document.project.frames.starts().is_empty() {
+                let frame = 1.0 / self.document.project.fps;
                 if left {
                     at.min((cue.end - frame).max(0.0))
                 } else {
@@ -520,16 +529,18 @@ impl Editor {
                 }
             } else if left {
                 at.min(
-                    self.project
-                        .frame_time(self.project.frame(cue.end).saturating_sub(1)),
+                    self.document
+                        .project
+                        .frame_time(self.document.project.frame(cue.end).saturating_sub(1)),
                 )
             } else {
                 at.max(
-                    self.project
-                        .frame_time(self.project.frame(cue.start).saturating_add(1)),
+                    self.document
+                        .project
+                        .frame_time(self.document.project.frame(cue.start).saturating_add(1)),
                 )
             };
-            let cue = &mut self.project.cues[index];
+            let cue = &mut self.document.project.cues[index];
             let edge = if left { &mut cue.start } else { &mut cue.end };
             if *edge != time {
                 *edge = time;

@@ -29,10 +29,10 @@ pub(super) struct Controls {
 impl Controls {
     pub(super) fn new(address: Address, cue: &Cue, editor: &Editor, cx: &App) -> Self {
         let duration = cue.end - cue.start;
-        let at = cue.local(editor.time).clamp(0.0, duration);
+        let at = cue.local(editor.playback.time).clamp(0.0, duration);
         let fonts = if matches!(address.get(cue), Some(Change::Font(_))) {
             font_rows(
-                &editor.project,
+                &editor.document.project,
                 editor.inspector.font.families(cx),
                 cx.global::<Settings>().embedded_fonts_workflow(),
             )
@@ -56,7 +56,7 @@ impl Controls {
             duration,
             at,
             geometry_at: at,
-            styles: editor.project.styles.keys().cloned().collect(),
+            styles: editor.document.project.styles.keys().cloned().collect(),
             fonts,
         }
     }
@@ -640,11 +640,11 @@ impl Controls {
                     cx.entity().downgrade(),
                     move |kind: Add, editor, _, cx| {
                         let canvas = [
-                            f64::from(editor.project.width),
-                            f64::from(editor.project.height),
+                            f64::from(editor.document.project.width),
+                            f64::from(editor.document.project.height),
                         ];
                         let Some(cue) = editor.cue() else { return };
-                        let value = kind.make(cue, canvas, cue.local(editor.time));
+                        let value = kind.make(cue, canvas, cue.local(editor.playback.time));
                         let mut selected = None;
                         address.edit(editor, cx, |change| {
                             let Change::Transition { target, .. } = change else {
@@ -730,7 +730,7 @@ impl RenderOnce for EffectColor {
                     };
                     let dragging = picker.read(cx).dragging();
                     editor.update(cx, |editor, cx| match *event {
-                        ColorEvent::Opened if editor.clock.is_some() => {
+                        ColorEvent::Opened if editor.playback.clock.is_some() => {
                             editor.toggle_play(window, cx)
                         }
                         ColorEvent::Opened => {}
@@ -743,7 +743,7 @@ impl RenderOnce for EffectColor {
                             editor.finish_history();
                         }
                         ColorEvent::SampleRequested => {
-                            if editor.picture.is_some() {
+                            if editor.playback.picture.is_some() {
                                 editor.color_sample =
                                     Some(super::ColorSample::Effect(address.clone()));
                                 picker.update(cx, |picker, cx| picker.close(window, cx));

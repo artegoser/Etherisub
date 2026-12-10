@@ -493,10 +493,13 @@ impl Editor {
             .filter(|cue| crate::formats::ass::drawing::is_drawing(cue))
             .map(|cue| cue.start)
         {
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
-            if self.cue().is_some_and(|cue| !cue.contains(self.time)) {
+            if self
+                .cue()
+                .is_some_and(|cue| !cue.contains(self.playback.time))
+            {
                 self.seek(start, window, cx);
                 self.reveal_time();
             }
@@ -508,12 +511,12 @@ impl Editor {
         if self.preview_tool == Tool::EditMask {
             self.choose_preview_tool(Tool::Select, window, cx);
         } else if self.can_edit_mask() {
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             if let Some(start) = self
                 .cue()
-                .filter(|cue| !cue.contains(self.time))
+                .filter(|cue| !cue.contains(self.playback.time))
                 .map(|cue| cue.start)
             {
                 self.seek(start, window, cx);
@@ -535,7 +538,7 @@ impl Editor {
         self.color_sample = None;
         self.finish_inline(false, window, cx);
         self.finish_vector(true, window, cx);
-        if tool == Tool::Split && self.clock.is_some() {
+        if tool == Tool::Split && self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.focus.focus(window);
@@ -558,7 +561,7 @@ impl Editor {
                 Tool::Mask if self.selected.is_some() => (Kind::Polygon, self.selected),
                 _ => return false,
             };
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             self.focus.focus(window);
@@ -588,15 +591,15 @@ impl Editor {
             return true;
         }
         let script = [
-            f64::from(self.project.width),
-            f64::from(self.project.height),
+            f64::from(self.document.project.width),
+            f64::from(self.document.project.height),
         ];
         let editing_mask = self.preview_tool == Tool::EditMask;
         let editing_path = self.preview_tool == Tool::EditPath;
         let on_frame = frame.contains(&at);
         let hit = if editing_mask {
             self.cue()
-                .filter(|cue| cue.contains(self.time))
+                .filter(|cue| cue.contains(self.playback.time))
                 .into_iter()
                 .flat_map(|cue| Shape::clips(cue, frame, script))
                 .filter_map(|shape| {
@@ -609,21 +612,22 @@ impl Editor {
                 .map(|(shape, handle)| (shape, Some(handle)))
         } else if editing_path {
             self.cue()
-                .filter(|cue| cue.contains(self.time))
+                .filter(|cue| cue.contains(self.playback.time))
                 .into_iter()
-                .flat_map(|cue| Shape::all(cue, frame, script, self.time))
+                .flat_map(|cue| Shape::all(cue, frame, script, self.playback.time))
                 .find_map(|shape| {
                     let handle = shape.handle_at(at, ShapeControls::Path)?;
                     Some((shape, Some(handle)))
                 })
         } else {
-            self.project
+            self.document
+                .project
                 .cues
                 .iter()
                 .filter(|cue| {
-                    cue.contains(self.time) && (on_frame || Some(cue.id) == self.selected)
+                    cue.contains(self.playback.time) && (on_frame || Some(cue.id) == self.selected)
                 })
-                .flat_map(|cue| Shape::all(cue, frame, script, self.time))
+                .flat_map(|cue| Shape::all(cue, frame, script, self.playback.time))
                 .filter_map(|shape| {
                     let handle = (Some(shape.id) == self.selected)
                         .then(|| shape.handle_at(at, ShapeControls::Transform))
@@ -636,7 +640,7 @@ impl Editor {
         let Some((shape, handle)) = hit else {
             return editing_mask || editing_path;
         };
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.select(shape.id, false, window, cx);
@@ -652,7 +656,7 @@ impl Editor {
             let time = if shape.drawing.clip.is_none() {
                 self.path_edit_time()
             } else {
-                self.time
+                self.playback.time
             };
             self.vector_gesture = Some(Gesture::Edit(Box::new(Edit {
                 cue: cue.clone(),
@@ -786,7 +790,12 @@ impl Editor {
                         }
                     }
                 }
-                if let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == next.id)
+                if let Some(cue) = self
+                    .document
+                    .project
+                    .cues
+                    .iter_mut()
+                    .find(|cue| cue.id == next.id)
                     && *cue != next
                 {
                     *cue = next;
@@ -815,6 +824,7 @@ impl Editor {
             Gesture::Edit(edit) => {
                 if cancel
                     && let Some(cue) = self
+                        .document
                         .project
                         .cues
                         .iter_mut()
@@ -822,7 +832,8 @@ impl Editor {
                 {
                     *cue = edit.cue;
                 }
-                self.inspector.sync(self.cue(), self.time, true, window, cx);
+                self.inspector
+                    .sync(self.cue(), self.playback.time, true, window, cx);
                 self.finish_history();
                 cx.notify();
             }
@@ -874,7 +885,13 @@ impl Editor {
             return;
         }
         if let Some(id) = draft.mask_cue {
-            let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == id) else {
+            let Some(cue) = self
+                .document
+                .project
+                .cues
+                .iter_mut()
+                .find(|cue| cue.id == id)
+            else {
                 self.choose_preview_tool(Tool::Select, window, cx);
                 return;
             };
@@ -883,22 +900,23 @@ impl Editor {
                 .iter()
                 .map(|&[x, y]| {
                     [
-                        x * f64::from(self.project.width),
-                        y * f64::from(self.project.height),
+                        x * f64::from(self.document.project.width),
+                        y * f64::from(self.document.project.height),
                     ]
                 })
                 .collect();
             set_mask(cue, Geometry::polygon(&points));
             self.vector_gesture = None;
             self.preview_tool = Tool::Select;
-            self.inspector.sync(self.cue(), self.time, true, window, cx);
+            self.inspector
+                .sync(self.cue(), self.playback.time, true, window, cx);
             self.note_change(cx);
             self.finish_history();
             return;
         }
         let dimensions = [
-            f64::from(self.project.width),
-            f64::from(self.project.height),
+            f64::from(self.document.project.width),
+            f64::from(self.document.project.height),
         ];
         let local = |p: [f64; 2]| {
             [
@@ -913,8 +931,9 @@ impl Editor {
         } else {
             VectorShape::primitive(draft.kind, width, height)
         };
-        let start = self.project.snap(self.time);
+        let start = self.document.project.snap(self.playback.time);
         let layer = self
+            .document
             .project
             .cues
             .iter()
@@ -929,7 +948,12 @@ impl Editor {
             window,
             cx,
         );
-        let cue = self.project.cues.last_mut().expect("new vector cue");
+        let cue = self
+            .document
+            .project
+            .cues
+            .last_mut()
+            .expect("new vector cue");
         cue.shape = Some(shape);
         cue.layout.alignment = 7;
         cue.set_value(Property::X, start, min[0], false);

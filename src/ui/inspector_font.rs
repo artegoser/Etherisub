@@ -166,7 +166,7 @@ impl Editor {
             let workflow = cx.global::<Settings>().embedded_fonts_workflow();
             self.inspector.font.list.update(cx, |list, cx| {
                 let fonts = list.delegate_mut();
-                fonts.rows = font_rows(&self.project, &fonts.families, workflow);
+                fonts.rows = font_rows(&self.document.project, &fonts.families, workflow);
                 if !fonts.rows.iter().any(|row| row.family.as_ref() == selected) {
                     let unavailable = FontRow::unavailable(selected.clone().into());
                     let index = if workflow {
@@ -223,7 +223,7 @@ impl Editor {
         let weight = inline::font_weight_at(cue, at);
         let italic = Emphasis::Italic.active(cue, at);
         let id = cue.id;
-        let original = self.project.clone();
+        let original = self.document.project.clone();
         let family = row.family;
         let lookup = family.clone();
         self.status("Reading system font…", cx);
@@ -239,7 +239,7 @@ impl Editor {
                     return;
                 }
                 editor.status(String::new(), cx);
-                if editor.selected != Some(id) || editor.project != original {
+                if editor.selected != Some(id) || editor.document.project != original {
                     return;
                 }
                 let (font, faces) = match result {
@@ -285,8 +285,11 @@ impl Editor {
             return;
         };
         self.inspector.font.focus.focus(window);
-        if confirmed && self.selected == Some(pending.cue) && self.project == pending.project {
-            let embedded = self.project.embed_font(pending.font);
+        if confirmed
+            && self.selected == Some(pending.cue)
+            && self.document.project == pending.project
+        {
+            let embedded = self.document.project.embed_font(pending.font);
             (pending.apply)(self, &pending.family, cx);
             if embedded {
                 self.note_change(cx);

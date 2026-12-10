@@ -34,7 +34,7 @@ impl LayerEdit {
 impl Editor {
     pub(super) fn select_layer(&mut self, layer: i32, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_inline(false, window, cx);
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.deselect(cx);
@@ -51,7 +51,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let Some(id) = self.selected else { return };
-        match self.project.place_cue(id, layer, start, end) {
+        match self.document.project.place_cue(id, layer, start, end) {
             Ok(true) => {
                 if self.selected_layer != Some(layer) {
                     self.selected_layer = Some(layer);
@@ -65,7 +65,7 @@ impl Editor {
     }
 
     pub(super) fn adjacent_layer(&self, layer: i32, down: bool) -> Option<i32> {
-        let ids = self.project.layer_ids();
+        let ids = self.document.project.layer_ids();
         let row = ids.iter().position(|&id| id == layer)?;
         let row = if down { row + 1 } else { row.checked_sub(1)? };
         ids.get(row).copied()
@@ -92,7 +92,8 @@ impl Editor {
         } else if let Some(cue) = self.cue() {
             self.place_selected_cue(target, cue.start, cue.end, cx);
             if self.selected_layer == Some(target) {
-                self.inspector.sync(self.cue(), self.time, true, window, cx);
+                self.inspector
+                    .sync(self.cue(), self.playback.time, true, window, cx);
             }
         }
     }
@@ -104,21 +105,23 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.project.move_layer(from, to) {
+        if self.document.project.move_layer(from, to) {
             self.selected_layer = Some(to);
             self.reveal_layer(to);
-            self.inspector.sync(self.cue(), self.time, true, window, cx);
+            self.inspector
+                .sync(self.cue(), self.playback.time, true, window, cx);
             self.note_change(cx);
         }
     }
 
     pub(super) fn can_remove_layer(&self, layer: i32) -> bool {
-        self.project.layers.contains_key(&layer) && self.project.layer_is_empty(layer)
+        self.document.project.layers.contains_key(&layer)
+            && self.document.project.layer_is_empty(layer)
     }
 
     pub(super) fn remove_empty_layer(&mut self, layer: i32, cx: &mut Context<Self>) {
         if self.can_remove_layer(layer) {
-            self.project.layers.remove(&layer);
+            self.document.project.layers.remove(&layer);
             if self.selected_layer == Some(layer) {
                 self.selected_layer = None;
             }
@@ -182,7 +185,13 @@ impl Editor {
         self.tab = Tab::Timeline;
         self.select_layer(layer, window, cx);
         self.reveal_layer(layer);
-        let name = self.project.layers.get(&layer).cloned().unwrap_or_default();
+        let name = self
+            .document
+            .project
+            .layers
+            .get(&layer)
+            .cloned()
+            .unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let subscription = cx.subscribe_in(&input, window, |editor, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -211,12 +220,16 @@ impl Editor {
             let value = edit.input.read(cx).value();
             let name = value.trim();
             let current = self
+                .document
                 .project
                 .layers
                 .get(&edit.layer)
                 .map_or("", String::as_str);
             if name != current {
-                self.project.layers.insert(edit.layer, name.to_owned());
+                self.document
+                    .project
+                    .layers
+                    .insert(edit.layer, name.to_owned());
                 self.note_change(cx);
             }
         }

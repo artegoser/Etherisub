@@ -237,23 +237,25 @@ impl Editor {
         if self.recovery.restoring {
             return;
         }
-        if !self.dirty {
+        if !self.document.dirty {
             self.discard_current_recovery(cx);
             return;
         }
-        let source = self
-            .path
-            .as_deref()
-            .or_else(|| self.embedded.as_ref().map(|track| track.path.as_path()));
+        let source = self.document.path.as_deref().or_else(|| {
+            self.document
+                .embedded
+                .as_ref()
+                .map(|track| track.path.as_path())
+        });
         if self.recovery.writing.is_some()
             || self.recovery.last.as_ref().is_some_and(|last| {
-                last.project == self.project && last.source.as_deref() == source
+                last.project == self.document.project && last.source.as_deref() == source
             })
         {
             return;
         }
         let draft = Draft {
-            project: self.project.clone(),
+            project: self.document.project.clone(),
             source: source.map(Path::to_owned),
         };
         let id = self.recovery.next_write;
@@ -374,9 +376,8 @@ impl Editor {
                             cx,
                         );
                         editor.recovery.last = Some(draft);
-                        editor.path = None;
-                        editor.history.reset(&editor.project, false);
-                        editor.dirty = true;
+                        editor.document.path = None;
+                        editor.document.reset_history(false);
                         if let Err(error) = remove_result {
                             editor.report(
                                 format!(
@@ -422,7 +423,7 @@ impl Editor {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_layer_edit(false, window, cx);
         self.finish_history();
-        if self.dirty {
+        if self.document.dirty {
             if self.unsaved.is_none() {
                 self.confirm_unsaved(unsaved::Target::Close, window, cx);
             }
@@ -493,7 +494,7 @@ impl Editor {
                             cx.listener(|editor, _, window, cx| {
                                 editor.reopen_after_recovery = false;
                                 editor.dismiss_recovery(window, cx);
-                                if editor.dirty {
+                                if editor.document.dirty {
                                     editor.confirm_unsaved(unsaved::Target::Recover, window, cx);
                                 } else {
                                     editor.restore_recovery(window, cx);

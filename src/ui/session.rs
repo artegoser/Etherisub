@@ -144,18 +144,18 @@ impl Editor {
     }
 
     pub(super) fn remember_project(&mut self, playhead: Option<f64>) {
-        if let Some(path) = self.path.clone() {
+        if let Some(path) = self.document.path.clone() {
             self.update_session(Update::Project(RecentProject { path, playhead }));
         }
     }
 
     pub(super) fn remember_playhead(&mut self) {
-        if self.history.has_saved_media(&self.project)
-            && let Some(path) = self.path.clone()
+        if self.document.has_saved_media()
+            && let Some(path) = self.document.path.clone()
         {
             self.update_session(Update::Playhead(RecentProject {
                 path,
-                playhead: Some(self.time),
+                playhead: Some(self.playback.time),
             }));
         }
     }

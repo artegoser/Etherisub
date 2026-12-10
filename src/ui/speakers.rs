@@ -85,6 +85,7 @@ impl Editor {
             actions.push(Choice::new(SpeakerChoice::Clear, "Clear speaker").icon("x"));
         }
         let names = self
+            .document
             .project
             .speaker_names()
             .into_iter()
@@ -146,7 +147,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.finish_cue_list_edit(false, window, cx);
-        if self.project.set_speaker(ids, name) {
+        if self.document.project.set_speaker(ids, name) {
             self.note_change(cx);
         }
     }

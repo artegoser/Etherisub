@@ -169,7 +169,7 @@ fn recent_project_menu(
         let path = path.clone();
         menu = menu.item(
             menu_item(editor, label, move |editor, window, cx| {
-                if editor.path.as_ref() != Some(&path) {
+                if editor.document.path.as_ref() != Some(&path) {
                     editor.confirm_open_path(path.clone(), window, cx);
                 }
             })
@@ -392,22 +392,29 @@ impl Editor {
         let edit_menu = cx.entity().downgrade();
         let edit_focus = self.focus.clone();
         let project = editor.clone();
-        let embedded = self.embedded.is_some();
-        let container = self.project.media.as_deref().and_then(Container::from_path);
-        let can_mux =
-            self.info.is_some() && self.media_job.is_none() && !self.project.cues.is_empty();
+        let embedded = self.document.embedded.is_some();
+        let container = self
+            .document
+            .project
+            .media
+            .as_deref()
+            .and_then(Container::from_path);
+        let can_mux = self.playback.info.is_some()
+            && self.media_job.is_none()
+            && !self.document.project.cues.is_empty();
         let can_recover = self.recovery.available();
         let recent_projects = self.session.recent_projects().to_vec();
-        let current_project = self.path.clone();
-        let can_render =
-            self.info.as_ref().is_some_and(|info| info.video) && !self.project.cues.is_empty();
+        let current_project = self.document.path.clone();
+        let can_render = self.playback.info.as_ref().is_some_and(|info| info.video)
+            && !self.document.project.cues.is_empty();
         let title = self
+            .document
             .path
             .as_deref()
             .and_then(Path::file_stem)
             .map(|name| name.to_string_lossy().into_owned())
             .or_else(|| {
-                self.embedded.as_ref().map(|track| {
+                self.document.embedded.as_ref().map(|track| {
                     let name = track
                         .path
                         .file_name()
@@ -625,7 +632,7 @@ impl Editor {
                     .text_color(rgb(p.muted))
                     .text_size(px(12.0))
                     .child(div().min_w_0().truncate().child(title))
-                    .when(self.dirty, |name| {
+                    .when(self.document.dirty, |name| {
                         name.child(
                             div()
                                 .size(px(6.0))

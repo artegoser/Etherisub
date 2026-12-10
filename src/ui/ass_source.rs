@@ -40,13 +40,13 @@ impl Editor {
         self.finish_cue_list_edit(false, window, cx);
         self.set_font_picker_open(false, window, cx);
         self.inspector.close_colors(window, cx);
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.media_job = Some(super::media_workflows::MediaJob::new(
             "Preparing ASS source…",
         ));
-        let project = self.project.clone();
+        let project = self.document.project.clone();
         let task = cx.background_spawn(async move {
             let source = formats::ass_source(&project);
             (project, source)
@@ -56,7 +56,7 @@ impl Editor {
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 cx.notify();
-                if editor.project != project {
+                if editor.document.project != project {
                     editor.open_ass_source(window, cx);
                 } else {
                     match source {
@@ -115,7 +115,7 @@ impl Editor {
         editor.error = None;
         let input = editor.input.clone();
         let initial = editor.initial.clone();
-        let previous = self.project.clone();
+        let previous = self.document.project.clone();
         let task = cx.background_spawn(async move {
             let (project, warnings) = initial.apply(&source, &previous)?;
             let (mut project, warnings) = crate::formats::for_editing(project, warnings);
@@ -158,17 +158,18 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.project.canvas_from_video {
-            project.fit_video_canvas(self.project.canvas_size());
+        if self.document.project.canvas_from_video {
+            project.fit_video_canvas(self.document.project.canvas_size());
         }
-        project.apply_frame_grid(self.project.frames.clone());
-        self.project = project;
+        project.apply_frame_grid(self.document.project.frames.clone());
+        self.document.project = project;
         self.close_ass_source(window, cx);
         if let Some(id) = self
+            .document
             .project
             .cues
             .iter()
-            .find(|cue| cue.contains(self.time))
+            .find(|cue| cue.contains(self.playback.time))
             .map(|cue| cue.id)
         {
             self.select(id, false, window, cx);

@@ -4,6 +4,7 @@ mod audio_timeline;
 mod color_input;
 mod cue_list;
 mod cue_tools;
+mod document;
 mod drawing;
 mod file_picker;
 mod formatting;
@@ -15,6 +16,7 @@ mod layers;
 mod media_workflows;
 mod number_input;
 mod pane_cursor;
+mod playback;
 mod preview;
 mod recovery;
 mod scrolling;
@@ -50,8 +52,8 @@ use window_chrome::{client_frame, icon, round_surface, window_corners};
 
 use crate::debug_log;
 use crate::formats::{self, Format};
-use crate::media::{self, Media};
-use crate::model::{Cue, FrameGrid, Project, Property, Value, timecode};
+use crate::media;
+use crate::model::{Cue, Project, Property, Value, timecode};
 use inspector::Inspector;
 use timeline::{TimelineDrag, View};
 
@@ -261,11 +263,8 @@ struct CuePopup {
 
 struct Editor {
     focus: FocusHandle,
-    project: Project,
-    history: history::History,
-    path: Option<PathBuf>,
-    embedded: Option<media_workflows::Embedded>,
-    auto_open_track: bool,
+    document: document::Document,
+    playback: playback::Playback,
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
     render_settings_open: bool,
@@ -282,15 +281,12 @@ struct Editor {
     portal_parent: Option<file_picker::PortalParent>,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
-    dirty: bool,
     recovery: recovery::Recovery,
     session: session::Session,
     reopen_after_recovery: bool,
     selected: Option<u64>,
     selected_layer: Option<i32>,
     layer_edit: Option<layers::LayerEdit>,
-    skipped_playback_cue: Option<u64>,
-    loop_cue: bool,
     property: Property,
     key: Option<usize>,
     auto_key: bool,
@@ -337,21 +333,6 @@ struct Editor {
     ass_preview: Rc<RefCell<ass_render::Renderer>>,
     ass_source: Option<ass_source::SourceEditor>,
     inspector: Inspector,
-    time: f64,
-    clock: Option<(Instant, f64)>,
-    media: Option<Media>,
-    info: Option<media::Info>,
-    waveform: media::Waveform,
-    picture: Option<media::PreviewFrame>,
-    pending_preview: preview::PendingPreview,
-    media_epoch: u64,
-    loading: bool,
-    indexing_frames: bool,
-    pending_frame_grid: Option<FrameGrid>,
-    waiting_picture: bool,
-    upcoming_pictures: Vec<media::PreviewFrame>,
-    clamp_restored_playhead: bool,
-    fit_on_open: bool,
     status: Option<(String, bool)>,
     task: Option<Task<()>>,
 }
@@ -375,14 +356,23 @@ impl Editor {
                     if let Some(edit) = &editor.inline_edit {
                         let id = edit.id;
                         let value = input.read(cx).value();
-                        if let Some(cue) = editor.project.cues.iter_mut().find(|cue| cue.id == id)
+                        if let Some(cue) = editor
+                            .document
+                            .project
+                            .cues
+                            .iter_mut()
+                            .find(|cue| cue.id == id)
                             && cue.text != value
                         {
                             cue.replace_text(value);
                             editor.note_change(cx);
-                            editor
-                                .inspector
-                                .sync(editor.cue(), editor.time, true, window, cx);
+                            editor.inspector.sync(
+                                editor.cue(),
+                                editor.playback.time,
+                                true,
+                                window,
+                                cx,
+                            );
                         }
                     }
                 }
@@ -399,11 +389,8 @@ impl Editor {
         );
         let mut editor = Self {
             focus,
-            project: Project::default(),
-            history: Default::default(),
-            path: None,
-            embedded: None,
-            auto_open_track: false,
+            document: Default::default(),
+            playback: Default::default(),
             media_job: None,
             render_prefs: Default::default(),
             render_settings_open: false,
@@ -420,15 +407,12 @@ impl Editor {
             portal_parent: None,
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
-            dirty: false,
             recovery,
             session,
             reopen_after_recovery: false,
             selected: None,
             selected_layer: None,
             layer_edit: None,
-            skipped_playback_cue: None,
-            loop_cue: false,
             property: Property::X,
             key: None,
             auto_key: false,
@@ -475,21 +459,6 @@ impl Editor {
             ass_preview: Rc::new(RefCell::new(ass_render::Renderer::new())),
             ass_source: None,
             inspector: Inspector::new(window, cx),
-            time: 0.0,
-            clock: None,
-            media: None,
-            info: None,
-            waveform: Default::default(),
-            picture: None,
-            pending_preview: Default::default(),
-            media_epoch: 0,
-            loading: false,
-            indexing_frames: false,
-            pending_frame_grid: None,
-            waiting_picture: false,
-            upcoming_pictures: Vec::new(),
-            clamp_restored_playhead: false,
-            fit_on_open: false,
             status: None,
             task: None,
         };
@@ -546,14 +515,16 @@ impl Editor {
     }
 
     fn cue(&self) -> Option<&Cue> {
-        self.project
+        self.document
+            .project
             .cues
             .iter()
             .find(|cue| Some(cue.id) == self.selected)
     }
 
     fn cue_mut(&mut self) -> Option<&mut Cue> {
-        self.project
+        self.document
+            .project
             .cues
             .iter_mut()
             .find(|cue| Some(cue.id) == self.selected)
@@ -561,7 +532,7 @@ impl Editor {
 
     fn note_change(&mut self, cx: &mut Context<Self>) {
         self.invalidate_edit(cx);
-        self.dirty = true;
+        self.document.dirty = true;
         if self.preview_drag.is_none()
             && self.vector_gesture.is_none()
             && self.timeline_drag.is_none()
@@ -577,8 +548,7 @@ impl Editor {
 
     fn note_caption_edit(&mut self, index: usize, cx: &mut Context<Self>) {
         self.invalidate_edit(cx);
-        self.dirty = true;
-        self.history.record_caption_edit(&self.project, index);
+        self.document.record_caption_edit(index);
     }
 
     fn invalidate_edit(&mut self, cx: &mut Context<Self>) {
@@ -591,11 +561,9 @@ impl Editor {
     }
 
     fn finish_history(&mut self) {
-        if self.project.normalize_frame_timings() {
+        if self.document.commit_edit() {
             self.cue_list_rows.invalidate();
         }
-        self.history.record(&self.project);
-        self.dirty = self.history.dirty(&self.project);
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -618,34 +586,20 @@ impl Editor {
         self.timeline_motion = Default::default();
         self.cue_range = None;
         self.audio_timeline.cancel_drag();
-        let Some(mut previous) = self.history.restore(&self.project, forward) else {
+        let Some(media_changed) = self.document.restore(forward) else {
             return;
         };
-        let media_changed = previous.media != self.project.media;
-        if !media_changed {
-            previous.frames = self.project.frames.clone();
-        }
-        self.project = previous;
         if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
             self.leave_mask_edit();
         }
         self.selected_layer = self.cue().map(|cue| cue.layer);
         self.cue_list_rows.invalidate();
-        self.dirty = self.history.dirty(&self.project);
         if media_changed {
-            if let Some(media) = self.project.media.clone() {
+            if let Some(media) = self.document.project.media.clone() {
                 self.load_media(media, false, window, cx);
             } else {
-                self.clock = None;
-                self.media = None;
-                self.info = None;
-                self.waveform = Default::default();
                 self.audio_timeline.reset(window);
-                self.clear_picture(window);
-                self.loading = false;
-                self.indexing_frames = false;
-                self.pending_frame_grid = None;
-                self.waiting_picture = false;
+                self.unload_media(window);
             }
         }
         if self.cue().is_none() {
@@ -653,7 +607,8 @@ impl Editor {
         }
         self.key = None;
         self.graph_range = None;
-        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        self.inspector
+            .sync(self.cue(), self.playback.time, true, window, cx);
         cx.notify();
     }
 
@@ -665,14 +620,14 @@ impl Editor {
         self.timeline_selection = Default::default();
         self.cue_tools.clear_selection();
         self.selected_layer = None;
-        self.loop_cue = false;
+        self.playback.loop_cue = false;
         self.key = None;
         self.graph_range = None;
         cx.notify();
     }
 
     fn clear_cue_selection(&mut self, cx: &mut Context<Self>) {
-        self.skipped_playback_cue = self.clock.and_then(|_| self.playback_cue());
+        self.playback.skipped_playback_cue = self.playback.clock.and_then(|_| self.playback_cue());
         self.deselect(cx);
     }
 
@@ -686,141 +641,19 @@ impl Editor {
         cx.notify();
     }
 
-    fn duration(&self) -> f64 {
-        self.info
-            .as_ref()
-            .map_or(0.0, |info| info.duration)
-            .max(self.project.duration())
-    }
-
-    fn range_end(&self) -> f64 {
-        self.duration()
-            .max(10.0)
-            .max(self.time)
-            .max(self.view.end())
-    }
-
-    fn set_time(
-        &mut self,
-        time: f64,
-        seek: media::Seek,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let time = time.clamp(0.0, self.range_end());
-        let previous = self.time;
-        self.time = time;
-        let explicit = seek.explicit();
-        if explicit {
-            self.pending_preview = Default::default();
-        }
-        if explicit && self.clock.is_some() {
-            self.clock = Some((Instant::now(), time));
-        }
-        if let Some(media) = &self.media {
-            let playing = self.clock.is_some() && !self.scrubbing();
-            let epoch = media.request(time, playing, seek);
-            if self.media_epoch != epoch && self.info.as_ref().is_none_or(|info| info.video) {
-                self.waiting_picture = true;
-            }
-            self.media_epoch = epoch;
-            self.ensure_task(window, cx);
-        }
-        if !explicit && self.clock.is_some() && !self.project.frames.starts().is_empty() {
-            let frame = self.project.frame(time);
-            if frame != self.project.frame(previous) {
-                self.inspector.sync(
-                    self.cue(),
-                    self.project.frame_time(frame),
-                    false,
-                    window,
-                    cx,
-                );
-            }
-        } else {
-            self.inspector.sync(self.cue(), time, false, window, cx);
-        }
-        cx.notify();
-    }
-
-    fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.clamp_restored_playhead = false;
-        self.set_time(
-            self.timeline_position(time),
-            media::Seek::Position,
-            window,
-            cx,
-        );
-    }
-
-    fn timeline_position(&self, time: f64) -> f64 {
-        if self.has_video_preview() && !self.project.frames.starts().is_empty() {
-            self.project.frame_time(self.project.frame(time))
-        } else {
-            time
-        }
-    }
-
-    fn step_frame(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.key = None;
-        if self.clock.is_some() {
-            self.toggle_play(window, cx);
-        }
-        if self.info.as_ref().is_some_and(|info| info.video)
-            && let Some(media) = &self.media
-        {
-            self.media_epoch = media.step_video(forward);
-            self.clamp_restored_playhead = false;
-            self.waiting_picture = true;
-            self.ensure_task(window, cx);
-            cx.notify();
-        } else {
-            let frame = self.project.frame(self.time);
-            let frame = if forward {
-                frame.saturating_add(1)
-            } else {
-                frame.saturating_sub(1)
-            };
-            self.seek(self.project.frame_time(frame), window, cx);
-        }
-    }
-
-    fn scrubbing(&self) -> bool {
-        matches!(self.timeline_drag, Some(TimelineDrag::Scrub(_)))
-    }
-
-    fn start_scrub(&mut self, at: f64, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_inline(false, window, cx);
-        self.seek(at, window, cx);
-        self.ensure_task(window, cx);
-    }
-
-    fn scrub_to(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let time = self.timeline_position(time.clamp(0.0, self.range_end()));
-        if time == self.time {
-            return;
-        }
-        self.time = time;
-        if let Some(media) = &self.media {
-            self.media_epoch = media.request(time, false, media::Seek::Continue);
-            self.ensure_task(window, cx);
-        }
-        cx.notify();
-    }
-
     fn reveal_time(&mut self) {
-        if self.time < self.view.start || self.time > self.view.end() {
+        if self.playback.time < self.view.start || self.playback.time > self.view.end() {
             self.view_transition = None;
-            self.view.start = (self.time - self.view.span * 0.15).max(0.0);
+            self.view.start = (self.playback.time - self.view.span * 0.15).max(0.0);
             self.clamp_time_scroll();
         }
     }
 
     fn select(&mut self, id: u64, seek: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.skipped_playback_cue = None;
+        self.playback.skipped_playback_cue = None;
         self.timeline_selection.clips.clear();
         if self.selected != Some(id) {
-            self.history.finish_caption_edit();
+            self.document.finish_caption_edit();
             self.timeline_selection.keys.clear();
             self.color_sample = None;
             self.leave_vector_edit();
@@ -836,11 +669,12 @@ impl Editor {
         self.selected_layer = self.cue().map(|cue| cue.layer);
         if seek && let Some(time) = self.cue().map(|cue| cue.start) {
             self.resume_cue_follow();
-            self.clamp_restored_playhead = false;
+            self.playback.clamp_restored_playhead = false;
             self.set_time(time, media::Seek::CueStart, window, cx);
             self.reveal_time();
         }
-        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        self.inspector
+            .sync(self.cue(), self.playback.time, true, window, cx);
         cx.notify();
     }
 
@@ -853,11 +687,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> u64 {
         self.finish_inline(false, window, cx);
-        self.project.add_layer_cue(start, end, "", layer)
+        self.document.project.add_layer_cue(start, end, "", layer)
     }
 
     fn add_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = self.project.snap(self.time);
+        let start = self.document.project.snap(self.playback.time);
         let end = start + 2.0;
         let id = self.add_empty_cue(start, end, self.selected_layer.unwrap_or(0), window, cx);
         self.select(id, true, window, cx);
@@ -870,22 +704,23 @@ impl Editor {
 
     fn delete_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.take() {
-            self.project.cues.retain(|cue| cue.id != id);
+            self.document.project.cues.retain(|cue| cue.id != id);
             self.key = None;
             let next = self
+                .document
                 .project
                 .sorted()
                 .into_iter()
                 .min_by(|a, b| {
-                    (a.start - self.time)
+                    (a.start - self.playback.time)
                         .abs()
-                        .total_cmp(&(b.start - self.time).abs())
+                        .total_cmp(&(b.start - self.playback.time).abs())
                 })
                 .map(|cue| cue.id);
             if let Some(next) = next {
                 self.select(next, false, window, cx);
             } else {
-                self.loop_cue = false;
+                self.playback.loop_cue = false;
             }
             self.note_change(cx);
         }
@@ -969,7 +804,7 @@ impl Editor {
             menu = menu.item(PopupMenuItem::new(name).icon(icon(glyph)).on_click(
                 move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| {
-                        if !editor.project.cues.iter().any(|cue| cue.id == id) {
+                        if !editor.document.project.cues.iter().any(|cue| cue.id == id) {
                             return;
                         }
                         editor.select(id, matches!(action, CueAction::Edit), window, cx);
@@ -995,11 +830,11 @@ impl Editor {
                                     window,
                                     cx,
                                 );
-                                let layer = editor.project.cues.last().unwrap().layer;
+                                let layer = editor.document.project.cues.last().unwrap().layer;
                                 cue.id = id;
                                 cue.layer = layer;
                                 cue.source_layer = None;
-                                *editor.project.cues.last_mut().unwrap() = cue;
+                                *editor.document.project.cues.last_mut().unwrap() = cue;
                                 editor.select(id, false, window, cx);
                                 editor.note_change(cx);
                             }
@@ -1020,7 +855,7 @@ impl Editor {
     ) {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_inline(false, window, cx);
-        match self.project.split_cue(id, caret) {
+        match self.document.project.split_cue(id, caret) {
             Ok(new_id) => {
                 self.select(new_id, true, window, cx);
                 self.note_change(cx);
@@ -1038,7 +873,7 @@ impl Editor {
     ) {
         use unicode_segmentation::UnicodeSegmentation;
         self.finish_cue_list_edit(false, window, cx);
-        let Some(cue) = self.project.cues.iter().find(|cue| cue.id == id) else {
+        let Some(cue) = self.document.project.cues.iter().find(|cue| cue.id == id) else {
             return;
         };
         let boundary = cue
@@ -1052,7 +887,7 @@ impl Editor {
     }
 
     fn adjacent_cue(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let cues = self.project.sorted();
+        let cues = self.document.project.sorted();
         let selected = cues.iter().position(|cue| Some(cue.id) == self.selected);
         let next = if forward {
             selected.and_then(|i| cues.get(i + 1).copied()).or_else(|| {
@@ -1061,14 +896,16 @@ impl Editor {
                 } else {
                     cues.iter()
                         .copied()
-                        .find(|c| c.start > self.time)
+                        .find(|c| c.start > self.playback.time)
                         .or_else(|| cues.first().copied())
                 }
             })
         } else if let Some(index) = selected {
             index.checked_sub(1).and_then(|i| cues.get(i).copied())
         } else {
-            cues.into_iter().rev().find(|cue| cue.start <= self.time)
+            cues.into_iter()
+                .rev()
+                .find(|cue| cue.start <= self.playback.time)
         };
         if let Some(id) = next.map(|cue| cue.id) {
             self.select(id, true, window, cx);
@@ -1087,7 +924,7 @@ impl Editor {
     fn set_value(&mut self, property: Property, value: f64, cx: &mut Context<Self>) {
         let time = self.property_edit_time(property);
         let auto_key = self.auto_key;
-        let project_wrap = self.project.rendering.wrapping;
+        let project_wrap = self.document.project.rendering.wrapping;
         let value = property.clamp(value);
         if let Some(cue) = self.cue_mut()
             && ((cue.sample(property, time) - value).abs() > f64::EPSILON || auto_key)
@@ -1107,7 +944,7 @@ impl Editor {
     }
 
     fn toggle_key(&mut self, property: Property, cx: &mut Context<Self>) {
-        self.toggle_key_at(property, self.time, cx);
+        self.toggle_key_at(property, self.playback.time, cx);
     }
 
     fn toggle_key_at(&mut self, property: Property, time: f64, cx: &mut Context<Self>) {
@@ -1144,12 +981,13 @@ impl Editor {
 
     fn key_at_frame(&self, property: Property, time: f64) -> Option<usize> {
         let cue = self.cue()?;
-        let frame = self.project.frame(time);
+        let frame = self.document.project.frame(time);
         let keys = &cue.tracks.get(&property)?.keys;
         keys.iter()
             .enumerate()
             .filter(|(_, key)| {
-                key.at <= cue.end - cue.start && self.project.frame(cue.start + key.at) == frame
+                key.at <= cue.end - cue.start
+                    && self.document.project.frame(cue.start + key.at) == frame
             })
             .min_by(|(_, a), (_, b)| {
                 (cue.start + a.at - time)
@@ -1165,14 +1003,14 @@ impl Editor {
     }
 
     fn property_edit_time(&self, property: Property) -> f64 {
-        self.key_at_frame(property, self.time)
+        self.key_at_frame(property, self.playback.time)
             .and_then(|index| self.property_key_time(property, index))
-            .unwrap_or(self.time)
+            .unwrap_or(self.playback.time)
     }
 
     fn select_property_key(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(time) = self.property_key_time(self.property, index) {
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             self.key = Some(index);
@@ -1181,7 +1019,7 @@ impl Editor {
     }
 
     fn show_playhead_keys(&self) -> bool {
-        self.clock.is_none() || self.scrubbing()
+        self.playback.clock.is_none() || self.scrubbing()
     }
 
     fn graph_key(&self, include_playhead: bool) -> Option<usize> {
@@ -1192,7 +1030,7 @@ impl Editor {
                     Some(TimelineDrag::Key { .. } | TimelineDrag::Handle { .. })
                 )
             {
-                self.key_at_frame(self.property, self.time)
+                self.key_at_frame(self.property, self.playback.time)
             } else {
                 None
             }
@@ -1205,11 +1043,11 @@ impl Editor {
             let selected = if property == self.property {
                 self.graph_key(true)
             } else {
-                self.key_at_frame(property, self.time)
+                self.key_at_frame(property, self.playback.time)
             };
             let anchor = selected
                 .and_then(|index| track.keys.get(index))
-                .map_or(self.time, |key| cue.start + key.at);
+                .map_or(self.playback.time, |key| cue.start + key.at);
             let mut keys = track
                 .keys
                 .iter()
@@ -1261,80 +1099,6 @@ impl Editor {
         cx.notify();
     }
 
-    fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.color_sample = None;
-        self.finish_inline(false, window, cx);
-        if self.clock.take().is_none() {
-            let end = self.duration();
-            if end <= 0.0 {
-                return;
-            }
-            if let Some((start, finish)) = self.loop_bounds() {
-                if !(start..finish).contains(&self.time) {
-                    self.time = start;
-                }
-            } else if self.time >= end {
-                self.time = 0.0;
-            }
-            self.resume_cue_follow();
-            self.leave_vector_edit();
-            self.clock = Some((Instant::now(), self.time));
-        }
-        self.set_time(self.time, media::Seek::Position, window, cx);
-        self.ensure_task(window, cx);
-    }
-
-    fn loop_bounds(&self) -> Option<(f64, f64)> {
-        self.cue()
-            .filter(|cue| self.loop_cue && cue.start < cue.end)
-            .map(|cue| (cue.start, cue.end))
-    }
-
-    fn toggle_cue_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cue().is_none() {
-            return;
-        }
-        self.loop_cue = !self.loop_cue;
-        if let Some((start, end)) = self.loop_bounds()
-            && !(start..end).contains(&self.time)
-        {
-            self.seek(start, window, cx);
-            self.reveal_time();
-        }
-        cx.notify();
-    }
-
-    fn playback_cue(&self) -> Option<u64> {
-        self.project
-            .cues
-            .iter()
-            .filter(|cue| cue.contains(self.time))
-            .max_by_key(|cue| (cue.render_layer(), cue.id))
-            .map(|cue| cue.id)
-    }
-
-    fn follow_playback_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inspector.has_focus(window, cx)
-            || self.cue_list_edit.is_some()
-            || self.inline_edit.is_some()
-            || self.preview_drag.is_some()
-            || self.vector_gesture.is_some()
-            || self.timeline_drag.is_some()
-            || self.audio_timeline.editing()
-            || self.cue().is_some_and(|cue| cue.contains(self.time))
-        {
-            return;
-        }
-        let cue = self.playback_cue();
-        if cue == self.skipped_playback_cue {
-            return;
-        }
-        self.skipped_playback_cue = None;
-        if let Some(id) = cue {
-            self.select(id, false, window, cx);
-        }
-    }
-
     fn ensure_task(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.task.is_some() {
             return;
@@ -1372,279 +1136,11 @@ impl Editor {
 
     fn zoom_view(&mut self, factor: f64, window: &Window, cx: &mut Context<Self>) {
         let mut to = self.view_transition.map_or(self.view, |(_, _, to)| to);
-        to.zoom(factor, self.time);
+        to.zoom(factor, self.playback.time);
         to.start = to
             .start
             .min(((self.duration() * 1.02).max(10.0) - to.span).max(0.0));
         self.animate_view(to, window, cx);
-    }
-
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some((started, from, to)) = self.view_transition {
-            let fraction = (started.elapsed().as_secs_f64() / 0.14).min(1.0);
-            let ease = 1.0 - (1.0 - fraction).powi(3);
-            self.view = View {
-                start: from.start + (to.start - from.start) * ease,
-                span: from.span + (to.span - from.span) * ease,
-            };
-            if fraction == 1.0 {
-                self.view = to;
-                self.view_transition = None;
-            }
-            cx.notify();
-        }
-        if !self.scrubbing()
-            && let Some((start, from)) = self.clock
-        {
-            let time = from + start.elapsed().as_secs_f64();
-            if let Some((start, end)) = self.loop_bounds() {
-                if (start..end).contains(&time) {
-                    self.set_time(time, media::Seek::Continue, window, cx);
-                } else {
-                    let wrapped = start + (time - start).max(0.0) % (end - start);
-                    self.seek(wrapped, window, cx);
-                }
-            } else {
-                let end = self.duration();
-                if time >= end {
-                    self.clock = None;
-                }
-                self.set_time(time.min(end), media::Seek::Continue, window, cx);
-                if self.clock.is_some() {
-                    self.follow_playback_selection(window, cx);
-                }
-            }
-            if !matches!(self.timeline_drag, Some(TimelineDrag::Pan { .. }))
-                && !self.timeline_time_thumb.dragging()
-                && !self.timeline_tracks_thumb.dragging()
-            {
-                self.view.follow_playhead(self.time);
-                self.clamp_time_scroll();
-            }
-        }
-        if self.scrubbing() {
-            self.inspector
-                .sync(self.cue(), self.time, false, window, cx);
-        }
-        let events: Vec<_> = self.media.iter().flat_map(Media::poll).collect();
-        let mut frame = None;
-        for event in events {
-            match event {
-                media::Event::Opened(info) => {
-                    debug_log::event(
-                        "media.opened",
-                        format_args!(
-                            "video={} audio={} audio_track={:?} duration={:.3} tracks={} fonts={}",
-                            info.video,
-                            info.audio,
-                            info.selected_audio,
-                            info.duration,
-                            info.subtitles.len(),
-                            info.fonts.len()
-                        ),
-                    );
-                    self.loading = false;
-                    self.indexing_frames &= info.video;
-                    self.waiting_picture &= info.video;
-                    if info.video {
-                        self.project.fit_video_canvas([info.width, info.height]);
-                        if self.fit_on_open {
-                            self.project.fps = info.fps;
-                        }
-                        self.history
-                            .update_media_info(&self.project, self.fit_on_open);
-                        self.dirty = self.history.dirty(&self.project);
-                        self.inspector
-                            .sync(self.cue(), self.time, false, window, cx);
-                    }
-                    self.ass_preview.borrow_mut().use_video_assets(
-                        info.fonts.clone(),
-                        info.color_matrix,
-                        window,
-                    );
-                    let preferred = if std::mem::take(&mut self.auto_open_track) {
-                        info.subtitles.first().cloned()
-                    } else {
-                        None
-                    };
-                    self.info = Some(info);
-                    self.cue_list_rows.invalidate();
-                    if let Some(track) = preferred {
-                        self.open_track(track, window, cx);
-                    }
-                    if std::mem::take(&mut self.clamp_restored_playhead) {
-                        let duration = self.duration();
-                        self.view.fit(duration);
-                        if duration > 0.0 && self.time > duration {
-                            self.seek(duration, window, cx);
-                            self.deselect(cx);
-                        }
-                    } else if self.fit_on_open {
-                        self.view.fit(self.duration());
-                    }
-                }
-                media::Event::Frame {
-                    epoch,
-                    current,
-                    upcoming,
-                    step_time,
-                } if epoch == self.media_epoch => {
-                    if let Some(time) = step_time {
-                        self.time = time;
-                        self.reveal_time();
-                        self.inspector.sync(self.cue(), time, false, window, cx);
-                    }
-                    frame = Some((current, upcoming));
-                }
-                media::Event::Frame { .. } => {}
-                media::Event::FrameGrid(frames) => {
-                    self.indexing_frames = false;
-                    self.pending_frame_grid = frames;
-                }
-                media::Event::Waveform(waveform) => {
-                    if waveform.complete {
-                        debug_log::event(
-                            "media.waveform.ready",
-                            format_args!("bins={}", waveform.peaks.len()),
-                        );
-                    }
-                    self.waveform = waveform;
-                }
-                media::Event::Warning(warning) => {
-                    if warning.starts_with("Waveform") {
-                        self.waveform.complete = true;
-                    }
-                    self.report(warning, cx);
-                }
-                media::Event::Failed(error) => {
-                    debug_log::event("media.failed", format_args!("{error}"));
-                    self.loading = false;
-                    self.indexing_frames = false;
-                    self.pending_frame_grid = None;
-                    self.waiting_picture = false;
-                    self.waveform.complete = true;
-                    self.report(error, cx);
-                }
-            }
-            cx.notify();
-        }
-        if let Some((current, upcoming)) = frame {
-            if self.picture.is_none() {
-                let size = current.image.size(0);
-                debug_log::event(
-                    "media.first_frame",
-                    format_args!("{}x{}", size.width.0, size.height.0),
-                );
-            }
-            self.waiting_picture = false;
-            self.replace_pictures(Some(current), upcoming, window);
-            cx.notify();
-        }
-        if self.timeline_drag.is_none()
-            && self.cue_range.is_none()
-            && self.preview_drag.is_none()
-            && self.vector_gesture.is_none()
-            && !self.audio_timeline.editing()
-            && !self.inspector.scrubbing()
-            && let Some(frames) = self.pending_frame_grid.take()
-        {
-            self.install_frame_grid(frames, window, cx);
-        }
-        if self
-            .video_render
-            .as_mut()
-            .is_some_and(media_workflows::VideoRender::changed)
-        {
-            cx.notify();
-        }
-        if self
-            .ass_preview
-            .borrow_mut()
-            .poll(window, self.preview_sync())
-        {
-            cx.notify();
-        }
-        self.ass_preview.borrow().busy()
-            || self.clock.is_some()
-            || self.scrubbing()
-            || self.media_job.is_some()
-            || self.view_transition.is_some()
-            || self.loading
-            || self.indexing_frames
-            || self.pending_frame_grid.is_some()
-            || self.waiting_picture
-            || self
-                .info
-                .as_ref()
-                .is_some_and(|info| info.audio && !self.waveform.complete)
-    }
-
-    fn install_frame_grid(
-        &mut self,
-        frames: FrameGrid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        debug_log::event(
-            "media.frame_grid.ready",
-            format_args!("frames={}", frames.starts().len()),
-        );
-        let at_cue_start = self.clock.is_none()
-            && self
-                .cue()
-                .is_some_and(|cue| (self.time - cue.start).abs() < 1e-6);
-        if self.history.update_frame_grid(&mut self.project, frames) {
-            self.cue_list_rows.invalidate();
-            self.selected_layer = self.cue().map(|cue| cue.layer).or(self.selected_layer);
-            self.key = None;
-            self.timeline_selection.keys.clear();
-            if at_cue_start && let Some(start) = self.cue().map(|cue| cue.start) {
-                self.set_time(start, media::Seek::CueStart, window, cx);
-            } else {
-                self.inspector
-                    .sync(self.cue(), self.time, false, window, cx);
-            }
-        }
-        self.dirty = self.history.dirty(&self.project);
-        cx.notify();
-    }
-
-    fn clear_picture(&mut self, window: &mut Window) {
-        self.pending_preview = Default::default();
-        if let Some(image) = self.ass_preview.borrow_mut().clear_video(window)
-            && !self.has_cached_picture(&image)
-        {
-            let _ = window.drop_image(image);
-        }
-        self.replace_pictures(None, Vec::new(), window);
-    }
-
-    fn has_cached_picture(&self, image: &RenderImage) -> bool {
-        self.picture
-            .iter()
-            .chain(&self.upcoming_pictures)
-            .any(|frame| frame.image.id == image.id)
-    }
-
-    fn replace_pictures(
-        &mut self,
-        current: Option<media::PreviewFrame>,
-        upcoming: Vec<media::PreviewFrame>,
-        window: &mut Window,
-    ) {
-        let old_current = std::mem::replace(&mut self.picture, current);
-        let old_upcoming = std::mem::replace(&mut self.upcoming_pictures, upcoming);
-        for frame in old_current.into_iter().chain(old_upcoming) {
-            if !self.has_cached_picture(&frame.image)
-                && !self
-                    .ass_preview
-                    .borrow()
-                    .presented_video()
-                    .is_some_and(|video| video.image.id == frame.image.id)
-            {
-                let _ = window.drop_image(frame.image);
-            }
-        }
     }
 
     fn release_pointer(
@@ -1680,50 +1176,6 @@ impl Editor {
         }
     }
 
-    fn load_media(
-        &mut self,
-        path: PathBuf,
-        edited: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.color_sample = None;
-        self.finish_inline(false, window, cx);
-        self.camera = preview::Camera::default();
-        self.preview_pan = None;
-        debug_log::event("media.open.start", format_args!("path={path:?}"));
-        if self
-            .embedded
-            .as_ref()
-            .is_some_and(|track| track.path != path)
-        {
-            self.embedded = None;
-        }
-        self.auto_open_track = edited && self.project.cues.is_empty();
-        if self.project.media.as_ref() != Some(&path) {
-            self.project.canvas_from_video = false;
-        }
-        self.project.media = Some(path.clone());
-        self.project.frames = Default::default();
-        self.pending_frame_grid = None;
-        self.status = None;
-        self.clock = None;
-        self.loop_cue = false;
-        self.info = None;
-        self.waveform = Default::default();
-        self.audio_timeline.reset(window);
-        self.clear_picture(window);
-        self.media = Some(Media::open(path, None, true));
-        self.loading = true;
-        self.indexing_frames = true;
-        self.waiting_picture = true;
-        self.fit_on_open = edited && self.project.cues.is_empty() || self.path.is_none();
-        self.seek(if edited { 0.0 } else { self.time }, window, cx);
-        if edited {
-            self.note_change(cx);
-        }
-    }
-
     fn install_project(
         &mut self,
         mut project: Project,
@@ -1741,16 +1193,16 @@ impl Editor {
             .to_owned();
         let playhead = project.playhead.take();
         self.color_sample = None;
-        self.project = if importing {
+        self.document.project = if importing {
             let mut project = project;
-            project.media = self.project.media.clone();
-            if let Some(info) = &self.info {
+            project.media = self.document.project.media.clone();
+            if let Some(info) = &self.playback.info {
                 project.fps = info.fps;
                 if info.video {
                     project.fit_video_canvas([info.width, info.height]);
                 }
             }
-            project.apply_frame_grid(self.project.frames.clone());
+            project.apply_frame_grid(self.document.project.frames.clone());
             project
         } else {
             project
@@ -1761,46 +1213,38 @@ impl Editor {
         self.timeline_y = px(0.0);
         self.cue_list_rows.clear();
         self.cue_tools.reset(window, cx);
-        self.path = path.filter(|_| !importing);
-        self.embedded = None;
-        self.dirty = importing;
+        self.document.path = path.filter(|_| !importing);
+        self.document.embedded = None;
+        self.document.dirty = importing;
         self.selected = None;
         self.selected_layer = None;
-        self.loop_cue = false;
+        self.playback.loop_cue = false;
         self.key = None;
         if !importing {
-            self.clock = None;
-            self.media = None;
-            self.info = None;
-            self.waveform = Default::default();
-            self.clear_picture(window);
-            self.loading = false;
-            self.indexing_frames = false;
-            self.pending_frame_grid = None;
-            self.waiting_picture = false;
+            self.unload_media(window);
             self.ass_preview
                 .borrow_mut()
                 .use_video_assets(Vec::new(), None, window);
         } else {
             self.ass_preview.borrow_mut().reset(window);
         }
-        self.clamp_restored_playhead = false;
-        self.time = playhead.unwrap_or(0.0);
-        if !importing && let Some(media) = self.project.media.clone() {
+        self.playback.clamp_restored_playhead = false;
+        self.playback.time = playhead.unwrap_or(0.0);
+        if !importing && let Some(media) = self.document.project.media.clone() {
             self.load_media(parent.join(media), false, window, cx);
         }
-        self.view.fit(self.duration().max(self.time));
+        self.view.fit(self.duration().max(self.playback.time));
         if playhead.is_some() {
-            self.clamp_restored_playhead = self.loading;
+            self.playback.clamp_restored_playhead = self.playback.loading;
             if let Some(id) = self.playback_cue() {
                 self.select(id, false, window, cx);
             }
-        } else if let Some(id) = self.project.sorted().first().map(|cue| cue.id) {
+        } else if let Some(id) = self.document.project.sorted().first().map(|cue| cue.id) {
             self.select(id, true, window, cx);
         } else {
             self.seek(0.0, window, cx);
         }
-        self.history.reset(&self.project, !importing);
+        self.document.reset_history(!importing);
         self.status(warnings.join(" · "), cx);
     }
 
@@ -1842,8 +1286,8 @@ impl Editor {
             "file.open",
             format_args!(
                 "action={kind:?} loading={} cues={}",
-                self.loading,
-                self.project.cues.len()
+                self.playback.loading,
+                self.document.project.cues.len()
             ),
         );
         self.finish_inline(false, window, cx);
@@ -1916,9 +1360,9 @@ impl Editor {
         self.finish_layer_edit(false, window, cx);
         self.finish_history();
         let dirty = if Format::from_path(&path).ok() == Some(Format::Project) {
-            self.dirty
+            self.document.dirty
         } else {
-            self.history.subtitles_dirty(&self.project)
+            self.document.subtitles_dirty()
         };
         if dirty {
             self.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);
@@ -1933,7 +1377,7 @@ impl Editor {
         }
         self.finish_inline(false, window, cx);
         self.finish_layer_edit(false, window, cx);
-        let current = self.project.clone();
+        let current = self.document.project.clone();
         debug_log::event("subtitles.import.start", format_args!("path={path:?}"));
         let caption = if Format::from_path(&path).ok() == Some(Format::Project) {
             "Opening project…"
@@ -1970,13 +1414,13 @@ impl Editor {
                 cx.notify();
                 match result {
                     Ok(_)
-                        if editor.project != current
-                            && editor.history.subtitles_dirty(&editor.project) =>
+                        if editor.document.project != current
+                            && editor.document.subtitles_dirty() =>
                     {
                         editor.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);
                     }
                     Ok((mut project, importing, warnings)) => {
-                        if !importing && editor.path.as_ref() != Some(&path) {
+                        if !importing && editor.document.path.as_ref() != Some(&path) {
                             editor.remember_playhead();
                         }
                         project.playhead = editor.session.playhead(&path).or(project.playhead);
@@ -2010,8 +1454,8 @@ impl Editor {
         if let Some(directory) = self.session.directory() {
             return directory.to_owned();
         }
-        let project = self.path.as_deref();
-        let media = self.project.media.as_deref();
+        let project = self.document.path.as_deref();
+        let media = self.document.project.media.as_deref();
         let path = if prefer_media {
             media.or(project)
         } else {
@@ -2030,7 +1474,7 @@ impl Editor {
         }
         self.finish_cue_list_edit(false, window, cx);
         if matches!(kind, Save::Project)
-            && let Some(path) = self.path.clone()
+            && let Some(path) = self.document.path.clone()
         {
             self.write_project(path, kind, window, cx);
             return;
@@ -2044,9 +1488,15 @@ impl Editor {
             Format::Ass => "ass",
         };
         let name = self
+            .document
             .path
             .as_deref()
-            .or_else(|| self.embedded.as_ref().map(|track| track.path.as_path()))
+            .or_else(|| {
+                self.document
+                    .embedded
+                    .as_ref()
+                    .map(|track| track.path.as_path())
+            })
             .and_then(Path::file_stem)
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled");
@@ -2098,8 +1548,8 @@ impl Editor {
             "Exporting subtitles…"
         };
         self.media_job = Some(media_workflows::MediaJob::new(description));
-        let mut snapshot = self.project.clone();
-        snapshot.playhead = saving_project.then_some(self.time);
+        let mut snapshot = self.document.project.clone();
+        snapshot.playhead = saving_project.then_some(self.playback.time);
         let task = cx.background_spawn(async move {
             let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|actual| {
@@ -2119,11 +1569,10 @@ impl Editor {
                 match result {
                     Ok(warnings) => {
                         if saving_project {
-                            editor.path = Some(path.clone());
+                            editor.document.path = Some(path.clone());
                             editor.remember_project(playhead);
-                            editor.history.saved(&snapshot);
-                            editor.dirty = editor.history.dirty(&editor.project);
-                            if !editor.dirty {
+                            editor.document.mark_saved(&snapshot);
+                            if !editor.document.dirty {
                                 editor.discard_current_recovery(cx);
                             }
                         }
@@ -2432,13 +1881,14 @@ impl Editor {
 
     fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let playing = self.clock.is_some();
-        let time = self.timeline_position(self.time);
+        let playing = self.playback.clock.is_some();
+        let time = self.timeline_position(self.playback.time);
         let duration = self.duration();
         let clock_width = px(timecode(duration, '.', 3).len() as f32 * 7.5);
-        let frame_digits = self.project.frame(duration).max(99_999).ilog10() + 1;
+        let frame_digits = self.document.project.frame(duration).max(99_999).ilog10() + 1;
         let frame_width = px((frame_digits + 2) as f32 * 7.0);
         let width = self
+            .playback
             .info
             .as_ref()
             .filter(|_| !compact)
@@ -2489,12 +1939,12 @@ impl Editor {
                         icon_button(
                             "loop-cue",
                             "repeat",
-                            IconLabel::Hint(if self.loop_cue {
+                            IconLabel::Hint(if self.playback.loop_cue {
                                 "Stop looping cue"
                             } else {
                                 "Loop selected cue"
                             }),
-                            self.loop_cue,
+                            self.playback.loop_cue,
                             cx.listener(|this, _, window, cx| this.toggle_cue_loop(window, cx)),
                             cx,
                         )
@@ -2520,7 +1970,7 @@ impl Editor {
                     .font_family(MONO)
                     .text_color(rgb(p.muted))
                     .text_size(px(11.0))
-                    .child(format!("F {}", self.project.frame(time))),
+                    .child(format!("F {}", self.document.project.frame(time))),
             )
             .child(self.track_selectors(compact, cx))
             .child(
@@ -2661,11 +2111,13 @@ impl Render for Editor {
             .as_ref()
             .map(|_| "Waiting for the system file chooser…".into());
         let audio_caption = self
+            .playback
             .media
             .as_ref()
             .filter(|media| media.audio_reconnecting())
             .map(|_| "Reconnecting audio output…".into());
         let media = self
+            .document
             .project
             .media
             .as_ref()
@@ -2852,7 +2304,7 @@ impl Render for Editor {
                                     .unwrap_or_else(|| "No media loaded".into()),
                             ),
                     )
-                    .child(match self.project.cues.len() {
+                    .child(match self.document.project.cues.len() {
                         1 => "1 cue".into(),
                         count => format!("{count} cues"),
                     }),

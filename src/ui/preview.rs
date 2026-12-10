@@ -555,12 +555,14 @@ fn video_raster(frame: Bounds<Pixels>, scale: f32) -> (Bounds<Pixels>, (u32, u32
 
 impl Editor {
     pub(super) fn preview_dimensions(&self) -> (u32, u32) {
-        self.info
+        self.playback
+            .info
             .as_ref()
             .filter(|info| info.video)
-            .map_or((self.project.width, self.project.height), |info| {
-                (info.width, info.height)
-            })
+            .map_or(
+                (self.document.project.width, self.document.project.height),
+                |info| (info.width, info.height),
+            )
     }
 
     fn preview_ratio(&self) -> f32 {
@@ -569,13 +571,13 @@ impl Editor {
     }
 
     pub(super) fn has_video_preview(&self) -> bool {
-        self.info.as_ref().is_some_and(|info| info.video)
+        self.playback.info.as_ref().is_some_and(|info| info.video)
     }
 
     pub(super) fn preview_sync(&self) -> Sync {
         if !self.has_video_preview() {
             Sync::Canvas
-        } else if self.clock.is_some() || self.scrubbing() {
+        } else if self.playback.clock.is_some() || self.scrubbing() {
             Sync::Video
         } else {
             Sync::PausedVideo
@@ -583,27 +585,29 @@ impl Editor {
     }
 
     fn picture_at_playhead(&self) -> Option<&crate::media::PreviewFrame> {
-        self.picture
+        self.playback
+            .picture
             .iter()
-            .chain(&self.upcoming_pictures)
-            .find(|frame| frame.timing.contains(self.time))
+            .chain(&self.playback.upcoming_pictures)
+            .find(|frame| frame.timing.contains(self.playback.time))
     }
 
     pub(super) fn request_ass_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scrubbing = self.scrubbing();
-        let timed = self.has_video_preview() && (scrubbing || self.clock.is_some());
+        let timed = self.has_video_preview() && (scrubbing || self.playback.clock.is_some());
         let latest = if timed {
             let picture = if scrubbing {
-                self.picture.as_ref()
+                self.playback.picture.as_ref()
             } else {
                 self.picture_at_playhead().or_else(|| {
-                    self.picture
+                    self.playback
+                        .picture
                         .as_ref()
-                        .filter(|frame| frame.timing.start <= self.time)
+                        .filter(|frame| frame.timing.start <= self.playback.time)
                 })
             };
             picture
-                .filter(|_| !self.waiting_picture)
+                .filter(|_| !self.playback.waiting_picture)
                 .map(|frame| (frame.image.clone(), frame.timing.start))
         } else {
             None
@@ -611,13 +615,16 @@ impl Editor {
         let (picture, time) = if timed {
             // Let the sampled frame finish even if the pointer or playback
             // clock advances while the subtitle worker is rendering it.
-            self.pending_preview
+            self.playback
+                .pending_preview
                 .target(latest.as_ref().map(|(image, time)| (image, *time)))
-                .map_or((None, self.time), |(image, time)| (Some(image), time))
+                .map_or((None, self.playback.time), |(image, time)| {
+                    (Some(image), time)
+                })
         } else {
-            self.pending_preview = Default::default();
+            self.playback.pending_preview = Default::default();
             let picture = self.picture_at_playhead();
-            let time = picture.map_or(self.time, |frame| frame.timing.start);
+            let time = picture.map_or(self.playback.time, |frame| frame.timing.start);
             (picture.map(|frame| frame.image.clone()), time)
         };
         if timed && picture.is_none() {
@@ -642,7 +649,7 @@ impl Editor {
         let sync = self.preview_sync();
         let (busy, dropped, completed_preview) = {
             let mut renderer = self.ass_preview.borrow_mut();
-            let pick = self.clock.is_none()
+            let pick = self.playback.clock.is_none()
                 && !scrubbing
                 && self.preview_drag.is_none()
                 && self.vector_gesture.is_none();
@@ -677,7 +684,7 @@ impl Editor {
             (renderer.busy(), dropped, completed_preview)
         };
         if completed_preview
-            && let Some(finished) = self.pending_preview.finish()
+            && let Some(finished) = self.playback.pending_preview.finish()
             && latest.is_some_and(|(image, _)| image.id != finished.id)
         {
             window.request_animation_frame();
@@ -693,7 +700,7 @@ impl Editor {
     }
 
     fn upcoming_ass_scenes(&self, time: f64) -> Vec<(Project, f64)> {
-        if self.clock.is_none() || !self.has_video_preview() {
+        if self.playback.clock.is_none() || !self.has_video_preview() {
             return Vec::new();
         }
         let project = self.timeline_preview_project();
@@ -709,11 +716,12 @@ impl Editor {
         let mut previous = time;
         let mut scenes = Vec::new();
         for start in self
+            .playback
             .upcoming_pictures
             .iter()
             .map(|frame| frame.timing.start)
         {
-            if start <= self.time {
+            if start <= self.playback.time {
                 continue;
             }
             if boundaries
@@ -785,7 +793,7 @@ impl Editor {
         let video = presentation.presented_video();
         let picture = video.map(|video| video.image.clone());
         let ready = sync == Sync::Canvas || picture.is_some();
-        let time = video.map_or(self.time, |video| video.time);
+        let time = video.map_or(self.playback.time, |video| video.time);
         let project =
             video.map_or_else(|| self.timeline_preview_project(), |video| video.project());
         let mut captions: Vec<_> = project
@@ -801,7 +809,7 @@ impl Editor {
         let captions: Vec<_> = captions
             .into_iter()
             .filter(|cue| !ass_drawing::is_drawing(cue))
-            .map(|cue| Caption::new(cue, time, &self.project))
+            .map(|cue| Caption::new(cue, time, &self.document.project))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
         let area = self.preview_area.clone();
@@ -809,23 +817,24 @@ impl Editor {
         let ink = self.inline_ink.clone();
         let p = palette(cx);
         let corners = radii(cx);
-        let height = self.project.height;
+        let height = self.document.project.height;
         let ratio = self.preview_ratio();
         let displayed_at_playhead = sync == Sync::Canvas
             || self
                 .picture_at_playhead()
                 .zip(video)
                 .is_some_and(|(frame, shown)| frame.timing.contains(shown.time));
-        let selected = if self.clock.is_none() && !self.scrubbing() && displayed_at_playhead {
-            self.selected
-        } else {
-            None
-        };
+        let selected =
+            if self.playback.clock.is_none() && !self.scrubbing() && displayed_at_playhead {
+                self.selected
+            } else {
+                None
+            };
         let frame_bounds = self.preview_bounds.clone();
-        let empty = self.media.is_none()
-            && self.project.cues.is_empty()
+        let empty = self.playback.media.is_none()
+            && self.document.project.cues.is_empty()
             && self.preview_tool.hint().is_none();
-        let loading = self.loading;
+        let loading = self.playback.loading;
         let camera = self.camera;
         let vector = project
             .cues
@@ -833,7 +842,7 @@ impl Editor {
             .find(|cue| Some(cue.id) == selected)
             .filter(|cue| Some(cue.id) == selected && cue.contains(time))
             .cloned();
-        let script = [f64::from(self.project.width), f64::from(height)];
+        let script = [f64::from(self.document.project.width), f64::from(height)];
         let draft = self.vector_draft();
         let editing_mask = self.preview_tool == Tool::EditMask;
         let shape_controls = if self.preview_tool == Tool::EditPath {
@@ -858,7 +867,12 @@ impl Editor {
             .as_ref()
             .filter(|_| !sampling_color)
             .and_then(|edit| {
-                let cue = self.project.cues.iter().find(|cue| cue.id == edit.id)?;
+                let cue = self
+                    .document
+                    .project
+                    .cues
+                    .iter()
+                    .find(|cue| cue.id == edit.id)?;
                 Some(self.inline_editor(cue, window, cx))
             });
         let selection = if inline.is_some() {
@@ -1092,7 +1106,8 @@ impl Editor {
                     Some("Click the video to sample a color · Esc to cancel")
                 } else {
                     self.preview_tool.hint().or_else(|| {
-                        self.info
+                        self.playback
+                            .info
                             .as_ref()
                             .filter(|info| !info.video)
                             .map(|_| "Audio preview")
@@ -1176,8 +1191,8 @@ impl Editor {
     }
 
     fn rotate_handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if self.clock.is_some()
-            || self.loading
+        if self.playback.clock.is_some()
+            || self.playback.loading
             || self.render_settings_open
             || self.video_render.is_some()
             || self.preview_tool != Tool::Select
@@ -1190,7 +1205,7 @@ impl Editor {
             return None;
         }
         self.cue().filter(|cue| {
-            cue.contains(self.time) && (cue.shape.is_some() || !cue.text.is_empty())
+            cue.contains(self.playback.time) && (cue.shape.is_some() || !cue.text.is_empty())
         })?;
         let p = palette(cx);
         const GROUP: &str = "rotation-grip";
@@ -1248,10 +1263,10 @@ impl Editor {
         let property = Property::RotationZ;
         let time = self.property_edit_time(property);
         let canvas = [
-            f64::from(self.project.width),
-            f64::from(self.project.height),
+            f64::from(self.document.project.width),
+            f64::from(self.document.project.height),
         ];
-        let [x, y] = cue.canvas_origin(self.time, canvas);
+        let [x, y] = cue.canvas_origin(self.playback.time, canvas);
         let mut drag = RotateDrag {
             cue: cue.id,
             origin: frame.origin
@@ -1260,8 +1275,8 @@ impl Editor {
                     frame.size.height * (y / canvas[1]) as f32,
                 ),
             aspect: f64::from(frame.size.width / frame.size.height)
-                * f64::from(self.project.height)
-                / f64::from(self.project.width),
+                * f64::from(self.document.project.height)
+                / f64::from(self.document.project.width),
             pointer_angle: None,
             angle: cue.sample(property, time),
             initial_track: cue.tracks.get(&property).cloned(),
@@ -1279,7 +1294,13 @@ impl Editor {
         let Some(Drag::Rotate(drag)) = self.preview_drag.take() else {
             unreachable!()
         };
-        if let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == drag.cue) {
+        if let Some(cue) = self
+            .document
+            .project
+            .cues
+            .iter_mut()
+            .find(|cue| cue.id == drag.cue)
+        {
             if let Some(track) = drag.initial_track {
                 cue.tracks.insert(Property::RotationZ, track);
             } else {
@@ -1287,7 +1308,8 @@ impl Editor {
             }
         }
         self.note_change(cx);
-        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        self.inspector
+            .sync(self.cue(), self.playback.time, true, window, cx);
         true
     }
 
@@ -1548,14 +1570,14 @@ impl Editor {
         window: &Window,
     ) -> (TextLayout, Bounds<Pixels>) {
         let frame = self.preview_bounds.get();
-        let mut caption = Caption::new(cue, self.time, &self.project);
+        let mut caption = Caption::new(cue, self.playback.time, &self.document.project);
         let wrap = ink
             .filter(|_| caption.wrap != 2)
             .map(|_| frame.size.width * caption.width as f32);
         if ink.is_some() {
             caption.wrap = 2;
         }
-        let shaped = shape(caption, frame, self.project.height, window);
+        let shaped = shape(caption, frame, self.document.project.height, window);
         let controls = ink.map_or(shaped.bounds, |ink| {
             ink.controls(shaped.bounds, shaped.height)
         });
@@ -1575,7 +1597,10 @@ impl Editor {
     }
 
     fn split_target(&self, position: Point<Pixels>, window: &Window) -> Option<SplitTarget> {
-        if self.preview_tool != Tool::Split || self.clock.is_some() || self.loading {
+        if self.preview_tool != Tool::Split
+            || self.playback.clock.is_some()
+            || self.playback.loading
+        {
             return None;
         }
         let frame = self.preview_bounds.get();
@@ -1589,11 +1614,12 @@ impl Editor {
         let renderer = self.ass_preview.borrow();
         let picked = renderer.pick(frame, position, self.preview_sync());
         let cue = self
+            .document
             .project
             .cues
             .iter()
             .filter(|cue| {
-                cue.contains(self.time)
+                cue.contains(self.playback.time)
                     && cue.shape.is_none()
                     && ass_drawing::spans(cue).next().is_none()
             })
@@ -1612,7 +1638,7 @@ impl Editor {
             let (layout, _) = self.caption_layout(cue, None, window);
             layout.split_hit(position)?
         };
-        self.project.split_point(cue, byte).ok()?;
+        self.document.project.split_point(cue, byte).ok()?;
         Some(SplitTarget {
             cue: cue.id,
             byte,
@@ -1647,7 +1673,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.deselect_subtitle_text(window, cx);
-        let Some(cue) = self.project.cues.iter().find(|cue| cue.id == id) else {
+        let Some(cue) = self.document.project.cues.iter().find(|cue| cue.id == id) else {
             return;
         };
         let initial = cue.text.clone();
@@ -1685,18 +1711,24 @@ impl Editor {
         if edit.created
             && (cancel
                 || self
+                    .document
                     .project
                     .cues
                     .iter()
                     .find(|cue| cue.id == edit.id)
                     .is_some_and(|cue| cue.text.trim().is_empty()))
         {
-            self.project.cues.retain(|cue| cue.id != edit.id);
+            self.document.project.cues.retain(|cue| cue.id != edit.id);
             if self.selected == Some(edit.id) {
                 self.selected = None;
             }
         } else if cancel
-            && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == edit.id)
+            && let Some(cue) = self
+                .document
+                .project
+                .cues
+                .iter_mut()
+                .find(|cue| cue.id == edit.id)
         {
             cue.text = edit.initial;
             cue.layout.ass_overrides = edit.overrides;
@@ -1704,7 +1736,8 @@ impl Editor {
             cue.layout.soft_breaks = edit.soft_breaks;
         }
         self.finish_history();
-        self.inspector.sync(self.cue(), self.time, true, window, cx);
+        self.inspector
+            .sync(self.cue(), self.playback.time, true, window, cx);
         cx.notify();
     }
 
@@ -1715,11 +1748,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         self.preview_tool = Tool::Select;
-        let start = self.project.snap(self.time);
+        let start = self.document.project.snap(self.playback.time);
         let id = self.add_empty_cue(
             start,
             start + 2.0,
@@ -1727,7 +1760,7 @@ impl Editor {
             window,
             cx,
         );
-        let cue = self.project.cues.last_mut().unwrap();
+        let cue = self.document.project.cues.last_mut().unwrap();
         let x = f64::from((at.x - frame.left()) / frame.size.width);
         let y = f64::from((at.y - frame.top()) / frame.size.height);
         cue.layout.alignment = 4;
@@ -1750,8 +1783,11 @@ impl Editor {
                 let [_, r, g, b] = color.to_be_bytes();
                 let [r, g, b] = crate::libass::color::convert(
                     [r, g, b],
-                    self.info.as_ref().and_then(|info| info.color_matrix),
-                    self.project.rendering.color_matrix,
+                    self.playback
+                        .info
+                        .as_ref()
+                        .and_then(|info| info.color_matrix),
+                    self.document.project.rendering.color_matrix,
                 );
                 let color = u32::from_be_bytes([0, r, g, b]);
                 match self.color_sample.take().unwrap() {
@@ -1774,9 +1810,9 @@ impl Editor {
         let frame = self.preview_bounds.get();
         let on_frame = contains(frame, event.position);
         let can_use_controls = self.selected.is_some()
-            && !self.loading
-            && !self.waiting_picture
-            && self.clock.is_none()
+            && !self.playback.loading
+            && !self.playback.waiting_picture
+            && self.playback.clock.is_none()
             && !self.scrubbing()
             && matches!(
                 self.preview_tool,
@@ -1823,14 +1859,17 @@ impl Editor {
             return;
         }
         let hit = self
+            .document
             .project
             .cues
             .iter()
-            .filter(|cue| cue.contains(self.time) && (on_frame || Some(cue.id) == self.selected))
+            .filter(|cue| {
+                cue.contains(self.playback.time) && (on_frame || Some(cue.id) == self.selected)
+            })
             .filter(|cue| !ass_drawing::is_drawing(cue))
             .filter_map(|cue| {
-                let caption = Caption::new(cue, self.time, &self.project);
-                let shape = shape(caption.clone(), frame, self.project.height, window);
+                let caption = Caption::new(cue, self.playback.time, &self.document.project);
+                let shape = shape(caption.clone(), frame, self.document.project.height, window);
                 let ink = self.inline_ink.borrow();
                 let ink = ink
                     .as_ref()
@@ -1873,7 +1912,7 @@ impl Editor {
                 )
             });
         if let Some((_, _, caption, edge)) = hit {
-            if self.clock.is_some() {
+            if self.playback.clock.is_some() {
                 self.toggle_play(window, cx);
             }
             self.select(caption.id, false, window, cx);
@@ -1889,7 +1928,9 @@ impl Editor {
                     .ink_bands(frame, caption.id, self.preview_sync())
                     .into_iter()
                     .reduce(|a, b| a.union(&b))
-                    .unwrap_or_else(|| shape(caption, frame, self.project.height, window).bounds)
+                    .unwrap_or_else(|| {
+                        shape(caption, frame, self.document.project.height, window).bounds
+                    })
                     .center()
             });
             self.begin_caption_move(event.position, frame, edge, center, cx);
@@ -2005,7 +2046,7 @@ impl Editor {
         if self.move_vector(point, window.modifiers(), cx) {
             return;
         }
-        if self.preview_tool == Tool::Split && self.clock.is_none() {
+        if self.preview_tool == Tool::Split && self.playback.clock.is_none() {
             cx.notify();
             return;
         }
@@ -2013,20 +2054,25 @@ impl Editor {
         let rotation_time = self.property_edit_time(property);
         if let Some(Drag::Rotate(drag)) = &mut self.preview_drag {
             if let Some(angle) = drag.update(point, window.modifiers().shift)
-                && let Some(cue) = self.project.cues.iter_mut().find(|cue| cue.id == drag.cue)
+                && let Some(cue) = self
+                    .document
+                    .project
+                    .cues
+                    .iter_mut()
+                    .find(|cue| cue.id == drag.cue)
                 && (cue.sample(property, rotation_time) - property.clamp(angle)).abs() > 1e-6
             {
                 cue.set_value(property, rotation_time, angle, self.auto_key);
                 self.note_change(cx);
                 self.inspector
-                    .sync(self.cue(), self.time, false, window, cx);
+                    .sync(self.cue(), self.playback.time, false, window, cx);
             }
             return;
         }
         if !matches!(self.preview_drag, Some(Drag::Move(_))) {
             return;
         }
-        let time = self.time;
+        let time = self.playback.time;
         let x_time = self.property_edit_time(Property::X);
         let y_time = self.property_edit_time(Property::Y);
         let width_time = self.property_edit_time(Property::Width);
@@ -2049,6 +2095,7 @@ impl Editor {
         let dx = f64::from(f32::from(delta.x)) / f64::from(f32::from(drag.frame.size.width));
         let dy = f64::from(f32::from(delta.y)) / f64::from(f32::from(drag.frame.size.height));
         let Some(cue) = self
+            .document
             .project
             .cues
             .iter_mut()
@@ -2061,8 +2108,8 @@ impl Editor {
                 cue.layout.automatic_placement = Some(false);
             }
             let canvas = [
-                f64::from(self.project.width),
-                f64::from(self.project.height),
+                f64::from(self.document.project.width),
+                f64::from(self.document.project.height),
             ];
             if drag.position_effect.is_none() {
                 let movement = [
@@ -2098,8 +2145,8 @@ impl Editor {
                     initial,
                     shift,
                     [
-                        f64::from(self.project.width),
-                        f64::from(self.project.height),
+                        f64::from(self.document.project.width),
+                        f64::from(self.document.project.height),
                     ],
                     time,
                     auto_key,
@@ -2121,12 +2168,12 @@ impl Editor {
                 drag.width + 2.0 * dx * f64::from(drag.edge),
                 drag.wrap_center,
                 auto_key,
-                self.project.rendering.wrapping,
+                self.document.project.rendering.wrapping,
             );
         }
         self.note_change(cx);
         self.inspector
-            .sync(self.cue(), self.time, false, window, cx);
+            .sync(self.cue(), self.playback.time, false, window, cx);
     }
 }
 

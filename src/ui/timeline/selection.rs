@@ -369,7 +369,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.clock.is_some() {
+        if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
         let Some(time) = self.cue().and_then(|cue| Some(cue.start + key.at(cue)?)) else {
@@ -435,7 +435,7 @@ impl Editor {
                     }
                 });
                 clip_move(
-                    &self.project,
+                    &self.document.project,
                     &self.timeline_selection.clips,
                     anchor,
                     axis,
@@ -448,7 +448,7 @@ impl Editor {
             DragTarget::Keys(anchor) => (
                 self.cue().and_then(|cue| {
                     key_move(
-                        &self.project,
+                        &self.document.project,
                         cue,
                         &self.timeline_selection.keys,
                         anchor,
@@ -474,7 +474,11 @@ impl Editor {
         let bounds = marquee.bounds(axis, self.timeline_viewport.get());
         match marquee.area {
             Area::Clips => {
-                let visible = super::clips(&self.project, &self.project.layer_ids(), self.view);
+                let visible = super::clips(
+                    &self.document.project,
+                    &self.document.project.layer_ids(),
+                    self.view,
+                );
                 self.timeline_selection.clips = bounds.map_or_else(BTreeSet::new, |bounds| {
                     clip_hits(axis, bounds, &visible).collect()
                 });

@@ -193,15 +193,17 @@ impl Editor {
             .karaoke
             .filter(|&(cue, index)| cue == id && index < words.len())
             .map_or(0, |(_, index)| index);
-        let time = cue.local(self.time);
-        let can_set = cue.contains(self.time) && boundary_time(&words, selected, time).is_some();
+        let time = cue.local(self.playback.time);
+        let can_set =
+            cue.contains(self.playback.time) && boundary_time(&words, selected, time).is_some();
         let start = cue.start;
         let count = words.len();
         let word = &words[selected];
         let highlight_address = word.address.clone();
         let last = (selected + 1 == count).then(|| (word.address.clone(), word.start));
         let end = (time * 100.0).round() / 100.0;
-        let can_set_end = self.time >= start && self.time <= cue.end && end > word.start;
+        let can_set_end =
+            self.playback.time >= start && self.playback.time <= cue.end && end > word.start;
         let word_list = div()
             .id("karaoke-words")
             .flex()
@@ -295,7 +297,7 @@ impl Editor {
                                 IconLabel::Text("Set start at playhead"),
                                 false,
                                 cx.listener(move |editor, _, _, cx| {
-                                    let time = editor.time;
+                                    let time = editor.playback.time;
                                     if let Some(cue) = editor
                                         .cue_mut()
                                         .filter(|cue| cue.id == id && cue.contains(time))
@@ -322,7 +324,7 @@ impl Editor {
                                         else {
                                             return;
                                         };
-                                        let time = editor.time;
+                                        let time = editor.playback.time;
                                         let end = (cue.local(time) * 100.0).round() / 100.0;
                                         if time <= cue.end && end > start {
                                             address.edit(editor, cx, |change| {

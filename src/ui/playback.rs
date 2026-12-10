@@ -1,0 +1,572 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
+use gpui::{Context, RenderImage, Window};
+
+use crate::debug_log;
+use crate::media::{self, Media};
+use crate::model::FrameGrid;
+
+use super::{Editor, TimelineDrag, View, media_workflows, preview};
+
+#[derive(Default)]
+pub(super) struct Playback {
+    pub(super) time: f64,
+    pub(super) clock: Option<(Instant, f64)>,
+    pub(super) media: Option<Media>,
+    pub(super) info: Option<media::Info>,
+    pub(super) waveform: media::Waveform,
+    pub(super) picture: Option<media::PreviewFrame>,
+    pub(super) pending_preview: preview::PendingPreview,
+    media_epoch: u64,
+    pub(super) loading: bool,
+    pub(super) indexing_frames: bool,
+    pending_frame_grid: Option<FrameGrid>,
+    pub(super) waiting_picture: bool,
+    pub(super) upcoming_pictures: Vec<media::PreviewFrame>,
+    pub(super) clamp_restored_playhead: bool,
+    pub(super) fit_on_open: bool,
+    pub(super) skipped_playback_cue: Option<u64>,
+    pub(super) loop_cue: bool,
+    pub(super) auto_open_track: bool,
+}
+
+impl Editor {
+    pub(super) fn duration(&self) -> f64 {
+        self.playback
+            .info
+            .as_ref()
+            .map_or(0.0, |info| info.duration)
+            .max(self.document.project.duration())
+    }
+
+    pub(super) fn range_end(&self) -> f64 {
+        self.duration()
+            .max(10.0)
+            .max(self.playback.time)
+            .max(self.view.end())
+    }
+
+    pub(super) fn set_time(
+        &mut self,
+        time: f64,
+        seek: media::Seek,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let time = time.clamp(0.0, self.range_end());
+        let previous = self.playback.time;
+        self.playback.time = time;
+        let explicit = seek.explicit();
+        if explicit {
+            self.playback.pending_preview = Default::default();
+        }
+        if explicit && self.playback.clock.is_some() {
+            self.playback.clock = Some((Instant::now(), time));
+        }
+        if let Some(media) = &self.playback.media {
+            let playing = self.playback.clock.is_some() && !self.scrubbing();
+            let epoch = media.request(time, playing, seek);
+            if self.playback.media_epoch != epoch
+                && self.playback.info.as_ref().is_none_or(|info| info.video)
+            {
+                self.playback.waiting_picture = true;
+            }
+            self.playback.media_epoch = epoch;
+            self.ensure_task(window, cx);
+        }
+        if !explicit
+            && self.playback.clock.is_some()
+            && !self.document.project.frames.starts().is_empty()
+        {
+            let frame = self.document.project.frame(time);
+            if frame != self.document.project.frame(previous) {
+                self.inspector.sync(
+                    self.cue(),
+                    self.document.project.frame_time(frame),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+        } else {
+            self.inspector.sync(self.cue(), time, false, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.playback.clamp_restored_playhead = false;
+        self.set_time(
+            self.timeline_position(time),
+            media::Seek::Position,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn timeline_position(&self, time: f64) -> f64 {
+        if self.has_video_preview() && !self.document.project.frames.starts().is_empty() {
+            self.document
+                .project
+                .frame_time(self.document.project.frame(time))
+        } else {
+            time
+        }
+    }
+
+    pub(super) fn step_frame(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.key = None;
+        if self.playback.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
+        if self.playback.info.as_ref().is_some_and(|info| info.video)
+            && let Some(media) = &self.playback.media
+        {
+            self.playback.media_epoch = media.step_video(forward);
+            self.playback.clamp_restored_playhead = false;
+            self.playback.waiting_picture = true;
+            self.ensure_task(window, cx);
+            cx.notify();
+        } else {
+            let frame = self.document.project.frame(self.playback.time);
+            let frame = if forward {
+                frame.saturating_add(1)
+            } else {
+                frame.saturating_sub(1)
+            };
+            self.seek(self.document.project.frame_time(frame), window, cx);
+        }
+    }
+
+    pub(super) fn scrubbing(&self) -> bool {
+        matches!(self.timeline_drag, Some(TimelineDrag::Scrub(_)))
+    }
+
+    pub(super) fn start_scrub(&mut self, at: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_inline(false, window, cx);
+        self.seek(at, window, cx);
+        self.ensure_task(window, cx);
+    }
+
+    pub(super) fn scrub_to(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let time = self.timeline_position(time.clamp(0.0, self.range_end()));
+        if time == self.playback.time {
+            return;
+        }
+        self.playback.time = time;
+        if let Some(media) = &self.playback.media {
+            self.playback.media_epoch = media.request(time, false, media::Seek::Continue);
+            self.ensure_task(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.color_sample = None;
+        self.finish_inline(false, window, cx);
+        if self.playback.clock.take().is_none() {
+            let end = self.duration();
+            if end <= 0.0 {
+                return;
+            }
+            if let Some((start, finish)) = self.loop_bounds() {
+                if !(start..finish).contains(&self.playback.time) {
+                    self.playback.time = start;
+                }
+            } else if self.playback.time >= end {
+                self.playback.time = 0.0;
+            }
+            self.resume_cue_follow();
+            self.leave_vector_edit();
+            self.playback.clock = Some((Instant::now(), self.playback.time));
+        }
+        self.set_time(self.playback.time, media::Seek::Position, window, cx);
+        self.ensure_task(window, cx);
+    }
+
+    fn loop_bounds(&self) -> Option<(f64, f64)> {
+        self.cue()
+            .filter(|cue| self.playback.loop_cue && cue.start < cue.end)
+            .map(|cue| (cue.start, cue.end))
+    }
+
+    pub(super) fn toggle_cue_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cue().is_none() {
+            return;
+        }
+        self.playback.loop_cue = !self.playback.loop_cue;
+        if let Some((start, end)) = self.loop_bounds()
+            && !(start..end).contains(&self.playback.time)
+        {
+            self.seek(start, window, cx);
+            self.reveal_time();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn playback_cue(&self) -> Option<u64> {
+        self.document
+            .project
+            .cues
+            .iter()
+            .filter(|cue| cue.contains(self.playback.time))
+            .max_by_key(|cue| (cue.render_layer(), cue.id))
+            .map(|cue| cue.id)
+    }
+
+    pub(super) fn follow_playback_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inspector.has_focus(window, cx)
+            || self.cue_list_edit.is_some()
+            || self.inline_edit.is_some()
+            || self.preview_drag.is_some()
+            || self.vector_gesture.is_some()
+            || self.timeline_drag.is_some()
+            || self.audio_timeline.editing()
+            || self
+                .cue()
+                .is_some_and(|cue| cue.contains(self.playback.time))
+        {
+            return;
+        }
+        let cue = self.playback_cue();
+        if cue == self.playback.skipped_playback_cue {
+            return;
+        }
+        self.playback.skipped_playback_cue = None;
+        if let Some(id) = cue {
+            self.select(id, false, window, cx);
+        }
+    }
+
+    pub(super) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((started, from, to)) = self.view_transition {
+            let fraction = (started.elapsed().as_secs_f64() / 0.14).min(1.0);
+            let ease = 1.0 - (1.0 - fraction).powi(3);
+            self.view = View {
+                start: from.start + (to.start - from.start) * ease,
+                span: from.span + (to.span - from.span) * ease,
+            };
+            if fraction == 1.0 {
+                self.view = to;
+                self.view_transition = None;
+            }
+            cx.notify();
+        }
+        if !self.scrubbing()
+            && let Some((start, from)) = self.playback.clock
+        {
+            let time = from + start.elapsed().as_secs_f64();
+            if let Some((start, end)) = self.loop_bounds() {
+                if (start..end).contains(&time) {
+                    self.set_time(time, media::Seek::Continue, window, cx);
+                } else {
+                    let wrapped = start + (time - start).max(0.0) % (end - start);
+                    self.seek(wrapped, window, cx);
+                }
+            } else {
+                let end = self.duration();
+                if time >= end {
+                    self.playback.clock = None;
+                }
+                self.set_time(time.min(end), media::Seek::Continue, window, cx);
+                if self.playback.clock.is_some() {
+                    self.follow_playback_selection(window, cx);
+                }
+            }
+            if !matches!(self.timeline_drag, Some(TimelineDrag::Pan { .. }))
+                && !self.timeline_time_thumb.dragging()
+                && !self.timeline_tracks_thumb.dragging()
+            {
+                self.view.follow_playhead(self.playback.time);
+                self.clamp_time_scroll();
+            }
+        }
+        if self.scrubbing() {
+            self.inspector
+                .sync(self.cue(), self.playback.time, false, window, cx);
+        }
+        let events: Vec<_> = self.playback.media.iter().flat_map(Media::poll).collect();
+        let mut frame = None;
+        for event in events {
+            match event {
+                media::Event::Opened(info) => {
+                    debug_log::event(
+                        "media.opened",
+                        format_args!(
+                            "video={} audio={} audio_track={:?} duration={:.3} tracks={} fonts={}",
+                            info.video,
+                            info.audio,
+                            info.selected_audio,
+                            info.duration,
+                            info.subtitles.len(),
+                            info.fonts.len()
+                        ),
+                    );
+                    self.playback.loading = false;
+                    self.playback.indexing_frames &= info.video;
+                    self.playback.waiting_picture &= info.video;
+                    if info.video {
+                        self.document
+                            .update_video_info(&info, self.playback.fit_on_open);
+                        self.inspector
+                            .sync(self.cue(), self.playback.time, false, window, cx);
+                    }
+                    self.ass_preview.borrow_mut().use_video_assets(
+                        info.fonts.clone(),
+                        info.color_matrix,
+                        window,
+                    );
+                    let preferred = if std::mem::take(&mut self.playback.auto_open_track) {
+                        info.subtitles.first().cloned()
+                    } else {
+                        None
+                    };
+                    self.playback.info = Some(info);
+                    self.cue_list_rows.invalidate();
+                    if let Some(track) = preferred {
+                        self.open_track(track, window, cx);
+                    }
+                    if std::mem::take(&mut self.playback.clamp_restored_playhead) {
+                        let duration = self.duration();
+                        self.view.fit(duration);
+                        if duration > 0.0 && self.playback.time > duration {
+                            self.seek(duration, window, cx);
+                            self.deselect(cx);
+                        }
+                    } else if self.playback.fit_on_open {
+                        self.view.fit(self.duration());
+                    }
+                }
+                media::Event::Frame {
+                    epoch,
+                    current,
+                    upcoming,
+                    step_time,
+                } if epoch == self.playback.media_epoch => {
+                    if let Some(time) = step_time {
+                        self.playback.time = time;
+                        self.reveal_time();
+                        self.inspector.sync(self.cue(), time, false, window, cx);
+                    }
+                    frame = Some((current, upcoming));
+                }
+                media::Event::Frame { .. } => {}
+                media::Event::FrameGrid(frames) => {
+                    self.playback.indexing_frames = false;
+                    self.playback.pending_frame_grid = frames;
+                }
+                media::Event::Waveform(waveform) => {
+                    if waveform.complete {
+                        debug_log::event(
+                            "media.waveform.ready",
+                            format_args!("bins={}", waveform.peaks.len()),
+                        );
+                    }
+                    self.playback.waveform = waveform;
+                }
+                media::Event::Warning(warning) => {
+                    if warning.starts_with("Waveform") {
+                        self.playback.waveform.complete = true;
+                    }
+                    self.report(warning, cx);
+                }
+                media::Event::Failed(error) => {
+                    debug_log::event("media.failed", format_args!("{error}"));
+                    self.playback.loading = false;
+                    self.playback.indexing_frames = false;
+                    self.playback.pending_frame_grid = None;
+                    self.playback.waiting_picture = false;
+                    self.playback.waveform.complete = true;
+                    self.report(error, cx);
+                }
+            }
+            cx.notify();
+        }
+        if let Some((current, upcoming)) = frame {
+            if self.playback.picture.is_none() {
+                let size = current.image.size(0);
+                debug_log::event(
+                    "media.first_frame",
+                    format_args!("{}x{}", size.width.0, size.height.0),
+                );
+            }
+            self.playback.waiting_picture = false;
+            self.replace_pictures(Some(current), upcoming, window);
+            cx.notify();
+        }
+        if self.timeline_drag.is_none()
+            && self.cue_range.is_none()
+            && self.preview_drag.is_none()
+            && self.vector_gesture.is_none()
+            && !self.audio_timeline.editing()
+            && !self.inspector.scrubbing()
+            && let Some(frames) = self.playback.pending_frame_grid.take()
+        {
+            self.install_frame_grid(frames, window, cx);
+        }
+        if self
+            .video_render
+            .as_mut()
+            .is_some_and(media_workflows::VideoRender::changed)
+        {
+            cx.notify();
+        }
+        if self
+            .ass_preview
+            .borrow_mut()
+            .poll(window, self.preview_sync())
+        {
+            cx.notify();
+        }
+        self.ass_preview.borrow().busy()
+            || self.playback.clock.is_some()
+            || self.scrubbing()
+            || self.media_job.is_some()
+            || self.view_transition.is_some()
+            || self.playback.loading
+            || self.playback.indexing_frames
+            || self.playback.pending_frame_grid.is_some()
+            || self.playback.waiting_picture
+            || self
+                .playback
+                .info
+                .as_ref()
+                .is_some_and(|info| info.audio && !self.playback.waveform.complete)
+    }
+
+    fn install_frame_grid(
+        &mut self,
+        frames: FrameGrid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        debug_log::event(
+            "media.frame_grid.ready",
+            format_args!("frames={}", frames.starts().len()),
+        );
+        let at_cue_start = self.playback.clock.is_none()
+            && self
+                .cue()
+                .is_some_and(|cue| (self.playback.time - cue.start).abs() < 1e-6);
+        if self.document.update_frame_grid(frames) {
+            self.cue_list_rows.invalidate();
+            self.selected_layer = self.cue().map(|cue| cue.layer).or(self.selected_layer);
+            self.key = None;
+            self.timeline_selection.keys.clear();
+            if at_cue_start && let Some(start) = self.cue().map(|cue| cue.start) {
+                self.set_time(start, media::Seek::CueStart, window, cx);
+            } else {
+                self.inspector
+                    .sync(self.cue(), self.playback.time, false, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_picture(&mut self, window: &mut Window) {
+        self.playback.pending_preview = Default::default();
+        if let Some(image) = self.ass_preview.borrow_mut().clear_video(window)
+            && !self.has_cached_picture(&image)
+        {
+            let _ = window.drop_image(image);
+        }
+        self.replace_pictures(None, Vec::new(), window);
+    }
+
+    pub(super) fn has_cached_picture(&self, image: &RenderImage) -> bool {
+        self.playback
+            .picture
+            .iter()
+            .chain(&self.playback.upcoming_pictures)
+            .any(|frame| frame.image.id == image.id)
+    }
+
+    fn replace_pictures(
+        &mut self,
+        current: Option<media::PreviewFrame>,
+        upcoming: Vec<media::PreviewFrame>,
+        window: &mut Window,
+    ) {
+        let old_current = std::mem::replace(&mut self.playback.picture, current);
+        let old_upcoming = std::mem::replace(&mut self.playback.upcoming_pictures, upcoming);
+        for frame in old_current.into_iter().chain(old_upcoming) {
+            if !self.has_cached_picture(&frame.image)
+                && !self
+                    .ass_preview
+                    .borrow()
+                    .presented_video()
+                    .is_some_and(|video| video.image.id == frame.image.id)
+            {
+                let _ = window.drop_image(frame.image);
+            }
+        }
+    }
+
+    pub(super) fn unload_media(&mut self, window: &mut Window) {
+        self.playback.clock = None;
+        self.playback.media = None;
+        self.playback.info = None;
+        self.playback.waveform = Default::default();
+        self.clear_picture(window);
+        self.playback.loading = false;
+        self.playback.indexing_frames = false;
+        self.playback.pending_frame_grid = None;
+        self.playback.waiting_picture = false;
+    }
+
+    pub(super) fn load_media(
+        &mut self,
+        path: PathBuf,
+        edited: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.color_sample = None;
+        self.finish_inline(false, window, cx);
+        self.camera = preview::Camera::default();
+        self.preview_pan = None;
+        debug_log::event("media.open.start", format_args!("path={path:?}"));
+        if self
+            .document
+            .embedded
+            .as_ref()
+            .is_some_and(|track| track.path != path)
+        {
+            self.document.embedded = None;
+        }
+        self.playback.auto_open_track = edited && self.document.project.cues.is_empty();
+        if self.document.project.media.as_ref() != Some(&path) {
+            self.document.project.canvas_from_video = false;
+        }
+        self.document.project.media = Some(path.clone());
+        self.document.project.frames = Default::default();
+        self.playback.pending_frame_grid = None;
+        self.status = None;
+        self.playback.clock = None;
+        self.playback.loop_cue = false;
+        self.playback.info = None;
+        self.playback.waveform = Default::default();
+        self.audio_timeline.reset(window);
+        self.clear_picture(window);
+        self.playback.media = Some(Media::open(path, None, true));
+        self.playback.loading = true;
+        self.playback.indexing_frames = true;
+        self.playback.waiting_picture = true;
+        self.playback.fit_on_open =
+            edited && self.document.project.cues.is_empty() || self.document.path.is_none();
+        self.seek(if edited { 0.0 } else { self.playback.time }, window, cx);
+        if edited {
+            self.note_change(cx);
+        }
+    }
+}

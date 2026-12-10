@@ -7,10 +7,11 @@ use gpui_component::{
     input::{Input, InputState},
 };
 
+use crate::media::Media;
 use crate::subtitle_tracks::{Container, SubtitleFormat, TrackMetadata};
 
 use super::{
-    Editor, IconLabel, Media, button, file_picker, icon_button,
+    Editor, IconLabel, button, file_picker, icon_button,
     media_workflows::{TrackCopy, TrackDestination},
     selector::{Choice, Selector},
     theme::palette,
@@ -92,19 +93,20 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let supported = self
+            .document
             .project
             .media
             .as_deref()
             .and_then(Container::from_path)
             .is_some();
         let working = self.media_job.is_some();
-        let Some(info) = self.info.as_ref() else {
+        let Some(info) = self.playback.info.as_ref() else {
             return div();
         };
         let target = cx.entity().downgrade();
         let mut bar = div().flex().min_w_0().items_center().gap(px(4.0));
         if supported {
-            let committed = self.embedded.as_ref().map(|track| track.index);
+            let committed = self.document.embedded.as_ref().map(|track| track.index);
             let width = px(if committed.is_none() || compact {
                 98.0
             } else {
@@ -116,6 +118,7 @@ impl Editor {
                 target.clone(),
                 |index, editor, window, cx| {
                     let track = editor
+                        .playback
                         .info
                         .as_ref()
                         .and_then(|info| info.subtitles.iter().find(|track| track.index == index))
@@ -160,10 +163,12 @@ impl Editor {
                             false,
                             cx.listener(|editor, _, window, cx| {
                                 let track = editor
+                                    .playback
                                     .info
                                     .as_ref()
                                     .and_then(|info| {
                                         editor
+                                            .document
                                             .embedded
                                             .as_ref()
                                             .and_then(|current| {
@@ -189,7 +194,7 @@ impl Editor {
                             }),
                             cx,
                         )
-                        .disabled(working || (count == 0 && self.project.cues.is_empty())),
+                        .disabled(working || (count == 0 && self.document.project.cues.is_empty())),
                     ),
             );
         }
@@ -200,7 +205,7 @@ impl Editor {
                 "Audio",
                 target.clone(),
                 |index, editor, window, cx| {
-                    if let Some(info) = &mut editor.info
+                    if let Some(info) = &mut editor.playback.info
                         && info.selected_audio != Some(index)
                         && info.audio_tracks.iter().any(|track| track.index == index)
                     {
@@ -246,6 +251,7 @@ impl Editor {
                                 false,
                                 cx.listener(|editor, _, window, cx| {
                                     let track = editor
+                                        .playback
                                         .info
                                         .as_ref()
                                         .and_then(|info| {
@@ -296,24 +302,27 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.project.media.clone() else {
+        let Some(path) = self.document.project.media.clone() else {
             return;
         };
-        let playing = self.clock.is_some();
-        self.indexing_frames = self.project.frames.starts().is_empty();
-        self.media = Some(Media::open(
+        let playing = self.playback.clock.is_some();
+        self.playback.indexing_frames = self.document.project.frames.starts().is_empty();
+        self.playback.media = Some(Media::open(
             path,
-            self.info.as_ref().and_then(|info| info.selected_audio),
-            self.indexing_frames,
+            self.playback
+                .info
+                .as_ref()
+                .and_then(|info| info.selected_audio),
+            self.playback.indexing_frames,
         ));
-        self.waveform = Default::default();
+        self.playback.waveform = Default::default();
         self.audio_timeline.reset(window);
-        self.auto_open_track = false;
-        self.fit_on_open = false;
-        self.loading = true;
-        self.waiting_picture = self.info.as_ref().is_some_and(|info| info.video);
-        self.seek(self.time, window, cx);
-        if playing && self.clock.is_none() {
+        self.playback.auto_open_track = false;
+        self.playback.fit_on_open = false;
+        self.playback.loading = true;
+        self.playback.waiting_picture = self.playback.info.as_ref().is_some_and(|info| info.video);
+        self.seek(self.playback.time, window, cx);
+        if playing && self.playback.clock.is_none() {
             self.toggle_play(window, cx);
         }
         cx.notify();
@@ -326,11 +335,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.project.cues.is_empty() || self.project.media.is_none() || self.media_job.is_some()
+        if self.document.project.cues.is_empty()
+            || self.document.project.media.is_none()
+            || self.media_job.is_some()
         {
             return;
         }
         let title = self
+            .document
             .path
             .as_deref()
             .and_then(std::path::Path::file_stem)
@@ -353,6 +365,7 @@ impl Editor {
     pub(super) fn choose_audio_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.media_job.is_some()
             || self
+                .document
                 .project
                 .media
                 .as_deref()
@@ -361,7 +374,7 @@ impl Editor {
         {
             return;
         }
-        let source = self.project.media.clone();
+        let source = self.document.project.media.clone();
         self.pick_file(
             file_picker::Request {
                 title: "Choose an audio file",
@@ -372,7 +385,7 @@ impl Editor {
             window,
             cx,
             move |editor, audio, window, cx| {
-                if editor.project.media == source
+                if editor.document.project.media == source
                     && let Some(audio) = audio
                 {
                     let title = audio
@@ -552,7 +565,13 @@ impl Editor {
         let p = palette(cx);
         let can_force = settings
             .export
-            .or_else(|| self.project.media.as_deref().and_then(Container::from_path))
+            .or_else(|| {
+                self.document
+                    .project
+                    .media
+                    .as_deref()
+                    .and_then(Container::from_path)
+            })
             .is_some_and(|container| matches!(container, Container::Matroska | Container::WebM));
         let title = match &settings.edit {
             TrackWrite::Metadata(_) if settings.audio => "Audio track settings",
