@@ -935,7 +935,7 @@ impl Editor {
         self.preview_tool = Tool::Select;
         self.select(id, true, window, cx);
         self.inspector.show_shape(window, cx);
-        self.note_discrete_change(cx);
+        self.note_change(cx);
     }
 
     pub(super) fn vector_draft(&self) -> Option<Draft> {

@@ -10,6 +10,7 @@ pub struct History {
     saved: Option<Project>,
     undo: VecDeque<Project>,
     redo: Vec<Project>,
+    caption_edit: Option<u64>,
 }
 
 impl Default for History {
@@ -20,6 +21,7 @@ impl Default for History {
             present,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            caption_edit: None,
         }
     }
 }
@@ -30,17 +32,51 @@ impl History {
         self.saved = saved.then(|| project.clone());
         self.undo.clear();
         self.redo.clear();
+        self.caption_edit = None;
     }
 
     pub fn record(&mut self, project: &Project) {
+        self.finish_caption_edit();
         if self.present == *project {
             return;
         }
-        if self.undo.len() == LIMIT {
-            self.undo.pop_front();
-        }
         self.undo
             .push_back(std::mem::replace(&mut self.present, project.clone()));
+        self.commit_edit();
+    }
+
+    pub fn record_caption_edit(&mut self, project: &Project, index: usize) {
+        let cue = &project.cues[index];
+        // A typing burst changes only this cue after its first checkpoint.
+        if self.caption_edit == Some(cue.id)
+            && let Some(previous) = self.present.cues.get_mut(index).filter(|c| c.id == cue.id)
+        {
+            previous.clone_from(cue);
+        } else {
+            self.finish_caption_edit();
+            if self.present != *project {
+                self.undo
+                    .push_back(std::mem::replace(&mut self.present, project.clone()));
+                self.caption_edit = Some(cue.id);
+            }
+        }
+    }
+
+    pub fn finish_caption_edit(&mut self) {
+        if self.caption_edit.take().is_none() {
+            return;
+        }
+        if self.undo.back() == Some(&self.present) {
+            self.undo.pop_back();
+        } else {
+            self.commit_edit();
+        }
+    }
+
+    fn commit_edit(&mut self) {
+        if self.undo.len() > LIMIT {
+            self.undo.pop_front();
+        }
         self.redo.clear();
     }
 
@@ -192,6 +228,54 @@ mod tests {
         let mut restored = history.restore(&project, false).unwrap();
         restored.add(2.0, 5.0, "B");
         assert!(history.restore(&restored, true).is_none());
+    }
+
+    #[test]
+    fn a_discrete_edit_splits_typing_into_separate_undo_steps() {
+        let mut project = Project::default();
+        project.add(0.0, 2.0, "");
+        let mut history = History::default();
+        history.reset(&project, true);
+        for text in ["A", "A caption"] {
+            project.cues[0].replace_text(text);
+            history.record_caption_edit(&project, 0);
+        }
+        project.add(3.0, 5.0, "New cue");
+        history.record(&project);
+        project.cues[0].replace_text("A caption revised");
+        history.record_caption_edit(&project, 0);
+
+        let typed_again = project.clone();
+        project = history.restore(&project, false).unwrap();
+        assert_eq!(project.cues.len(), 2);
+        assert_eq!(project.cues[0].text, "A caption");
+        project = history.restore(&project, false).unwrap();
+        assert_eq!(project.cues.len(), 1);
+        assert_eq!(project.cues[0].text, "A caption");
+        project = history.restore(&project, false).unwrap();
+        assert!(project.cues[0].text.is_empty());
+        assert!(!history.dirty(&project));
+        for _ in 0..3 {
+            project = history.restore(&project, true).unwrap();
+        }
+        assert_eq!(project, typed_again);
+    }
+
+    #[test]
+    fn reverting_a_typing_burst_keeps_redo() {
+        let mut project = Project::default();
+        project.add(0.0, 2.0, "Original");
+        let mut history = History::default();
+        history.reset(&project, true);
+        project.cues[0].replace_text("First edit");
+        history.record(&project);
+        project = history.restore(&project, false).unwrap();
+        for text in ["Temporary", "Original"] {
+            project.cues[0].replace_text(text);
+            history.record_caption_edit(&project, 0);
+        }
+        let redone = history.restore(&project, true).unwrap();
+        assert_eq!(redone.cues[0].text, "First edit");
     }
 
     #[test]

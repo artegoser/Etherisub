@@ -239,20 +239,23 @@ impl Inspector {
                 move |editor, state, event, window, cx| match event {
                     InputEvent::Focus if field == Field::Text => {
                         editor.finish_inline(false, window, cx);
-                        editor.typing_text = true;
                     }
                     InputEvent::Blur if field == Field::Text => {
-                        editor.typing_text = false;
                         editor.finish_history();
                     }
                     InputEvent::Change if field == Field::Text => {
                         let value = state.read(cx).value();
-                        if let Some(cue) = editor.cue_mut()
+                        if let Some((index, cue)) = editor
+                            .project
+                            .cues
+                            .iter_mut()
+                            .enumerate()
+                            .find(|(_, cue)| editor.selected == Some(cue.id))
                             && !ass_drawing::is_drawing(cue)
                             && cue.text != value.as_str()
                         {
                             cue.replace_text(&value);
-                            editor.note_change(cx);
+                            editor.note_caption_edit(index, cx);
                         }
                     }
                     InputEvent::PressEnter { .. } | InputEvent::Blur if field != Field::Text => {

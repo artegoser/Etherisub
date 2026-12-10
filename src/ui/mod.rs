@@ -262,7 +262,6 @@ struct Editor {
     focus: FocusHandle,
     project: Project,
     history: history::History,
-    typing_text: bool,
     path: Option<PathBuf>,
     embedded: Option<media_workflows::Embedded>,
     auto_open_track: bool,
@@ -400,7 +399,6 @@ impl Editor {
             focus,
             project: Project::default(),
             history: Default::default(),
-            typing_text: false,
             path: None,
             embedded: None,
             auto_open_track: false,
@@ -569,15 +567,15 @@ impl Editor {
             && !self.inspector.dragging_color(cx)
             && !self.formatting_editor.dragging_color
             && self.inline_edit.is_none()
-            && !self.typing_text
         {
             self.finish_history();
         }
     }
 
-    fn note_discrete_change(&mut self, cx: &mut Context<Self>) {
+    fn note_caption_edit(&mut self, index: usize, cx: &mut Context<Self>) {
         self.invalidate_edit(cx);
-        self.finish_history();
+        self.dirty = true;
+        self.history.record_caption_edit(&self.project, index);
     }
 
     fn invalidate_edit(&mut self, cx: &mut Context<Self>) {
@@ -604,7 +602,6 @@ impl Editor {
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
         self.finish_property_scrub(cx);
-        self.typing_text = false;
         window.focus(&self.focus);
         self.preview_drag = None;
         self.vector_gesture = None;
@@ -815,6 +812,7 @@ impl Editor {
         self.skipped_playback_cue = None;
         self.timeline_selection.clips.clear();
         if self.selected != Some(id) {
+            self.history.finish_caption_edit();
             self.timeline_selection.keys.clear();
             self.color_sample = None;
             self.leave_vector_edit();
@@ -847,8 +845,6 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> u64 {
         self.finish_inline(false, window, cx);
-        // A focused caption field can still have an unrecorded text edit.
-        self.finish_history();
         self.project.add_layer_cue(start, end, "", layer)
     }
 
@@ -860,7 +856,7 @@ impl Editor {
         if let Some(layer) = self.selected_layer {
             self.reveal_layer(layer);
         }
-        self.note_discrete_change(cx);
+        self.note_change(cx);
         self.inspector.focus_text(window, cx);
     }
 
@@ -978,7 +974,7 @@ impl Editor {
                                 cue.source_layer = None;
                                 *editor.project.cues.last_mut().unwrap() = cue;
                                 editor.select(id, false, window, cx);
-                                editor.note_discrete_change(cx);
+                                editor.note_change(cx);
                             }
                         }
                     });
@@ -1650,7 +1646,7 @@ impl Editor {
             self.finish_vector(false, window, cx);
             self.preview_drag = None;
             self.finish_audio_drag(window, cx);
-            if !self.typing_text && self.inline_edit.is_none() {
+            if !self.inspector.subtitle_input_focused(window, cx) && self.inline_edit.is_none() {
                 self.finish_history();
             }
             cx.notify();

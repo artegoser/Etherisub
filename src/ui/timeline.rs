@@ -1437,7 +1437,7 @@ impl Editor {
                     cx,
                 );
                 self.select(id, false, window, cx);
-                self.note_discrete_change(cx);
+                self.note_change(cx);
             } else if let Some((id, pressed)) = range.jump_to
                 && now.duration_since(pressed) < CUE_RANGE_HOLD
             {
