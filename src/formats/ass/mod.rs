@@ -1632,15 +1632,17 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
         let original = bounds(&mut renderer, &project);
         project.cues[0].layout.alignment = 9;
         let aligned = bounds(&mut renderer, &project);
+        // The visible glyphs and bitmap padding vary with the installed font and libass.
+        let width = original[2] - original[0];
         assert!(
-            aligned[2].abs_diff(115) <= 12 && aligned[0] + 25 < original[0],
+            aligned[2].abs_diff(115) <= width / 4 && aligned[0] + 25 < original[0],
             "{aligned:?} {original:?}"
         );
 
         project.cues[0].center_in_frame(0.0, false);
         let centered = bounds(&mut renderer, &project);
         assert!(
-            ((centered[0] + centered[2]) / 2).abs_diff(320) <= 8,
+            ((centered[0] + centered[2]) / 2).abs_diff(320) <= width / 4,
             "{centered:?}"
         );
         assert!(
