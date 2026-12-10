@@ -34,6 +34,7 @@ const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
 const CUE_RANGE_HOLD: Duration = Duration::from_millis(200);
 const CLIP_SNAP_DISTANCE: f64 = 14.0;
 const DETAIL_PIXELS_PER_SECOND: f64 = 10.0;
+const MIN_EDITABLE_CLIP_WIDTH: Pixels = px(30.0);
 
 pub(super) fn gutter_controls() -> Div {
     div()
@@ -391,6 +392,11 @@ pub(super) fn cues_in_view(project: &Project, view: View) -> Vec<&Cue> {
 
 fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
     clip_bounds_at(axis, clip, clip.lane as f32)
+}
+
+fn editable_clip_bounds(axis: Axis, clip: &Clip) -> Option<Bounds<Pixels>> {
+    let bounds = clip_bounds(axis, clip);
+    (!axis.shows_cue_overview() && bounds.size.width >= MIN_EDITABLE_CLIP_WIDTH).then_some(bounds)
 }
 
 fn clip_bounds_at(axis: Axis, clip: &Clip, row: f32) -> Bounds<Pixels> {
@@ -2516,7 +2522,7 @@ impl Editor {
             })
             .find_map(|cue| {
                 let clip = Clip::new(cue, row);
-                contains(clip_bounds(axis, &clip), at).then_some(clip)
+                contains(editable_clip_bounds(axis, &clip)?, at).then_some(clip)
             })
     }
 
@@ -2630,8 +2636,11 @@ impl Editor {
             if self.clock.is_some() {
                 self.toggle_play(window, cx);
             }
-            if self.timeline_selection.clips.is_empty() {
-                self.timeline_selection.clips.extend(self.selected);
+            if self.timeline_selection.clips.is_empty()
+                && let Some(cue) = self.cue()
+                && axis.x(cue.end) - axis.x(cue.start) >= MIN_EDITABLE_CLIP_WIDTH
+            {
+                self.timeline_selection.clips.insert(cue.id);
             }
             if self.timeline_selection.clips.remove(&id) {
                 if self.selected == Some(id) {
@@ -2809,6 +2818,13 @@ impl Editor {
                 && self.timeline_selection.clips.contains(&clip.id)
             {
                 self.select_timeline_clip(clip.id, window, cx);
+                if self.project.cues.iter().any(|cue| {
+                    self.timeline_selection.clips.contains(&cue.id)
+                        && axis.x(cue.end) - axis.x(cue.start) < MIN_EDITABLE_CLIP_WIDTH
+                }) {
+                    self.report("Zoom in to move all selected clips", cx);
+                    return;
+                }
                 self.begin_group_drag(DragTarget::Clips(clip.id), axis, at);
                 return;
             }
@@ -3091,8 +3107,8 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{
-        Axis, ClipPlacement, FrameGrid, GUTTER, Project, TickScale, View, cue_columns,
-        visible_frame_ticks,
+        Axis, ClipPlacement, FrameGrid, GUTTER, Project, TickScale, View, clip_hits, clips,
+        cue_columns, editable_clip_bounds, visible_frame_ticks,
     };
     use gpui::{Bounds, point, px, size};
 
@@ -3221,6 +3237,41 @@ mod tests {
         assert!(Axis::new(view, bounds).shows_cue_overview());
         view.zoom(0.25, 1430.0);
         assert!(!Axis::new(view, bounds).shows_cue_overview());
+    }
+
+    #[test]
+    fn compact_clips_and_overview_marks_cannot_be_picked_or_box_selected() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(200.0)));
+        let mut project = Project::default();
+        project.add(1.0, 1.2, "Narrow clip");
+        let wide = project.add(2.0, 6.0, "Wide clip");
+        project.add(9.9, 14.0, "Only a small piece is visible");
+
+        let detail = Axis::new(
+            View {
+                start: 0.0,
+                span: 10.0,
+            },
+            bounds,
+        );
+        let marks = clips(&project, &[0], detail.view);
+        assert!(editable_clip_bounds(detail, &marks[0]).is_none());
+        assert!(editable_clip_bounds(detail, &marks[1]).is_some());
+        assert!(editable_clip_bounds(detail, &marks[2]).is_none());
+        assert_eq!(
+            clip_hits(detail, bounds, &marks).collect::<Vec<_>>(),
+            [wide]
+        );
+
+        let overview = Axis::new(
+            View {
+                start: 0.0,
+                span: 110.0,
+            },
+            bounds,
+        );
+        assert!(overview.shows_cue_overview());
+        assert!(clip_hits(overview, bounds, &marks).next().is_none());
     }
 
     #[test]

@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use gpui::*;
 
 use super::{
-    Axis, Clip, Editor, Graph, KEY_LANE, TimelineDrag, animated_tracks, clip_bounds, path_keys,
+    Axis, Clip, Editor, Graph, KEY_LANE, TimelineDrag, animated_tracks, editable_clip_bounds,
+    path_keys,
 };
 use crate::model::{Cue, CuePlacement, Project, Property};
 
@@ -77,10 +78,11 @@ pub(super) fn clip_hits(
     region: Bounds<Pixels>,
     clips: &[Clip],
 ) -> impl Iterator<Item = u64> + '_ {
-    clips
-        .iter()
-        .filter(move |clip| region.intersects(&clip_bounds(axis, clip)))
-        .map(|clip| clip.id)
+    clips.iter().filter_map(move |clip| {
+        region
+            .intersects(&editable_clip_bounds(axis, clip)?)
+            .then_some(clip.id)
+    })
 }
 
 pub(super) fn key_points(
