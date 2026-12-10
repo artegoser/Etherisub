@@ -542,8 +542,38 @@ pub(crate) fn note(warnings: &mut Vec<&'static str>, warning: &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::model::{Property, Value};
+
+    #[test]
+    fn ass_import_keeps_default_wrapping_editable() -> Result<()> {
+        let input = concat!(
+            "[Script Info]\nScriptType: v4.00+\n",
+            "[Events]\n",
+            "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Inherited\n",
+            "Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,{\\q2}Manual\n",
+        );
+        let (source, warnings) = decode(Format::Ass, input)?;
+        let (mut project, _) = for_editing(source, warnings);
+        assert_eq!(project.rendering.wrapping, Some(0));
+        assert!(project.cues[0].layout.wrap_from_project);
+        assert!(!project.cues[1].layout.wrap_from_project);
+
+        Arc::make_mut(&mut project.rendering).wrapping = Some(3);
+        let wrapping = project.rendering.wrapping;
+        assert_eq!(project.cues[0].wrapping(wrapping), 3);
+        assert_eq!(project.cues[1].wrapping(wrapping), 2);
+        let exported = ass_source(&project)?.text;
+        assert!(exported.contains("WrapStyle: 3"));
+        let mut cues = exported
+            .lines()
+            .filter(|line| line.starts_with("Dialogue:"));
+        assert!(!cues.next().unwrap().contains(r"\q"));
+        assert!(cues.next().unwrap().contains(r"\q2"));
+        Ok(())
+    }
 
     #[test]
     fn imported_fonts_soft_breaks_and_styles_survive_reopening() {

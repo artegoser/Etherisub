@@ -23,6 +23,22 @@ const MATRICES: [(ColorMatrix, &str); 9] = [
     (ColorMatrix::FccFull, "FCC full"),
 ];
 
+pub(super) fn wrapping_choices(default: &'static str) -> Vec<Choice<Option<u8>>> {
+    std::iter::once(Choice::new(None, default))
+        .chain(
+            [
+                "Balanced lines, longer at top",
+                "Wrap at words",
+                "Manual line breaks only",
+                "Balanced lines, longer at bottom",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, label)| Choice::new(Some(index as u8), label)),
+        )
+        .collect()
+}
+
 impl Editor {
     pub(super) fn open_subtitle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_inline(false, window, cx);
@@ -106,28 +122,18 @@ impl Editor {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(value_field::label("Default wrapping", cx))
+                    .child(value_field::label("Default line wrapping", cx))
                     .child(
                         Selector::new(
                             "subtitle-default-wrapping",
-                            "Automatic",
+                            "App default (wrap at words)",
                             target.clone(),
                             |value, editor, _, cx| {
                                 Arc::make_mut(&mut editor.project.rendering).wrapping = value;
                                 editor.note_change(cx);
                             },
                         )
-                        .group(
-                            "",
-                            std::iter::once(Choice::new(None, "Automatic"))
-                                .chain(
-                                    ["Smart top", "Word", "Manual", "Smart bottom"]
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(|(i, label)| Choice::new(Some(i as u8), label)),
-                                )
-                                .collect(),
-                        )
+                        .group("", wrapping_choices("App default (wrap at words)"))
                         .selected(Some(settings.wrapping)),
                     ),
             )

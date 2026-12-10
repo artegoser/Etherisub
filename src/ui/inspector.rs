@@ -1862,16 +1862,7 @@ impl Editor {
                                 )
                                 .group(
                                     "",
-                                    std::iter::once(Choice::new(None, "Project default"))
-                                        .chain(
-                                            ["Smart top", "Word", "Manual", "Smart bottom"]
-                                                .into_iter()
-                                                .enumerate()
-                                                .map(|(i, label)| {
-                                                    Choice::new(Some(i as u8), label)
-                                                }),
-                                        )
-                                        .collect(),
+                                    super::subtitle_settings::wrapping_choices("Project default"),
                                 )
                                 .selected(Some(
                                     (!cue.layout.wrap_from_project).then_some(cue.layout.wrap),

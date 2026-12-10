@@ -99,6 +99,7 @@ pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>
         if let [Some(width), Some(height)] = reference {
             render.reference_size = Some([width, height]);
         }
+        render.wrapping.get_or_insert(0);
         // The names are borrowed from the input document.
         convert_cues(&mut project, &styles, &mut warnings);
     } else {
@@ -152,7 +153,7 @@ fn convert_cues(
                 })
             {
                 cue.layout.wrap = wrap;
-                cue.layout.wrap_from_project = project.rendering.wrapping.is_some();
+                cue.layout.wrap_from_project = true;
             } else {
                 cue.layout.wrap_from_project = false;
             }
