@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Cue, Project, formatting::RenderSettings, track_tools::CueStyle};
 
 const MAGIC: &[u8; 4] = b"ETHS";
-const VERSION: u16 = 2;
+const VERSION: u16 = 1;
 
 /// The subtitle document uses the same editable cues and visual resources as
 /// the project. Its envelope contains only the data of the subtitle track.
@@ -31,7 +31,11 @@ struct Subtitles<Cues> {
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
     let (project, warnings) = super::native::project(project);
-    let mut project = project.into_owned();
+    write_native(project.into_owned(), out)?;
+    Ok(warnings)
+}
+
+pub(super) fn write_native(mut project: Project, out: &mut impl Write) -> Result<()> {
     project.encode_track_percentages();
     let subtitles = Subtitles {
         canvas: None,
@@ -45,7 +49,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     ciborium::into_writer(&subtitles, out).context("Encode Etherisub subtitles")?;
-    Ok(warnings)
+    Ok(())
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
@@ -57,7 +61,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         .context("Truncated ETHS header")?;
     let version = u16::from_le_bytes(*version);
     ensure!(
-        matches!(version, 1 | VERSION),
+        matches!(version, VERSION | 2),
         "Unsupported ETHS version {version}"
     );
     let subtitles: Subtitles<Vec<Cue>> =
@@ -71,11 +75,13 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         rendering: subtitles.rendering,
         ..Project::default()
     };
-    if version == 1 {
-        [project.width, project.height] = subtitles.canvas.context("Missing ETHS canvas")?;
-        project.fps = subtitles.fps.context("Missing ETHS frame rate")?;
-    } else {
-        project.restore_track_percentages();
+    match (subtitles.canvas, subtitles.fps) {
+        (Some(canvas), Some(fps)) => {
+            [project.width, project.height] = canvas;
+            project.fps = fps;
+        }
+        (None, None) => project.restore_track_percentages(),
+        _ => anyhow::bail!("Incomplete legacy ETHS canvas and frame rate"),
     }
     project.validate()?;
     Ok(project)
@@ -111,7 +117,7 @@ mod tests {
         cue.remember_placement();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        assert_eq!(&bytes[..6], b"ETHS\x02\x00");
+        assert_eq!(&bytes[..6], b"ETHS\x01\x00");
         let payload: Subtitles<Vec<Cue>> = ciborium::from_reader(&bytes[6..]).unwrap();
         assert_eq!((payload.canvas, payload.fps), (None, None));
         assert_eq!(

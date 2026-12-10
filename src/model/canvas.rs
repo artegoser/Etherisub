@@ -31,7 +31,7 @@ impl Project {
     pub(crate) fn with_storage_canvas(&self) -> Cow<'_, Self> {
         if self.canvas_from_video && self.media.is_some() && self.canvas_size() != DEFAULT_CANVAS {
             let mut project = self.clone();
-            project.scale_canvas(DEFAULT_CANVAS, None, 1.0);
+            project.resize_canvas(DEFAULT_CANVAS);
             Cow::Owned(project)
         } else {
             Cow::Borrowed(self)
@@ -40,6 +40,10 @@ impl Project {
 
     pub(crate) fn canvas_size(&self) -> [u32; 2] {
         [self.width, self.height]
+    }
+
+    pub(crate) fn resize_canvas(&mut self, canvas: [u32; 2]) {
+        self.scale_canvas(canvas, None, 1.0);
     }
 
     pub(crate) fn encode_track_percentages(&mut self) {
@@ -91,6 +95,8 @@ impl Project {
                 (layout[0] * layout[1]).sqrt()
             },
             ratio_factor,
+            materialize_defaults: ratio_factor == 1.0
+                || (ratio_factor > 1.0 && self.canvas_size() != DEFAULT_CANVAS),
         };
         for cue in &mut self.cues {
             scale.cue(cue);
@@ -110,6 +116,7 @@ struct CanvasScale {
     layout: [f64; 2],
     blur: f64,
     ratio_factor: f64,
+    materialize_defaults: bool,
 }
 
 impl CanvasScale {
@@ -145,12 +152,15 @@ impl CanvasScale {
 
     fn cue(&self, cue: &mut Cue) {
         let text = cue.shape.is_none();
-        if self.border[0] != self.border[1] && !cue.tracks.contains_key(&Property::OutlineX) {
+        if self.ratio_factor == 1.0
+            && self.border[0] != self.border[1]
+            && !cue.tracks.contains_key(&Property::OutlineX)
+        {
             let outline = cue.track_mut(Property::Outline).clone();
             cue.tracks.insert(Property::OutlineX, outline);
         }
         for property in [Property::Size, Property::Outline] {
-            if self.factor(property, text) != 1.0 {
+            if self.materialize_defaults && self.factor(property, text) != 1.0 {
                 cue.track_mut(property);
             }
         }
@@ -231,7 +241,9 @@ impl CanvasScale {
         for index in (0..changes.len()).rev() {
             match &mut changes[index] {
                 Change::Property { property, value }
-                    if *property == Property::Outline && self.border[0] != self.border[1] =>
+                    if *property == Property::Outline
+                        && self.ratio_factor == 1.0
+                        && self.border[0] != self.border[1] =>
                 {
                     let mut horizontal = *value;
                     self.property(Property::OutlineX, &mut horizontal, text);

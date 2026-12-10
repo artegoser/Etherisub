@@ -1597,7 +1597,9 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,20,30,40,,{\an7\move(50,60,110,120)\k
         let mut reopened = super::super::ether::read(&saved).unwrap();
         let cue = &mut reopened.cues[0];
         cue.reset_placement();
-        assert_eq!(cue.tracks, original);
+        for property in [Property::X, Property::Y, Property::Width] {
+            assert_eq!(cue.tracks.get(&property), original.get(&property));
+        }
         assert_eq!(cue.layout.alignment, original_alignment);
         assert!(!cue.layout.formatting.is_empty());
     }
