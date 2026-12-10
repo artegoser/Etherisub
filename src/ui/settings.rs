@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Root, Sizable};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::{Disableable, Root, Sizable};
 use serde::{Deserialize, Serialize};
 
 use super::scrolling::{ScrollThumb, WheelScroll};
@@ -23,6 +24,7 @@ pub(super) struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     custom_themes: Vec<CustomTheme>,
     snap_grid_inset: Option<u8>,
+    embedded_fonts_workflow: bool,
 }
 
 impl Global for Settings {}
@@ -33,6 +35,7 @@ impl Default for Settings {
             theme: ThemeSelection::default(),
             custom_themes: Vec::new(),
             snap_grid_inset: Some(5),
+            embedded_fonts_workflow: false,
         }
     }
 }
@@ -58,6 +61,10 @@ struct CustomTheme {
 }
 
 impl Settings {
+    pub(super) fn embedded_fonts_workflow(&self) -> bool {
+        self.embedded_fonts_workflow
+    }
+
     pub(super) fn snap_grid_inset(&self) -> Option<f32> {
         self.snap_grid_inset
             .map(|inset| f32::from(inset.min(49)) / 100.0)
@@ -273,6 +280,17 @@ impl SettingsView {
             .flex_col()
             .gap(px(12.0))
             .child(self.snap_grid_options(&settings, p, cx))
+            .child(
+                Checkbox::new("embedded-fonts-workflow")
+                    .label("Embedded fonts workflow")
+                    .checked(settings.embedded_fonts_workflow)
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|view, enabled, window, cx| {
+                        let mut settings = cx.global::<Settings>().clone();
+                        settings.embedded_fonts_workflow = *enabled;
+                        view.commit_settings(settings, false, window, cx);
+                    })),
+            )
             .child(
                 div()
                     .flex()

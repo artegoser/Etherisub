@@ -596,7 +596,11 @@ impl Editor {
     }
 
     fn restore_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unsaved.is_some() || self.ass_source.is_some() || self.video_render.is_some() {
+        if self.unsaved.is_some()
+            || self.ass_source.is_some()
+            || self.video_render.is_some()
+            || self.inspector.font.confirming()
+        {
             return;
         }
         self.finish_inline(false, window, cx);
@@ -2142,6 +2146,13 @@ impl Editor {
             }
             return;
         }
+        if self.inspector.font.confirming() {
+            if key.key == "escape" {
+                self.finish_font_confirmation(false, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if key.key == "escape"
             || (key.key == "o" && (key.modifiers.control || key.modifiers.platform))
         {
@@ -2645,6 +2656,7 @@ impl Render for Editor {
                     && this.video_render.is_none()
                     && !this.mux_settings_open
                     && this.track_settings.is_none()
+                    && !this.inspector.font.confirming()
                     && !this.recovery.open
                 {
                     this.open_cue_find(window, cx);
@@ -2806,6 +2818,7 @@ impl Render for Editor {
             .when_some(self.track_settings.as_ref(), |editor, settings| {
                 editor.child(self.track_settings_dialog(settings, corners, cx))
             })
+            .children(self.font_confirmation(corners, cx))
             .when(self.mux_settings_open, |editor| {
                 editor.child(self.mux_options(corners, cx))
             })

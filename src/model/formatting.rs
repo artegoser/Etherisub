@@ -150,22 +150,126 @@ impl FontResource {
 
     pub fn read_families(&mut self) {
         use ttf_parser::name_id::{FAMILY, TYPOGRAPHIC_FAMILY};
-        let count = ttf_parser::fonts_in_collection(&self.bytes).map_or(1, |count| {
-            count.min((self.bytes.len().saturating_sub(12) / 4) as u32)
-        });
-        self.families = (0..count)
-            .filter_map(|index| ttf_parser::Face::parse(&self.bytes, index).ok())
+        self.families = self
+            .faces()
             .filter_map(|face| {
-                [TYPOGRAPHIC_FAMILY, FAMILY].into_iter().find_map(|id| {
-                    face.names()
-                        .into_iter()
-                        .filter(|name| name.name_id == id)
-                        .find_map(|name| name.to_string().filter(|name| !name.trim().is_empty()))
-                })
+                [TYPOGRAPHIC_FAMILY, FAMILY]
+                    .into_iter()
+                    .find_map(|id| font_name(&face, id))
             })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+    }
+
+    fn faces(&self) -> impl Iterator<Item = ttf_parser::Face<'_>> {
+        let count = ttf_parser::fonts_in_collection(&self.bytes).map_or(1, |count| {
+            count.min((self.bytes.len().saturating_sub(12) / 4) as u32)
+        });
+        (0..count).filter_map(|index| ttf_parser::Face::parse(&self.bytes, index).ok())
+    }
+
+    pub fn face_labels(&self, family: Option<&str>) -> Vec<String> {
+        use ttf_parser::name_id::{FAMILY, SUBFAMILY, TYPOGRAPHIC_FAMILY, TYPOGRAPHIC_SUBFAMILY};
+        self.faces()
+            .filter_map(|face| {
+                let name =
+                    font_name(&face, TYPOGRAPHIC_FAMILY).or_else(|| font_name(&face, FAMILY))?;
+                if family.is_some_and(|family| family != name) {
+                    return None;
+                }
+                let style = font_name(&face, TYPOGRAPHIC_SUBFAMILY)
+                    .or_else(|| font_name(&face, SUBFAMILY))
+                    .unwrap_or_default();
+                let weight = face
+                    .variation_axes()
+                    .into_iter()
+                    .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+                    .map_or_else(
+                        || face.weight().to_number().to_string(),
+                        |axis| format!("{}–{}", axis.min_value, axis.max_value),
+                    );
+                let mut label = format!("{name} {style} · weight {weight}");
+                if family.is_none() {
+                    let instances = named_font_instances(&face);
+                    if !instances.is_empty() {
+                        label.push_str(&format!("\n{}", instances.join(", ")));
+                    }
+                }
+                Some(label)
+            })
+            .collect()
+    }
+}
+
+fn font_name(face: &ttf_parser::Face<'_>, id: u16) -> Option<String> {
+    face.names()
+        .into_iter()
+        .filter(|name| name.name_id == id)
+        .find_map(|name| name.to_string().filter(|name| !name.trim().is_empty()))
+}
+
+fn named_font_instances(face: &ttf_parser::Face<'_>) -> Vec<String> {
+    let Some(table) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"fvar")) else {
+        return Vec::new();
+    };
+    let value = |offset| {
+        table
+            .get(offset..offset + 2)
+            .and_then(|bytes: &[u8]| bytes.try_into().ok().map(u16::from_be_bytes))
+    };
+    // Instance records follow the axis records. Their first field is a name-table ID.
+    let (Some(axes), Some(axis_count), Some(axis_size), Some(count), Some(size)) =
+        (value(4), value(8), value(10), value(12), value(14))
+    else {
+        return Vec::new();
+    };
+    let Some(instances) =
+        table.get(usize::from(axes) + usize::from(axis_count) * usize::from(axis_size)..)
+    else {
+        return Vec::new();
+    };
+    if size < 4 {
+        return Vec::new();
+    }
+    instances
+        .chunks_exact(usize::from(size))
+        .take(usize::from(count))
+        .filter_map(|instance| font_name(face, u16::from_be_bytes([instance[0], instance[1]])))
+        .collect()
+}
+
+impl super::Project {
+    pub fn embed_font(&mut self, mut font: FontResource) -> bool {
+        let fonts = &self.rendering.fonts;
+        if fonts.iter().any(|existing| existing.bytes == font.bytes) {
+            return false;
+        }
+        if fonts.iter().any(|existing| existing.name == font.name) {
+            let (stem, extension) = font.name.rsplit_once('.').unwrap_or((&font.name, "ttf"));
+            font.name = (2..)
+                .map(|number| format!("{stem}-{number}.{extension}"))
+                .find(|name| fonts.iter().all(|existing| existing.name != *name))
+                .unwrap();
+        }
+        Arc::make_mut(&mut Arc::make_mut(&mut self.rendering).fonts).push(font);
+        true
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn embedding_keeps_distinct_files_and_reuses_identical_data() {
+        let mut project = super::super::Project::default();
+        assert!(project.embed_font(FontResource::new("Family.ttf".into(), vec![1])));
+        assert!(!project.embed_font(FontResource::new("Other name.ttf".into(), vec![1])));
+        assert!(project.embed_font(FontResource::new("Family.ttf".into(), vec![2])));
+        assert_eq!(project.rendering.fonts.len(), 2);
+        assert_eq!(project.rendering.fonts[0].name, "Family.ttf");
+        assert_eq!(project.rendering.fonts[1].name, "Family-2.ttf");
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{prelude::*, *};
 
-use crate::model::formatting::{ColorMatrix, FontResource};
+use crate::model::formatting::ColorMatrix;
 
 use super::{
     Editor, IconLabel, button, file_picker, icon_button,
@@ -312,23 +312,8 @@ impl Editor {
                 let Some(path) = path else { return };
                 let project = editor.path.clone();
                 let media = editor.project.media.clone();
-                let task = cx.background_spawn(async move {
-                    anyhow::ensure!(
-                        std::fs::metadata(&path)?.len() <= 64 * 1024 * 1024,
-                        "Font file exceeds 64 MiB"
-                    );
-                    let name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("Embedded font")
-                        .to_owned();
-                    let font = FontResource::new(name, std::fs::read(path)?);
-                    anyhow::ensure!(
-                        !font.families.is_empty(),
-                        "The file has no readable font family"
-                    );
-                    Ok::<_, anyhow::Error>(font)
-                });
+                let task =
+                    cx.background_spawn(async move { super::inspector_font::read_font(&path) });
                 cx.spawn_in(window, async move |editor, cx| {
                     let result = task.await;
                     let _ = editor.update_in(cx, |editor, _, cx| {
@@ -340,17 +325,9 @@ impl Editor {
                         }
                         match result {
                             Ok(font) => {
-                                let fonts = Arc::make_mut(
-                                    &mut Arc::make_mut(&mut editor.project.rendering).fonts,
-                                );
-                                if let Some(old) =
-                                    fonts.iter_mut().find(|old| old.name == font.name)
-                                {
-                                    *old = font;
-                                } else {
-                                    fonts.push(font);
+                                if editor.project.embed_font(font) {
+                                    editor.note_change(cx);
                                 }
-                                editor.note_change(cx);
                             }
                             Err(error) => {
                                 editor.report(format!("Could not embed font. {error:#}"), cx)

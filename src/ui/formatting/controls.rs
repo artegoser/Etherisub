@@ -9,7 +9,9 @@ use crate::model::{
 use super::{Add, Address, change_label, change_presentation};
 use crate::ui::{
     Editor, IconLabel, button, icon_button,
+    inspector_font::{FontRow, font_rows},
     selector::{Choice, Selector},
+    settings::Settings,
     value_field::{self, ValueField},
 };
 
@@ -19,7 +21,7 @@ pub(super) struct Controls {
     at: f64,
     geometry_at: f64,
     styles: Vec<String>,
-    fonts: Vec<SharedString>,
+    fonts: Vec<FontRow>,
     point: (usize, usize),
     target: Option<usize>,
 }
@@ -28,22 +30,15 @@ impl Controls {
     pub(super) fn new(address: Address, cue: &Cue, editor: &Editor, cx: &App) -> Self {
         let duration = cue.end - cue.start;
         let at = cue.local(editor.time).clamp(0.0, duration);
-        let mut fonts = Vec::new();
-        if matches!(address.get(cue), Some(Change::Font(_))) {
-            fonts.extend(editor.inspector.font.families(cx).iter().cloned());
-            fonts.extend(
-                editor
-                    .project
-                    .rendering
-                    .fonts
-                    .iter()
-                    .flat_map(|font| &font.families)
-                    .cloned()
-                    .map(SharedString::from),
-            );
-            fonts.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
-            fonts.dedup();
-        }
+        let fonts = if matches!(address.get(cue), Some(Change::Font(_))) {
+            font_rows(
+                &editor.project,
+                editor.inspector.font.families(cx),
+                cx.global::<Settings>().embedded_fonts_workflow(),
+            )
+        } else {
+            Vec::new()
+        };
         Self {
             point: editor
                 .formatting_editor
@@ -260,13 +255,28 @@ impl Controls {
             }
             Change::ResetProperty(property) => column().child(self.property_picker(*property, cx)),
             Change::Font(family) => {
-                let selected = SharedString::from(family.clone());
-                let mut choices: Vec<_> = self.fonts.iter().cloned().map(|name| Choice::new(name.clone(), if name.is_empty() { "Default font".into() } else { name })).collect();
-                if !self.fonts.contains(&selected) { choices.insert(0, Choice::new(selected.clone(), if selected.is_empty() { "Default font".into() } else { selected.clone() })); }
-                column().child(self.selector("effect-font", "Font family", selected, choices, cx, |change, value| {
-                    let Change::Font(family) = change else { return false };
-                    *family = value.to_string(); true
-                })).child(ValueField::text(address.key("font"), "Family name", family.clone(), cx, move |text, editor, _, cx| {
+                let mut choices = self.fonts.clone();
+                let selected = choices.iter().find(|row| row.family.as_ref() == family).cloned().unwrap_or_else(|| {
+                    let row = FontRow::unavailable(family.clone().into());
+                    choices.push(row.clone());
+                    row
+                });
+                let owner = address.clone();
+                column().child(value_field::label("Font family", cx)).child(
+                    Selector::new("effect-font", "Font family", cx.entity().downgrade(), move |row, editor, window, cx| {
+                        let address = owner.clone();
+                        editor.choose_font(row, window, cx, move |editor, value, cx| {
+                            address.edit(editor, cx, |change| {
+                                let Change::Font(family) = change else { return false };
+                                *family = value.to_owned();
+                                true
+                            });
+                        });
+                    })
+                    .menu_width(px(380.0))
+                    .group("", choices.into_iter().map(FontRow::choice).collect())
+                    .selected(Some(selected)),
+                ).child(ValueField::text(address.key("font"), "Family name", family.clone(), cx, move |text, editor, _, cx| {
                     address.edit(editor, cx, |change| {
                         let Change::Font(family) = change else { return false };
                         *family = text.trim().to_owned();

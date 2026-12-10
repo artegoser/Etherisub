@@ -1,20 +1,46 @@
+use std::{io::Read, sync::OnceLock};
+
+use anyhow::{Context as _, Result, ensure};
 use gpui::{prelude::*, *};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_component::popover::Popover;
 use gpui_component::{IndexPath, Sizable};
 
-use super::selector::SelectorTrigger;
+use crate::formats::ass::inline::{self, Emphasis};
+use crate::model::{Project, formatting::FontResource};
+
+use super::selector::{Choice, SelectorTrigger};
+use super::settings::Settings;
+use super::unsaved::{modal_backdrop, modal_panel};
 use super::{Editor, palette};
 
 pub(super) struct FontPicker {
     list: Entity<ListState<Fonts>>,
     focus: FocusHandle,
     open: bool,
+    request: u64,
+    confirmation: Option<FontConfirmation>,
     _subscription: Subscription,
 }
 
+type ApplyFont = Box<dyn FnOnce(&mut Editor, &str, &mut Context<Editor>)>;
+
+struct FontConfirmation {
+    focus: FocusHandle,
+    font: FontResource,
+    faces: Vec<String>,
+    cue: u64,
+    project: Project,
+    family: SharedString,
+    apply: ApplyFont,
+}
+
 impl FontPicker {
+    pub(super) fn confirming(&self) -> bool {
+        self.confirmation.is_some()
+    }
+
     pub(super) fn families<'a>(&'a self, cx: &'a App) -> &'a [SharedString] {
         &self.list.read(cx).delegate().families
     }
@@ -24,10 +50,9 @@ impl FontPicker {
             ListState::new(
                 Fonts {
                     families: vec!["".into()],
-                    embedded: Vec::new(),
+                    rows: Vec::new(),
                     matching: Vec::new(),
                     query: String::new(),
-                    unavailable: None,
                 },
                 window,
                 cx,
@@ -62,7 +87,9 @@ impl FontPicker {
             if let ListEvent::Confirm(index) = event
                 && let Some(family) = list.read(cx).delegate().matching.get(index.row).cloned()
             {
-                editor.set_inspector_font(&family, cx);
+                editor.choose_font(family, window, cx, |editor, family, cx| {
+                    editor.set_inspector_font(family, cx);
+                });
             }
             if matches!(event, ListEvent::Confirm(_) | ListEvent::Cancel) {
                 editor.inspector.font.open = false;
@@ -74,6 +101,8 @@ impl FontPicker {
             list,
             focus,
             open: false,
+            request: 0,
+            confirmation: None,
             _subscription: subscription,
         }
     }
@@ -111,7 +140,7 @@ impl FontPicker {
             }))
             .p(px(4.0))
             .content(move |_, _, _| {
-                div().w(px(250.0)).child(
+                div().w(px(380.0)).child(
                     List::new(&list)
                         .small()
                         .search_placeholder("Find a font")
@@ -134,65 +163,219 @@ impl Editor {
                 .cue()
                 .map(|cue| self.inspector.font_family(cue).to_owned())
                 .unwrap_or_default();
-            let embedded = self
-                .project
-                .rendering
-                .fonts
-                .iter()
-                .flat_map(|font| &font.families)
-                .cloned()
-                .map(SharedString::from)
-                .collect();
+            let workflow = cx.global::<Settings>().embedded_fonts_workflow();
             self.inspector.font.list.update(cx, |list, cx| {
                 let fonts = list.delegate_mut();
-                fonts.embedded = embedded;
-                fonts.unavailable = (!fonts
-                    .families
-                    .iter()
-                    .chain(&fonts.embedded)
-                    .any(|family| family.as_ref() == selected))
-                .then(|| selected.clone().into());
+                fonts.rows = font_rows(&self.project, &fonts.families, workflow);
+                if !fonts.rows.iter().any(|row| row.family.as_ref() == selected) {
+                    let unavailable = FontRow::unavailable(selected.clone().into());
+                    let index = if workflow {
+                        fonts
+                            .rows
+                            .iter()
+                            .position(|row| row.system)
+                            .unwrap_or(fonts.rows.len())
+                    } else {
+                        1.min(fonts.rows.len())
+                    };
+                    fonts.rows.insert(index, unavailable);
+                }
                 fonts.filter();
                 let selected = fonts
                     .matching
                     .iter()
-                    .position(|family| family.as_ref() == selected)
+                    .position(|row| row.family.as_ref() == selected)
                     .or_else(|| (!fonts.matching.is_empty()).then_some(0));
                 list.set_selected_index(selected.map(IndexPath::new), window, cx);
-                list.scroll_to_selected_item(window, cx);
+                if workflow {
+                    list.scroll_to_item(IndexPath::new(0), ScrollStrategy::Top, window, cx);
+                } else {
+                    list.scroll_to_selected_item(window, cx);
+                }
                 list.focus(window, cx);
             });
         }
         cx.notify();
     }
+
+    pub(super) fn choose_font(
+        &mut self,
+        row: FontRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+    ) {
+        let picker = &mut self.inspector.font;
+        picker.request = picker.request.wrapping_add(1);
+        let request = picker.request;
+        if !row.system
+            || row.family.is_empty()
+            || !cx.global::<Settings>().embedded_fonts_workflow()
+        {
+            apply(self, &row.family, cx);
+            return;
+        }
+        let Some(cue) = self.cue() else { return };
+        let at = self
+            .inspector
+            .selected_text(cue)
+            .map_or(0, |range| range.start);
+        let weight = inline::font_weight_at(cue, at);
+        let italic = Emphasis::Italic.active(cue, at);
+        let id = cue.id;
+        let original = self.project.clone();
+        let family = row.family;
+        let lookup = family.clone();
+        self.status("Reading system font…", cx);
+        let load = cx.background_spawn(async move {
+            let font = system_font(&lookup, weight, italic)?;
+            let faces = font.face_labels(None);
+            Ok::<_, anyhow::Error>((font, faces))
+        });
+        cx.spawn_in(window, async move |target, cx| {
+            let result = load.await;
+            let _ = target.update_in(cx, |editor, window, cx| {
+                if editor.inspector.font.request != request {
+                    return;
+                }
+                editor.status(String::new(), cx);
+                if editor.selected != Some(id) || editor.project != original {
+                    return;
+                }
+                let (font, faces) = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        editor.report(format!("Couldn’t read {family}. {error:#}"), cx);
+                        return;
+                    }
+                };
+                if original
+                    .rendering
+                    .fonts
+                    .iter()
+                    .any(|existing| existing.bytes == font.bytes)
+                {
+                    apply(editor, &family, cx);
+                    return;
+                }
+                let focus = cx.focus_handle();
+                focus.focus(window);
+                editor.inspector.font.confirmation = Some(FontConfirmation {
+                    focus,
+                    font,
+                    faces,
+                    cue: id,
+                    project: original,
+                    family,
+                    apply: Box::new(apply),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_font_confirmation(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.inspector.font.confirmation.take() else {
+            return;
+        };
+        self.inspector.font.focus.focus(window);
+        if confirmed && self.selected == Some(pending.cue) && self.project == pending.project {
+            let embedded = self.project.embed_font(pending.font);
+            (pending.apply)(self, &pending.family, cx);
+            if embedded {
+                self.note_change(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn font_confirmation(
+        &self,
+        corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let pending = self.inspector.font.confirmation.as_ref()?;
+        let p = palette(cx);
+        Some(
+            modal_backdrop(corners).child(
+                modal_panel(450.0, cx)
+                    .id("embed-font-confirmation")
+                    .track_focus(&pending.focus)
+                    .tab_group()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Embed this system font?"),
+                    )
+                    .child(div().text_color(rgb(p.muted)).child(format!(
+                        "{} · {:.2} MB",
+                        pending.font.name,
+                        pending.font.bytes.len() as f64 / 1_000_000.0
+                    )))
+                    .child(
+                        div()
+                            .id("font-variations")
+                            .max_h(px(240.0))
+                            .overflow_y_scroll()
+                            .children(
+                                pending
+                                    .faces
+                                    .iter()
+                                    .map(|face| div().py(px(4.0)).child(face.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new("cancel-embed-font")
+                                    .small()
+                                    .outline()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.finish_font_confirmation(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-embed-font")
+                                    .small()
+                                    .primary()
+                                    .label("Embed and use")
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.finish_font_confirmation(true, window, cx)
+                                    })),
+                            ),
+                    ),
+            ),
+        )
+    }
 }
 
 struct Fonts {
     families: Vec<SharedString>,
-    embedded: Vec<SharedString>,
-    matching: Vec<SharedString>,
+    rows: Vec<FontRow>,
+    matching: Vec<FontRow>,
     query: String,
-    unavailable: Option<SharedString>,
 }
 
 impl Fonts {
     fn filter(&mut self) {
-        let matches = |family: &str| font_title(family).to_lowercase().contains(&self.query);
         self.matching = self
-            .families
+            .rows
             .iter()
-            .filter(|family| matches(family))
+            .filter(|row| row.label.to_lowercase().contains(&self.query))
             .cloned()
             .collect();
-        for family in self.embedded.iter().filter(|family| matches(family)) {
-            if !self.matching.contains(family) {
-                self.matching.push(family.clone());
-            }
-        }
-        if let Some(family) = self.unavailable.as_ref().filter(|family| matches(family)) {
-            self.matching
-                .insert(1.min(self.matching.len()), family.clone());
-        }
     }
 }
 
@@ -209,8 +392,8 @@ impl ListDelegate for Fonts {
         _: &mut Window,
         _: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
-        let family = self.matching.get(index.row)?;
-        Some(ListItem::new(index.row).child(font_title(family).to_owned()))
+        let row = self.matching.get(index.row)?;
+        Some(ListItem::new(index.row).child(div().truncate().child(row.label.clone())))
     }
 
     fn set_selected_index(
@@ -231,6 +414,139 @@ impl ListDelegate for Fonts {
         self.filter();
         cx.notify();
         Task::ready(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct FontRow {
+    pub family: SharedString,
+    label: SharedString,
+    system: bool,
+}
+
+impl FontRow {
+    fn system(family: SharedString) -> Self {
+        let label = font_title(&family).to_owned().into();
+        Self {
+            family,
+            label,
+            system: true,
+        }
+    }
+
+    pub fn unavailable(family: SharedString) -> Self {
+        Self {
+            system: false,
+            ..Self::system(family)
+        }
+    }
+
+    pub fn choice(self) -> Choice<Self> {
+        let display = font_title(&self.family).to_owned();
+        let label = self.label.clone();
+        Choice::new(self, label).display(display)
+    }
+}
+
+pub(super) fn font_rows(
+    project: &Project,
+    families: &[SharedString],
+    workflow: bool,
+) -> Vec<FontRow> {
+    let embedded = embedded_rows(project, workflow);
+    if workflow {
+        embedded
+            .into_iter()
+            .chain(families.iter().cloned().map(FontRow::system))
+            .collect()
+    } else {
+        let mut seen = std::collections::BTreeSet::new();
+        families
+            .iter()
+            .cloned()
+            .map(FontRow::system)
+            .chain(embedded)
+            .filter(|row| seen.insert(row.family.clone()))
+            .collect()
+    }
+}
+
+fn embedded_rows(project: &Project, workflow: bool) -> Vec<FontRow> {
+    let mut fonts = project.rendering.fonts.iter().collect::<Vec<_>>();
+    fonts.sort_by_cached_key(|font| font.name.to_lowercase());
+    fonts
+        .into_iter()
+        .flat_map(|font| {
+            font.families.iter().map(move |family| {
+                let label = if workflow {
+                    let styles = font.face_labels(Some(family)).join(", ");
+                    format!("{} · {styles}", font.name)
+                } else {
+                    family.clone()
+                };
+                FontRow {
+                    family: family.clone().into(),
+                    label: label.into(),
+                    system: false,
+                }
+            })
+        })
+        .collect()
+}
+
+const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(super) fn read_font(path: &std::path::Path) -> Result<FontResource> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path)?;
+    ensure!(
+        file.metadata()?.len() <= MAX_FONT_BYTES,
+        "Font file exceeds 64 MiB"
+    );
+    file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_FONT_BYTES,
+        "Font file exceeds 64 MiB"
+    );
+    let name = path
+        .file_name()
+        .context("Font file has no name")?
+        .to_string_lossy()
+        .into_owned();
+    let font = FontResource::new(name, bytes);
+    ensure!(
+        !font.families.is_empty(),
+        "The file has no readable font family"
+    );
+    Ok(font)
+}
+
+fn system_font(family: &str, weight: u16, italic: bool) -> Result<FontResource> {
+    static DATABASE: OnceLock<fontdb::Database> = OnceLock::new();
+    let fonts = DATABASE.get_or_init(|| {
+        let mut fonts = fontdb::Database::new();
+        fonts.load_system_fonts();
+        fonts
+    });
+    let id = fonts
+        .query(&fontdb::Query {
+            families: &[fontdb::Family::Name(family)],
+            weight: fontdb::Weight(weight),
+            style: if italic {
+                fontdb::Style::Italic
+            } else {
+                fontdb::Style::Normal
+            },
+            ..Default::default()
+        })
+        .context("No installed file matches this family")?;
+    match fonts
+        .face_source(id)
+        .context("Font source is unavailable")?
+        .0
+    {
+        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => read_font(&path),
+        fontdb::Source::Binary(_) => anyhow::bail!("This font is not available as a file"),
     }
 }
 
