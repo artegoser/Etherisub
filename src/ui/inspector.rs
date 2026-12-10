@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, SelectAll};
 use gpui_component::{Disableable, Selectable, Sizable};
 
 use super::color_input::{ColorEvent, ColorInput};
@@ -242,6 +242,10 @@ impl Inspector {
                     }
                     InputEvent::Blur if field == Field::Text => {
                         editor.finish_history();
+                    }
+                    InputEvent::Blur if field == Field::ToolbarSize => {
+                        editor.commit_field(field, &state.read(cx).value(), window, cx);
+                        state.update(cx, |state, cx| state.unselect(window, cx));
                     }
                     InputEvent::Change if field == Field::Text => {
                         let value = state.read(cx).value();
@@ -1589,13 +1593,28 @@ impl Editor {
                             .disabled(cue.is_none_or(|cue| cue.text.is_empty())),
                         ),
                     )
-                    .child(slot(82.0).when_else(
+                    .child(slot(104.0).when_else(
                         enabled,
                         |field| {
-                            field.child(
-                                self.numeric_field(Field::ToolbarSize, "toolbar-font-size", cx)
-                                    .h(TOOLBAR_CONTROL_HEIGHT),
-                            )
+                            let focus = self
+                                .inspector
+                                .number(Field::ToolbarSize)
+                                .state
+                                .focus_handle(cx);
+                            field
+                                .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                                    if event.click_count == 2
+                                        && !event.modifiers.shift
+                                        && focus.is_focused(window)
+                                    {
+                                        focus.dispatch_action(&SelectAll, window, cx);
+                                    }
+                                })
+                                .child(
+                                    self.numeric_field(Field::ToolbarSize, "toolbar-font-size", cx)
+                                        .h(TOOLBAR_CONTROL_HEIGHT)
+                                        .line_height(px(15.0)),
+                                )
                         },
                         |field| {
                             field.child(
