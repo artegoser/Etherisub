@@ -75,7 +75,7 @@ jobs:
             -o "$package"
           shasum -a 256 --check <<< "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63  $package"
           sudo installer -pkg "$package" -target /
-          sudo /opt/local/bin/port -b install pkgconfig libass dylibbundler nasm
+          sudo /opt/local/bin/port install pkgconfig libass dylibbundler nasm
           echo '/opt/local/bin' >> "$GITHUB_PATH"
           echo 'MACPORTS_PREFIX=/opt/local' >> "$GITHUB_ENV"
 
