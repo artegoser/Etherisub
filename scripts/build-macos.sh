@@ -25,7 +25,14 @@ macos="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$macos/lib" "$resources" target/dist
 install -m 755 target/release/etherisub "$macos/etherisub"
-install -m 755 "$(brew --prefix libass)/lib/libass.9.dylib" "$macos/lib/libass.9.dylib"
+if [[ -n "${MACPORTS_PREFIX:-}" ]]; then
+    library_dir="$MACPORTS_PREFIX/lib"
+    libass_dir="$library_dir"
+else
+    library_dir="$(brew --prefix)/lib"
+    libass_dir="$(brew --prefix libass)/lib"
+fi
+install -m 755 "$libass_dir/libass.9.dylib" "$macos/lib/libass.9.dylib"
 install -m 644 LICENSE "$resources/LICENSE"
 install -m 644 assets/tabler/LICENSE "$resources/LICENSE-Tabler"
 tar -xOf "$archive" "ffmpeg-$version/COPYING.LGPLv2.1" > "$resources/LICENSE-FFmpeg"
@@ -39,17 +46,34 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$resources/Etherisub.icns"
 
-for formula in libass $(brew deps --installed libass); do
-    for notice in "$(brew --prefix "$formula")"/{COPYING,LICENSE,LICENSE.txt}; do
-        if [[ -f "$notice" ]]; then
-            install -m 644 "$notice" "$resources/LICENSE-${formula##*/}-${notice##*/}"
-        fi
+if [[ -n "${MACPORTS_PREFIX:-}" ]]; then
+    ports=$(port -q rdeps --no-build --no-test libass)
+    for package in libass $ports; do
+        files=$(port -q contents "$package")
+        while IFS= read -r notice; do
+            notice="${notice#"${notice%%[![:space:]]*}"}"
+            case "${notice##*/}" in
+                COPYING*|LICENSE*|COPYRIGHT*)
+                    if [[ -f "$notice" ]]; then
+                        install -m 644 "$notice" "$resources/LICENSE-$package-${notice##*/}"
+                    fi
+                    ;;
+            esac
+        done <<< "$files"
     done
-done
+else
+    for formula in libass $(brew deps --installed libass); do
+        for notice in "$(brew --prefix "$formula")"/{COPYING,LICENSE,LICENSE.txt}; do
+            if [[ -f "$notice" ]]; then
+                install -m 644 "$notice" "$resources/LICENSE-${formula##*/}-${notice##*/}"
+            fi
+        done
+    done
+fi
 
 # libass is loaded at runtime, so it must also be an explicit bundler input.
 dylibbundler -b -of -x "$macos/etherisub" -x "$macos/lib/libass.9.dylib" \
-    -d "$macos/lib/" -p '@executable_path/lib/' -s "$(brew --prefix)/lib"
+    -d "$macos/lib/" -p '@executable_path/lib/' -s "$library_dir"
 # dylibbundler rewrites IDs for libraries it copies, so set the ID of our input too.
 install_name_tool -id '@executable_path/lib/libass.9.dylib' "$macos/lib/libass.9.dylib"
 if otool -L "$macos/etherisub" "$macos"/lib/*.dylib | awk '/^[[:space:]]+\// && $1 !~ /^\/(usr\/lib|System\/Library)\// { print; found=1 } END { exit !found }'; then

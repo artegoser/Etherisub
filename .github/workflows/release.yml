@@ -66,11 +66,27 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libva-dev \
             libass9 desktop-file-utils
 
-      - name: Install macOS build dependencies
-        if: matrix.platform == 'macos'
+      - name: Install Intel Mac build dependencies
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          package="$RUNNER_TEMP/MacPorts-2.12.7-15-Sequoia.pkg"
+          curl --fail --location --retry 2 \
+            https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg \
+            -o "$package"
+          shasum -a 256 --check <<< "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63  $package"
+          sudo installer -pkg "$package" -target /
+          sudo /opt/local/bin/port -b install pkgconfig libass dylibbundler nasm
+          echo '/opt/local/bin' >> "$GITHUB_PATH"
+          echo 'MACPORTS_PREFIX=/opt/local' >> "$GITHUB_ENV"
+
+      - name: Install Apple Silicon build dependencies
+        if: matrix.runner == 'macos-15'
         run: |
           brew install pkgconf libass dylibbundler
-          if [[ "$(uname -m)" == x86_64 ]]; then brew install nasm; fi
+
+      - name: Verify the Metal toolchain
+        if: matrix.platform == 'macos'
+        run: |
           if ! xcrun metal --version; then
             xcodebuild -downloadComponent metalToolchain
             xcrun metal --version
