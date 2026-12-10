@@ -1,12 +1,13 @@
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     sync::{Arc, mpsc},
 };
 
 use gpui::{Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window, point, px, size};
 
 use crate::libass::{self, has_ink};
-use crate::model::{Cue, Project};
+use crate::model::{Cue, Project, Property, Track, Value, formatting::Change};
 use crate::subtitle_tracks::Font;
 
 pub(super) use crate::libass::cue_changes_over_time as changes_over_time;
@@ -832,19 +833,64 @@ fn hit_masks(
     let Some(picker) = picker else {
         return Vec::new();
     };
-    let mut project = project.clone();
-    let mut cues = std::mem::take(&mut project.cues);
+    let mut automatic = BTreeMap::<_, Vec<_>>::new();
+    for cue in &project.cues {
+        if crate::formats::automatic_placement(cue) {
+            automatic.entry(cue.render_layer()).or_default().push(cue);
+        }
+    }
+    let mut cues: Vec<_> = project.cues.iter().collect();
     cues.sort_unstable_by_key(|cue| (cue.render_layer(), cue.id));
+    let mut sample = project.clone();
     cues.into_iter()
         .rev()
         .filter_map(|cue| {
-            let id = cue.id;
-            project.cues.clear();
-            project.cues.push(cue);
-            picker.render(&project, scene.time, scene.dimensions).ok()?;
-            Some((id, HitMask::new(picker.overlay()?)))
+            sample.cues.clear();
+            if crate::formats::automatic_placement(cue) {
+                // Keep the other automatic cues in their original order so
+                // libass places this cue as it did in the full scene.
+                for &other in &automatic[&cue.render_layer()] {
+                    let mut other = other.clone();
+                    if other.id != cue.id {
+                        hide_pick_context(&mut other);
+                    }
+                    sample.cues.push(other);
+                }
+            } else {
+                sample.cues.push(cue.clone());
+            }
+            picker.render(&sample, scene.time, scene.dimensions).ok()?;
+            Some((cue.id, HitMask::new(picker.overlay()?)))
         })
         .collect()
+}
+
+fn hide_pick_context(cue: &mut Cue) {
+    let transparent = Value::Scalar(0.0);
+    cue.tracks.insert(
+        Property::Opacity,
+        Track {
+            value: transparent,
+            offset: 0.0,
+            keys: Vec::new(),
+        },
+    );
+    let hide = Change::Property {
+        property: Property::Opacity,
+        value: transparent,
+    };
+    for block in &mut cue.layout.formatting {
+        // A style reset can restore opacity, and graphics emit ink inside a block.
+        for index in (0..block.changes.len()).rev() {
+            if matches!(block.changes[index], Change::Graphic(_)) {
+                block.changes.insert(index, hide.clone());
+            }
+        }
+        block.changes.push(hide.clone());
+    }
+    for tag in &mut cue.layout.ass_overrides {
+        tag.code.push_str(r"\alpha&HFF&");
+    }
 }
 
 fn texture(overlay: &libass::Overlay, invert: bool) -> Arc<RenderImage> {
@@ -917,6 +963,56 @@ fn display_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatically_stacked_cues_are_pickable_where_they_render() -> anyhow::Result<()> {
+        let Ok(ass) = libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let mut project = Project::default();
+        project.add(0.0, 3.0, "Stacked caption");
+        project.add(0.0, 3.0, "Stacked caption");
+        for cue in &mut project.cues {
+            cue.layout.automatic_placement = Some(true);
+            cue.layout.alignment = 2;
+            cue.layout
+                .formatting
+                .push(crate::model::formatting::FormatChange {
+                    character: 2,
+                    changes: vec![Change::Property {
+                        property: Property::StrokeOpacity,
+                        value: Value::Scalar(1.0),
+                    }],
+                });
+            cue.layout.ass_overrides.push(crate::model::AssOverride {
+                character: 4,
+                code: r"\1a&H00&".into(),
+                mask: None,
+            });
+        }
+        project.separate_layer_overlaps();
+        let mut worker = Worker::new(&[]);
+        worker.ass = Some(ass);
+        let scene = Arc::new(Scene {
+            time: 1.0,
+            project,
+            dimensions: (640, 360),
+            pick: true,
+            geometry: TextGeometry::None,
+            invert: false,
+        });
+        let rendered = worker.render(0, scene.clone());
+        let raster = rendered.raster.as_ref().unwrap();
+        let hits = raster.hits.as_ref().unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(raster.ink.len(), 2);
+        assert_ne!(hits[0].1.ink, hits[1].1.ink);
+        for (_, mask) in hits {
+            assert_eq!(mask.ink.len(), 1);
+            assert!(raster.ink.contains(&mask.ink[0]));
+        }
+        Ok(())
+    }
 
     #[test]
     fn moving_the_texture_crop_keeps_stationary_pixels_aligned() {
