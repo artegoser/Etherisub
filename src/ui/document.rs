@@ -8,16 +8,24 @@ use gpui::{Context, Window};
 use crate::formats::Format;
 use crate::media;
 use crate::model::{FrameGrid, Project};
+use crate::subtitle_tracks::SubtitleFormat;
 
-use super::{Editor, media_workflows, vector_preview};
+use super::{Editor, vector_preview};
 use history::History;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Embedded {
+    pub path: PathBuf,
+    pub index: usize,
+    pub format: SubtitleFormat,
+}
 
 #[derive(Default)]
 pub(super) struct Document {
     pub(super) project: Project,
     history: History,
     pub(super) path: Option<PathBuf>,
-    pub(super) embedded: Option<media_workflows::Embedded>,
+    pub(super) embedded: Option<Embedded>,
     pub(super) dirty: bool,
 }
 

@@ -7,7 +7,6 @@ use gpui_component::{
     input::{Input, InputState},
 };
 
-use crate::media::Media;
 use crate::subtitle_tracks::{Container, SubtitleFormat, TrackMetadata};
 
 use super::{
@@ -295,37 +294,6 @@ impl Editor {
             );
         }
         bar
-    }
-
-    pub(super) fn reload_media_after_track_change(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = self.document.project.media.clone() else {
-            return;
-        };
-        let playing = self.playback.clock.is_some();
-        self.playback.indexing_frames = self.document.project.frames.starts().is_empty();
-        self.playback.media = Some(Media::open(
-            path,
-            self.playback
-                .info
-                .as_ref()
-                .and_then(|info| info.selected_audio),
-            self.playback.indexing_frames,
-        ));
-        self.playback.waveform = Default::default();
-        self.audio_timeline.reset(window);
-        self.playback.auto_open_track = false;
-        self.playback.fit_on_open = false;
-        self.playback.loading = true;
-        self.playback.waiting_picture = self.playback.info.as_ref().is_some_and(|info| info.video);
-        self.seek(self.playback.time, window, cx);
-        if playing && self.playback.clock.is_none() {
-            self.toggle_play(window, cx);
-        }
-        cx.notify();
     }
 
     pub(super) fn configure_subtitle_track(

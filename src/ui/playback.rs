@@ -20,15 +20,15 @@ pub(super) struct Playback {
     pub(super) pending_preview: preview::PendingPreview,
     media_epoch: u64,
     pub(super) loading: bool,
-    pub(super) indexing_frames: bool,
+    indexing_frames: bool,
     pending_frame_grid: Option<FrameGrid>,
     pub(super) waiting_picture: bool,
     pub(super) upcoming_pictures: Vec<media::PreviewFrame>,
     pub(super) clamp_restored_playhead: bool,
-    pub(super) fit_on_open: bool,
+    fit_on_open: bool,
     pub(super) skipped_playback_cue: Option<u64>,
     pub(super) loop_cue: bool,
-    pub(super) auto_open_track: bool,
+    auto_open_track: bool,
 }
 
 impl Editor {
@@ -510,6 +510,37 @@ impl Editor {
                 let _ = window.drop_image(frame.image);
             }
         }
+    }
+
+    pub(super) fn reload_media_after_track_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.document.project.media.clone() else {
+            return;
+        };
+        let playing = self.playback.clock.is_some();
+        self.playback.indexing_frames = self.document.project.frames.starts().is_empty();
+        self.playback.media = Some(Media::open(
+            path,
+            self.playback
+                .info
+                .as_ref()
+                .and_then(|info| info.selected_audio),
+            self.playback.indexing_frames,
+        ));
+        self.playback.waveform = Default::default();
+        self.audio_timeline.reset(window);
+        self.playback.auto_open_track = false;
+        self.playback.fit_on_open = false;
+        self.playback.loading = true;
+        self.playback.waiting_picture = self.playback.info.as_ref().is_some_and(|info| info.video);
+        self.seek(self.playback.time, window, cx);
+        if playing && self.playback.clock.is_none() {
+            self.toggle_play(window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn unload_media(&mut self, window: &mut Window) {

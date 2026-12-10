@@ -1,0 +1,494 @@
+use gpui::{prelude::*, *};
+use gpui_component::Disableable;
+use gpui_component::button::Button;
+
+use crate::formats::ass::drawing as ass_drawing;
+use crate::model::{Cue, Property, formatting::Change};
+use crate::ui::selector::Selector;
+use crate::ui::theme::palette;
+use crate::ui::{
+    Editor, IconLabel, button, icon_button, subtitle_settings, value_field, vector_preview,
+};
+
+use super::{
+    Details, Field, choice_button, choice_row, cue_alignment, field_label, labeled_input, section,
+    section_break,
+};
+
+impl Editor {
+    pub(super) fn margin_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let canvas = f64::from(self.document.project.width);
+        let margin = (1.0 - cue.sample(Property::Width, self.playback.time)) * canvas * 0.5;
+        let current = cue.layout.margins.unwrap_or([margin, margin, 0.0]);
+        let id = cue.id;
+        section("Margins", palette(cx)).child(
+            value_field::row().children(["Left", "Right", "Vertical"].into_iter().enumerate().map(
+                |(index, title)| {
+                    value_field::ValueField::number(
+                        format!("margin-{id}-{index}"),
+                        title,
+                        current[index],
+                        "px",
+                        1,
+                        cx,
+                        move |value, editor, _, cx| {
+                            if !(0.0..=32768.0).contains(&value) {
+                                return false;
+                            }
+                            let time = editor.playback.time;
+                            let canvas = f64::from(editor.document.project.width);
+                            let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) else {
+                                return false;
+                            };
+                            let mut margins = cue.layout.margins.unwrap_or(current);
+                            margins[index] = value;
+                            if margins[0] + margins[1] >= canvas {
+                                return false;
+                            }
+                            cue.layout.margins = Some(margins);
+                            if index < 2 {
+                                cue.move_property(
+                                    Property::Width,
+                                    time,
+                                    (canvas - margins[0] - margins[1]) / canvas,
+                                    false,
+                                );
+                            }
+                            editor.note_change(cx);
+                            true
+                        },
+                    )
+                },
+            )),
+        )
+    }
+
+    pub(super) fn edit_path_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editing = self.preview_tool == vector_preview::Tool::EditPath;
+        button(
+            "edit-shape-path",
+            if editing {
+                "Finish path edit"
+            } else {
+                "Edit path"
+            },
+            editing,
+            cx.listener(|editor, _, window, cx| editor.toggle_path_edit(window, cx)),
+            cx,
+        )
+    }
+
+    pub(in crate::ui) fn path_key_at_frame(&self, time: f64) -> Option<usize> {
+        let cue = self.cue()?;
+        let frame = self.document.project.frame(time);
+        cue.shape
+            .as_ref()?
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| {
+                cue.start + key.at <= cue.end
+                    && self.document.project.frame(cue.start + key.at) == frame
+            })
+            .min_by(|(_, a), (_, b)| {
+                (cue.start + a.at - time)
+                    .abs()
+                    .total_cmp(&(cue.start + b.at - time).abs())
+            })
+            .map(|(index, _)| index)
+    }
+
+    pub(in crate::ui) fn path_edit_time(&self) -> f64 {
+        self.cue()
+            .and_then(|cue| {
+                let index = self.path_key_at_frame(self.playback.time)?;
+                Some(cue.start + cue.shape.as_ref()?.keys[index].at)
+            })
+            .unwrap_or(self.playback.time)
+    }
+
+    pub(in crate::ui) fn toggle_path_key_at(&mut self, time: f64, cx: &mut Context<Self>) {
+        let existing = self.path_key_at_frame(time);
+        let Some(cue) = self.cue_mut() else { return };
+        if !(cue.start..=cue.end).contains(&time) {
+            return;
+        }
+        let local = cue.local(time);
+        let Some(shape) = cue.shape.as_mut() else {
+            return;
+        };
+        if let Some(index) = existing {
+            shape.remove_key(index);
+        } else {
+            shape.add_key(local);
+        }
+        self.note_change(cx);
+    }
+
+    pub(super) fn path_key_controls(&self, cx: &mut Context<Self>) -> Div {
+        let adjacent = |forward: bool| {
+            let cue = self.cue()?;
+            let frame = self.document.project.frame(self.playback.time);
+            let mut times = cue
+                .shape
+                .as_ref()?
+                .keys
+                .iter()
+                .map(|key| cue.start + key.at)
+                .filter(|&time| time <= cue.end);
+            if forward {
+                times.find(|&time| self.document.project.frame(time) > frame)
+            } else {
+                times
+                    .rev()
+                    .find(|&time| self.document.project.frame(time) < frame)
+            }
+        };
+        let path_key =
+            self.playback.clock.is_none() && self.path_key_at_frame(self.playback.time).is_some();
+        let p = palette(cx);
+        let step = |forward: bool, cx: &Context<Self>| {
+            let target = adjacent(forward);
+            let (id, icon, label) = if forward {
+                ("path-next", "player-track-next", "Next path keyframe")
+            } else {
+                (
+                    "path-previous",
+                    "player-track-prev",
+                    "Previous path keyframe",
+                )
+            };
+            icon_button(
+                id,
+                icon,
+                IconLabel::Hint(label),
+                false,
+                cx.listener(move |editor, _, window, cx| {
+                    if let Some(time) = target {
+                        editor.seek(time, window, cx);
+                        editor.reveal_time();
+                    }
+                }),
+                cx,
+            )
+            .disabled(target.is_none() || self.playback.clock.is_some())
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex_1().child(field_label("Path keyframes", p)))
+            .child(step(false, cx))
+            .child(
+                icon_button(
+                    "path-toggle-key",
+                    if path_key {
+                        "keyframe-filled"
+                    } else {
+                        "keyframe"
+                    },
+                    IconLabel::Hint(if path_key {
+                        "Remove path keyframe"
+                    } else {
+                        "Add path keyframe"
+                    }),
+                    path_key,
+                    cx.listener(|editor, _, window, cx| {
+                        editor.focus.focus(window);
+                        editor.toggle_path_key_at(editor.playback.time, cx);
+                        editor
+                            .inspector
+                            .sync(editor.cue(), editor.playback.time, true, window, cx);
+                    }),
+                    cx,
+                )
+                .disabled(
+                    self.playback.clock.is_some()
+                        || !self
+                            .cue()
+                            .is_some_and(|cue| (cue.start..=cue.end).contains(&self.playback.time)),
+                ),
+            )
+            .child(step(true, cx))
+    }
+
+    fn change_placement(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (time, auto_key) = (self.playback.time, self.auto_key);
+        if let Some(cue) = self.cue_mut() {
+            if reset {
+                cue.reset_placement();
+            } else {
+                if crate::formats::automatic_placement(cue) {
+                    cue.layout.automatic_placement = Some(false);
+                }
+                cue.center_in_frame(time, auto_key);
+            }
+            self.key = None;
+            self.graph_range = None;
+            self.note_change(cx);
+            self.inspector
+                .sync(self.cue(), self.playback.time, true, window, cx);
+        }
+    }
+
+    pub(super) fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let vector = ass_drawing::is_drawing(cue);
+        let alignment = cue_alignment(cue);
+        let horizontal = (alignment / 3) * 3;
+        let vertical = alignment % 3;
+        section("Placement", p)
+            .child(self.properties(
+                cue,
+                if vector {
+                    &[Property::X, Property::Y, Property::RotationZ]
+                } else {
+                    &Property::TRANSFORM[..4]
+                },
+                cx,
+            ))
+            .child(
+                choice_row(
+                    if vector {
+                        "Horizontal anchor"
+                    } else {
+                        "Horizontal alignment"
+                    },
+                    p,
+                )
+                .child(self.alignment_buttons(
+                    Some(alignment),
+                    [
+                        ("align-left", horizontal),
+                        ("align-center", horizontal + 1),
+                        ("align-right", horizontal + 2),
+                    ],
+                    choice_button,
+                    cx,
+                )),
+            )
+            .child(
+                choice_row("Vertical anchor", p).child(self.alignment_buttons(
+                    Some(alignment),
+                    [
+                        ("layout-align-top", vertical + 6),
+                        ("layout-align-middle", vertical + 3),
+                        ("layout-align-bottom", vertical),
+                    ],
+                    choice_button,
+                    cx,
+                )),
+            )
+            .child(
+                div().flex().gap(px(8.0)).pt(px(4.0)).children(
+                    [
+                        ("center-in-frame", "Center in frame", false),
+                        ("reset-placement", "Reset placement", true),
+                    ]
+                    .map(|(id, label, reset)| {
+                        button(
+                            id,
+                            label,
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                this.change_placement(reset, window, cx);
+                            }),
+                            cx,
+                        )
+                        .flex_1()
+                        .px(px(5.0))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                    }),
+                ),
+            )
+            .when(!vector, |section| {
+                section.child(
+                    button(
+                        "automatic-placement",
+                        "Automatic placement",
+                        crate::formats::automatic_placement(cue),
+                        cx.listener(|editor, _, window, cx| {
+                            if let Some(cue) = editor.cue_mut() {
+                                cue.layout.automatic_placement =
+                                    Some(!crate::formats::automatic_placement(cue));
+                                editor.note_change(cx);
+                                editor.inspector.sync(
+                                    editor.cue(),
+                                    editor.playback.time,
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                        cx,
+                    )
+                    .w_full()
+                    .border_1()
+                    .border_color(rgb(p.line)),
+                )
+            })
+            .child(self.details(
+                Details::Transform,
+                if vector {
+                    "Transform"
+                } else {
+                    "Transform & wrapping"
+                },
+                cx,
+                |cx| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(self.properties(cue, &Property::TRANSFORM[4..], cx))
+                        .when(cue.shape.is_some(), |form| {
+                            form.child(labeled_input(
+                                "Baseline offset",
+                                self.numeric_field(Field::ShapeBaseline, "shape-baseline", cx),
+                                p,
+                            ))
+                        })
+                        .when(!vector, |form| {
+                            let id = cue.id;
+                            form.child(field_label("Wrapping", p)).child(
+                                Selector::new(
+                                    "cue-wrap-mode",
+                                    "Project default",
+                                    cx.entity().downgrade(),
+                                    move |value: Option<u8>, editor, _, cx| {
+                                        if let Some(cue) =
+                                            editor.cue_mut().filter(|cue| cue.id == id)
+                                        {
+                                            cue.layout.wrap_from_project = value.is_none();
+                                            if let Some(value) = value {
+                                                cue.layout.wrap = value;
+                                            }
+                                            editor.note_change(cx);
+                                        }
+                                    },
+                                )
+                                .group("", subtitle_settings::wrapping_choices("Project default"))
+                                .selected(Some(
+                                    (!cue.layout.wrap_from_project).then_some(cue.layout.wrap),
+                                )),
+                            )
+                        })
+                },
+            ))
+    }
+
+    pub(super) fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let vector = ass_drawing::clip_inverse(cue);
+        section_break(p).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when(vector.is_none(), |controls| {
+                    controls.child(self.properties(cue, Property::CLIP, cx))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .when(vector.is_some(), |row| {
+                            row.child(self.mask_edit_button("inspector-edit-mask", cx))
+                        })
+                        .child(button(
+                            "draw-mask",
+                            if vector.is_some() {
+                                "Redraw mask"
+                            } else {
+                                "Draw mask"
+                            },
+                            self.preview_tool == vector_preview::Tool::Mask,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(start) = this
+                                    .cue()
+                                    .filter(|cue| !cue.contains(this.playback.time))
+                                    .map(|cue| cue.start)
+                                {
+                                    this.seek(start, window, cx);
+                                }
+                                this.choose_preview_tool(vector_preview::Tool::Mask, window, cx);
+                            }),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(button(
+                            "invert-clip",
+                            "Invert clip",
+                            vector.unwrap_or(cue.layout.inverse_clip),
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(cue) = this.cue_mut() {
+                                    if let Some(inverse) = ass_drawing::clip_inverse(cue) {
+                                        ass_drawing::change_clip(cue, Some(!inverse));
+                                    } else {
+                                        cue.layout.inverse_clip = !cue.layout.inverse_clip;
+                                    }
+                                    this.note_change(cx);
+                                }
+                            }),
+                            cx,
+                        ))
+                        .child(button(
+                            "clear-clip",
+                            "Clear clip",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(cue) = this.cue_mut() {
+                                    cue.layout.inverse_clip = false;
+                                    ass_drawing::change_clip(cue, None);
+                                    for property in Property::CLIP {
+                                        cue.tracks.remove(property);
+                                    }
+                                    this.key = None;
+                                    this.note_change(cx);
+                                }
+                            }),
+                            cx,
+                        )),
+                )
+        }))
+    }
+
+    pub(super) fn alignment_buttons(
+        &self,
+        alignment: Option<u8>,
+        choices: [(&'static str, u8); 3],
+        make_button: fn(&'static str, bool, &App) -> Button,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .gap(px(4.0))
+            .children(choices.map(|(glyph, value)| {
+                make_button(glyph, alignment == Some(value), cx)
+                    .disabled(alignment.is_none())
+                    .when(alignment.is_none(), |button| button.opacity(0.55))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(cue) = this.cue_mut() {
+                            cue.layout.alignment = value + 1;
+                            for change in cue
+                                .layout
+                                .formatting
+                                .iter_mut()
+                                .flat_map(|block| &mut block.changes)
+                            {
+                                if let Change::Alignment(alignment) = change {
+                                    *alignment = value + 1;
+                                }
+                            }
+                            this.note_change(cx);
+                        }
+                    }))
+            }))
+    }
+}
