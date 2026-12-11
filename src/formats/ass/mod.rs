@@ -1,3 +1,4 @@
+mod animation;
 pub(crate) mod drawing;
 pub(super) mod fonts;
 pub(crate) mod inline;
@@ -1106,15 +1107,17 @@ fn encode_cue(
     fallback_styles: [&str; 2],
 ) -> Result<()> {
     let animated_path = cue.paths().any(|shape| !shape.keys.is_empty());
-    let dynamic = !preview
-        && (cue.paths().any(|shape| shape.keys.len() > 1)
-            || cue.tracks.iter().any(|(property, track)| {
-                track.keys.len() > 1
-                    && cue
-                        .ass_event
-                        .as_ref()
-                        .is_none_or(|event| !event.uses_native_track(*property, track))
-            }));
+    let animated = cue.paths().any(|shape| shape.keys.len() > 1)
+        || cue.tracks.iter().any(|(property, track)| {
+            track.keys.len() > 1
+                && cue
+                    .ass_event
+                    .as_ref()
+                    .is_none_or(|event| !event.uses_native_track(*property, track))
+        });
+    let animation = animated.then(|| animation::compile(project, cue)).flatten();
+    let dynamic = !preview && animated && animation.is_none();
+    let animation = animation.unwrap_or_default();
     // The preview snapshot has already filtered exact cue times.
     let start = event_centiseconds(cue.start, preview, true) as u64;
     let end = (event_centiseconds(cue.end, preview, false) as u64).max(start.saturating_add(1));
@@ -1176,7 +1179,12 @@ fn encode_cue(
             (Property::ShadowColor, Property::ShadowOpacity, 4),
         ] {
             let [r, g, b] = cue.color(channel, sample);
-            let alpha = ((1.0 - value(Property::Opacity) * value(opacity)) * 255.0).round() as u8;
+            let opacity_base = if animation.fade {
+                1.0
+            } else {
+                value(Property::Opacity)
+            };
+            let alpha = ((1.0 - opacity_base * value(opacity)) * 255.0).round() as u8;
             write!(
                 colors,
                 "\\{index}c&H{b:02X}{g:02X}{r:02X}&\\{index}a&H{alpha:02X}&"
@@ -1257,7 +1265,9 @@ fn encode_cue(
                 });
         let x = value(Property::X) * f64::from(project.width);
         let y = value(Property::Y) * f64::from(project.height);
-        let position = if automatic || has_position_override {
+        let position = if let Some(movement) = &animation.position {
+            movement.clone()
+        } else if automatic || has_position_override {
             String::new()
         } else {
             format!("\\pos({x:.6},{y:.6})")
@@ -1310,8 +1320,9 @@ fn encode_cue(
         );
         writeln!(
             out,
-            "Dialogue: {},{from},{to},{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{{alignment}{position}{wrap}{appearance}}}{text}",
+            "Dialogue: {},{from},{to},{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{{alignment}{position}{wrap}{appearance}{}}}{text}",
             cue.render_layer(),
+            &animation.tags,
         )?;
         at = next;
     }

@@ -168,7 +168,10 @@ impl AssSource {
             let first_id = cue.id;
             if let Some(&(id, count)) = retained.get(&original_index) {
                 let original = originals[&id];
-                if count > 1 {
+                if count > 1
+                    || (original.ass_event.is_none()
+                        && original.tracks.values().any(|track| track.keys.len() > 1))
+                {
                     cue = original.clone();
                     for _ in 1..count {
                         parsed.next();
