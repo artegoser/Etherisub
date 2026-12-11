@@ -12,6 +12,7 @@ pub(crate) mod cue_tools;
 pub(crate) mod document;
 pub(crate) mod formatting;
 mod frame_grid;
+pub(crate) mod inline;
 pub(crate) use frame_grid::FrameGrid;
 mod layers;
 pub(crate) use layers::CuePlacement;

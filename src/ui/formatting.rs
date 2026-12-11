@@ -273,77 +273,27 @@ fn animate_range(
     property: Property,
     time: f64,
 ) -> Option<(Address, usize)> {
-    use crate::model::Track;
+    use crate::model::{Track, document::Attribute, inline};
     if bytes.is_empty() || !property.inline() {
         return None;
     }
-    let start = cue.text.get(..bytes.start)?.chars().count();
-    let end = start + cue.text.get(bytes.clone())?.chars().count();
-    let affects = |change: &Change| {
-        matches!(change,
-        Change::Animated { property: p, .. } | Change::Property { property: p, .. } | Change::ResetProperty(p)
-        if *p == property)
-    };
     let at = cue.local(time);
-    let active = |character| {
-        cue.layout
-            .formatting
-            .iter()
-            .take_while(|block| block.character <= character)
-            .flat_map(|block| &block.changes)
-            .filter(|change| affects(change) || matches!(change, Change::ResetStyle(_)))
-            .last()
-            .cloned()
-    };
-    let value = crate::formats::ass::inline::value_at(cue, bytes.start, property, time);
-    let mut track = match active(start) {
-        Some(Change::Animated { track, .. }) => track,
-        Some(Change::Property { .. }) => Track {
-            value,
+    let mut track = match inline::active(cue, bytes.start, Attribute::Property(property)) {
+        Some(Change::Animated { track, .. }) => track.clone(),
+        Some(Change::Property { value, .. }) => Track {
+            value: *value,
+            keys: vec![],
             offset: 0.,
-            keys: Vec::new(),
         },
-        _ => cue.tracks.get(&property).cloned().unwrap_or(Track {
-            value,
+        _ => cue.tracks.get(&property).cloned().unwrap_or_else(|| Track {
+            value: inline::value_at(cue, bytes.start, property, time),
             offset: 0.,
-            keys: Vec::new(),
+            keys: vec![],
         }),
     };
     let index = track.set_key(at, track.sample(at));
-    let restore = match active(end) {
-        Some(change) if affects(&change) => change,
-        _ => match cue.tracks.get(&property) {
-            Some(track) if !track.keys.is_empty() => Change::Animated {
-                property,
-                track: track.clone(),
-            },
-            _ => Change::Property {
-                property,
-                value: crate::formats::ass::inline::value_at(cue, bytes.end, property, time),
-            },
-        },
-    };
-    let mut restore_needed = bytes.end < cue.text.len();
-    for block in &mut cue.layout.formatting {
-        if (start..end).contains(&block.character) {
-            block.changes.retain(|change| !affects(change));
-        } else if block.character == end
-            && block
-                .changes
-                .iter()
-                .any(|change| affects(change) || matches!(change, Change::ResetStyle(_)))
-        {
-            restore_needed = false;
-        }
-    }
-    cue.layout.formatting.retain(|b| !b.changes.is_empty());
-    if restore_needed {
-        insert(cue, end, restore);
-    }
-    Some((
-        insert(cue, start, Change::Animated { property, track }),
-        index,
-    ))
+    let block = inline::apply(cue, bytes, Change::Animated { property, track })?;
+    Some((Address::root(cue.id, block, 0), index))
 }
 
 impl Editor {
@@ -758,7 +708,6 @@ mod tests {
         let track = cue.track_mut(p);
         track.set_key(0., Value::Scalar(10.));
         track.set_key(2., Value::Scalar(30.));
-        let original = track.clone();
         let bytes = "а ".len().."а слово".len();
         let (address, index) = animate_range(&mut cue, bytes.clone(), p, 3.).unwrap();
         let Some(Change::Animated { track, .. }) = address.get(&cue) else {
@@ -772,10 +721,9 @@ mod tests {
         assert_eq!(last.character, 7);
         assert_eq!(
             last.changes,
-            [Change::Animated {
-                property: p,
-                track: original
-            }]
+            [Change::Inherit(
+                crate::model::document::Attribute::Property(p)
+            )]
         );
     }
 }

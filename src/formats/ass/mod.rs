@@ -1,7 +1,6 @@
 mod animation;
 pub(crate) mod drawing;
 pub(super) mod fonts;
-pub(crate) mod inline;
 pub(super) mod markup;
 pub(crate) mod source;
 

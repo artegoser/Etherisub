@@ -7,7 +7,7 @@ use gpui_component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_component::popover::Popover;
 use gpui_component::{IndexPath, Sizable};
 
-use crate::formats::ass::inline::{self, Emphasis};
+use crate::model::inline::{self, Emphasis};
 use crate::model::{Project, formatting::FontResource};
 
 use super::selector::SelectorTrigger;

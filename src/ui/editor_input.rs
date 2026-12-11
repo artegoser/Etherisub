@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 
-use crate::{debug_log, formats};
+use crate::debug_log;
 
 use super::{Editor, FindCues, KEY_CONTEXT, Open, Redo, Save, Tab, TimelineDrag, Undo};
 use super::{preview, selector, vector_preview};
@@ -159,9 +159,9 @@ impl Editor {
                 || self.inspector.subtitle_input_focused(window, cx))
                 && self.has_selected_text()
                 && let Some(style) = match key.key.as_str() {
-                    "b" => Some(formats::ass::inline::Emphasis::Bold),
-                    "i" => Some(formats::ass::inline::Emphasis::Italic),
-                    "u" => Some(formats::ass::inline::Emphasis::Underline),
+                    "b" => Some(crate::model::inline::Emphasis::Bold),
+                    "i" => Some(crate::model::inline::Emphasis::Italic),
+                    "u" => Some(crate::model::inline::Emphasis::Underline),
                     _ => None,
                 }
             {

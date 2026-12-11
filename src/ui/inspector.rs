@@ -15,10 +15,8 @@ use super::number_input;
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
 use super::{Editor, button_label, icon};
-use crate::formats::ass::{
-    drawing as ass_drawing,
-    inline::{self as ass_inline, Emphasis},
-};
+use crate::formats::ass::drawing as ass_drawing;
+use crate::model::inline::{self, Emphasis};
 use crate::model::{Cue, Property, Value, formatting::Change, parse_time, timecode};
 
 const FORM_WIDTH: f32 = 420.0;
@@ -402,16 +400,16 @@ impl Inspector {
     pub(super) fn font_family<'a>(&self, cue: &'a Cue) -> &'a str {
         self.selected_text(cue)
             .map_or(cue.font.as_str(), |selection| {
-                ass_inline::font_at(cue, selection.start)
+                inline::font_at(cue, selection.start)
             })
     }
 
     fn value_at(&self, cue: &Cue, property: Property, time: f64) -> Value {
         self.selected_text(cue)
-            .filter(|_| ass_inline::supports(property))
+            .filter(|_| property.inline())
             .map_or_else(
                 || cue.value(property, time),
-                |selection| ass_inline::value_at(cue, selection.start, property, time),
+                |selection| inline::value_at(cue, selection.start, property, time),
             )
     }
 
@@ -561,7 +559,7 @@ impl Editor {
             if range.is_empty() {
                 return;
             }
-            ass_inline::set_font_weight(cue, range, weight);
+            inline::set_font_weight(cue, range, weight);
             self.note_change(cx);
         }
     }
@@ -581,7 +579,7 @@ impl Editor {
         };
         let time = self.playback.time;
         if let Some(cue) = self.cue_mut()
-            && ass_inline::set_value(cue, selection, property, value, time)
+            && inline::set_value(cue, selection, property, value, time)
         {
             self.note_change(cx);
             true
@@ -606,7 +604,7 @@ impl Editor {
             return;
         };
         if let Some(selection) = selection {
-            ass_inline::set_font(cue, selection, family);
+            inline::set_font(cue, selection, family);
         } else if cue.font != family {
             cue.font = family.to_owned();
         } else {

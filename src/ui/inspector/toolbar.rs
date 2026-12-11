@@ -3,11 +3,9 @@ use gpui_component::button::Button;
 use gpui_component::input::SelectAll;
 use gpui_component::{Disableable, Sizable};
 
-use crate::formats::ass::{
-    drawing as ass_drawing,
-    inline::{self as ass_inline, Emphasis},
-};
+use crate::formats::ass::drawing as ass_drawing;
 use crate::model::Cue;
+use crate::model::inline::{self, Emphasis};
 use crate::ui::selector::{Choice, Selector, SelectorTrigger};
 use crate::ui::theme::{Palette, palette, radii};
 use crate::ui::{Editor, button_base, button_label, icon};
@@ -38,7 +36,7 @@ impl Editor {
                             .map(|selection| style.active(cue, selection.start))
                     })
                     .unwrap_or(active);
-                toolbar_choice_button(style.name().1, active, cx)
+                toolbar_choice_button(style.name(), active, cx)
                     .disabled(!enabled)
                     .when(!enabled, |button| button.opacity(0.55))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -65,7 +63,7 @@ impl Editor {
                 .inspector
                 .selected_text(cue)
                 .map_or(0, |range| range.start);
-            ass_inline::font_weight_at(cue, at)
+            inline::font_weight_at(cue, at)
         });
         let mut weights = [
             (100, "Thin"),
