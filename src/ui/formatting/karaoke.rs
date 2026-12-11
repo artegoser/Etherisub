@@ -66,14 +66,19 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
     result
 }
 
-fn start_karaoke(cue: &mut Cue) -> bool {
+fn start_karaoke(cue: &mut Cue, selection: Option<std::ops::Range<usize>>) -> bool {
+    let range = selection.unwrap_or(0..cue.text.len());
+    let Some(text) = cue.text.get(range.clone()) else {
+        return false;
+    };
+    let first = cue.text[..range.start].chars().count();
+    let limit = first + text.chars().count();
     let mut previous_byte = 0;
-    let mut character = 0;
-    let starts: Vec<_> = cue
-        .text
+    let mut character = first;
+    let starts: Vec<_> = text
         .unicode_word_indices()
         .map(|(byte, _)| {
-            character += cue.text[previous_byte..byte].chars().count();
+            character += text[previous_byte..byte].chars().count();
             previous_byte = byte;
             character
         })
@@ -95,8 +100,66 @@ fn start_karaoke(cue: &mut Cue) -> bool {
         }
     });
     cue.layout.formatting.extend(timing);
+    if range.end < cue.text.len() {
+        cue.layout.formatting.push(FormatChange {
+            character: limit,
+            changes: vec![Change::Inherit(
+                crate::model::document::Attribute::Highlight,
+            )],
+        });
+    }
     cue.layout.formatting.sort_by_key(|block| block.character);
     true
+}
+
+fn distribute(cue: &mut Cue) {
+    let list = words(cue);
+    let Some(first) = list.first() else {
+        return;
+    };
+    let from = first.start;
+    let to = list.last().unwrap().end;
+    let count = list.len();
+    let boundaries = |index: usize| from + (to - from) * index as f64 / count as f64;
+    let addresses = list.into_iter().map(|w| w.address).collect::<Vec<_>>();
+    for (i, address) in addresses.into_iter().enumerate() {
+        if let Some((changes, j)) = address.list(cue)
+            && let Change::Highlight { start, end, .. } = &mut changes[j]
+        {
+            *start = boundaries(i);
+            *end = boundaries(i + 1);
+        }
+    }
+}
+
+fn resize_word(cue: &mut Cue, index: usize, at: f64, end_edge: bool, independent: bool) -> bool {
+    if !independent {
+        return if end_edge {
+            set_word_end(cue, index, at)
+        } else {
+            move_boundary(cue, index, at)
+        };
+    }
+    let list = words(cue);
+    let Some(word) = list.get(index) else {
+        return false;
+    };
+    let min = index.checked_sub(1).map_or(0., |i| list[i].end);
+    let max = list.get(index + 1).map_or(cue.end - cue.start, |w| w.start);
+    let address = word.address.clone();
+    if let Some((changes, j)) = address.list(cue)
+        && let Change::Highlight { start, end, .. } = &mut changes[j]
+    {
+        if end_edge && at > *start && at <= max {
+            *end = at;
+            return true;
+        }
+        if !end_edge && at >= min && at < *end {
+            *start = at;
+            return true;
+        }
+    }
+    false
 }
 
 fn boundary_time(words: &[Word<'_>], index: usize, time: f64) -> Option<f64> {
@@ -335,6 +398,7 @@ impl Editor {
                             return;
                         }
                         editor.formatting_editor.karaoke = Some((id, index));
+                        let independent = event.modifiers.alt;
                         editor.begin_adjustment(
                             event.position.x,
                             at,
@@ -348,11 +412,7 @@ impl Editor {
                                     .snap(start + local.clamp(0.0, duration))
                                     .clamp(start, start + duration);
                                 if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
-                                    && (if end {
-                                        set_word_end(cue, index, t - start)
-                                    } else {
-                                        move_boundary(cue, index, t - start)
-                                    })
+                                    && resize_word(cue, index, t - start, end, independent)
                                 {
                                     editor.note_change(cx);
                                     editor.seek(t, window, cx);
@@ -363,17 +423,44 @@ impl Editor {
                 )
         };
         let current = &words[selected];
+        let waveform = self.playback.waveform.clone();
+        let audio = !waveform.peaks.is_empty() && waveform.bins_per_second > 0.;
+        let height = if audio { 74. } else { 38. };
         div()
             .id("karaoke-lane")
             .relative()
-            .h(px(38.0))
+            .h(px(height))
             .flex_none()
             .mx(px(5.0))
             .bg(rgb(p.field))
             .child(
                 canvas(
                     move |bounds, _, _| measure.set(f64::from(f32::from(bounds.size.width))),
-                    |_, _, _, _| {},
+                    move |bounds, _, window, _| {
+                        if !audio {
+                            return;
+                        }
+                        let width = f32::from(bounds.size.width).floor() as usize;
+                        let samples = duration * waveform.bins_per_second / width.max(1) as f64;
+                        let center = bounds.top() + px(18.);
+                        for x in 0..width {
+                            let from = start * waveform.bins_per_second + x as f64 * samples;
+                            if from >= waveform.peaks.len() as f64 {
+                                break;
+                            }
+                            let peak = waveform.peaks.peak(from, from + samples);
+                            let h = px(16. * peak.clamp(0., 1.).sqrt());
+                            let left = bounds.left() + px(x as f32);
+                            crate::ui::drawing::fill_rect(
+                                window,
+                                Bounds::from_corners(
+                                    point(left, center - h),
+                                    point(left + px(1.), center + h),
+                                ),
+                                rgb(p.muted),
+                            );
+                        }
+                    },
                 )
                 .absolute()
                 .size_full(),
@@ -385,7 +472,7 @@ impl Editor {
                     .absolute()
                     .left(fraction(word.start))
                     .right(fraction(duration - word.end))
-                    .top(px(3.0))
+                    .top(px(height - 35.))
                     .bottom(px(3.0))
                     .overflow_hidden()
                     .bg(rgb(if selected == index {
@@ -434,16 +521,26 @@ impl Editor {
         let words = words(cue);
         let section = effect_section("Karaoke", "wave-sine", true, p);
         if words.is_empty() {
+            let selection = self.inspector.selected_text(cue).cloned();
+            let text = selection
+                .as_ref()
+                .and_then(|r| cue.text.get(r.clone()))
+                .unwrap_or(&cue.text);
+            let label = if selection.is_some() {
+                "Time selected words"
+            } else {
+                "Time words"
+            };
             return Some(
                 section.child(
                     icon_button(
                         "karaoke-start",
                         "plus",
-                        IconLabel::Text("Time words"),
+                        IconLabel::Text(label),
                         false,
                         cx.listener(move |editor, _, _, cx| {
                             if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
-                                && start_karaoke(cue)
+                                && start_karaoke(cue, selection.clone())
                             {
                                 editor.formatting_editor.karaoke = Some((id, 0));
                                 editor.note_change(cx);
@@ -451,7 +548,7 @@ impl Editor {
                         }),
                         cx,
                     )
-                    .disabled(cue.text.unicode_words().next().is_none())
+                    .disabled(text.unicode_words().next().is_none())
                     .w_full()
                     .justify_start()
                     .border_1()
@@ -546,12 +643,19 @@ impl Editor {
             section
                 .child(self.word_timeline(cue, &words, selected, cx))
                 .child(value_field::label(
-                    "Drag edges or press K at the end of each word.",
+                    "Drag edges · Alt-drag for a gap · K to tap ends",
                     cx,
                 ))
                 .child(word_list)
                 .child(
-                    value_field::row().child(split).child(
+                    value_field::row().child(split)
+                        .child(crate::ui::button("even-words","Space evenly",false,cx.listener(move |editor,_,_,cx| {
+                            if let Some(cue)=editor.cue_mut().filter(|cue|cue.id==id) {
+                                distribute(cue);
+                                editor.note_change(cx);
+                            }
+                        }),cx).disabled(count<2))
+                        .child(
                         crate::ui::button(
                             "karaoke-join",
                             "Join next",
@@ -660,7 +764,7 @@ impl Editor {
                                 if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
                                     for block in &mut cue.layout.formatting {
                                         block.changes.retain(|change| {
-                                            !matches!(change, Change::Highlight { .. })
+                                            !matches!(change, Change::Highlight { .. } | Change::Inherit(crate::model::document::Attribute::Highlight))
                                         });
                                     }
                                     cue.layout
@@ -682,9 +786,27 @@ mod tests {
     use super::{Change, Cue, move_boundary, set_word_end, start_karaoke, words};
 
     #[test]
+    fn selected_words_can_be_separated_and_redistributed() {
+        let mut cue = Cue::new(1, 0., 4., "до один два после");
+        assert!(start_karaoke(
+            &mut cue,
+            Some("до ".len().."до один два".len())
+        ));
+        assert_eq!(
+            words(&cue).iter().map(|w| w.text).collect::<Vec<_>>(),
+            ["один", "два"]
+        );
+        assert!(super::resize_word(&mut cue, 0, 1.5, true, true));
+        assert_eq!(words(&cue)[1].start, 2.);
+        assert!(!super::resize_word(&mut cue, 1, 1., false, true));
+        super::distribute(&mut cue);
+        assert_eq!(words(&cue)[0].end, 2.);
+    }
+
+    #[test]
     fn syllable_edits_respect_graphemes_and_late_taps_retime_only_future_words() {
         let mut cue = Cue::new(1, 0., 4., "При́вет мир снова");
-        assert!(start_karaoke(&mut cue));
+        assert!(start_karaoke(&mut cue, None));
         assert!(!super::split_word(&mut cue, 0, "При".len()));
         assert!(super::split_word(&mut cue, 0, "При́".len()));
         assert_eq!(words(&cue)[1].text, "вет");
@@ -701,7 +823,7 @@ mod tests {
     #[test]
     fn dragging_word_edges_keeps_neighbors_contiguous_and_preserves_gaps() {
         let mut cue = Cue::new(1, 10.0, 13.0, "One two three");
-        assert!(start_karaoke(&mut cue));
+        assert!(start_karaoke(&mut cue, None));
         assert!(set_word_end(&mut cue, 0, 1.375));
         assert_eq!(words(&cue)[1].start, 1.375);
         assert!(!set_word_end(&mut cue, 0, 2.5));
@@ -719,7 +841,7 @@ mod tests {
                 character: 0,
                 changes: vec![Change::Italic(true)],
             });
-        assert!(start_karaoke(&mut cue));
+        assert!(start_karaoke(&mut cue, None));
         assert_eq!(
             words(&cue).iter().map(|word| word.text).collect::<Vec<_>>(),
             ["Привет,", "мир 🌙", "снова!"]
