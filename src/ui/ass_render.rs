@@ -771,11 +771,12 @@ impl Worker {
             return false;
         };
         let mut project = Cow::Borrowed(&scene.project);
-        if scene.project.cues.iter().any(|cue| {
-            cue.shape
-                .as_ref()
-                .is_some_and(|shape| !shape.keys.is_empty())
-        }) {
+        if scene
+            .project
+            .cues
+            .iter()
+            .any(|cue| cue.paths().any(|shape| !shape.keys.is_empty()))
+        {
             libass::sample_paths(project.to_mut(), scene.time);
         }
         let Ok(changed) = ass.render(&project, scene.time, scene.dimensions) else {

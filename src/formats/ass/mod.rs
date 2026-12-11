@@ -924,7 +924,7 @@ fn encode_source_cue(
     let source_style = uses_source_style(cue);
     let automatic = automatic_placement(cue);
     let placement_changed = !drawing::is_drawing(cue) && automatic == has_position(base);
-    let animated_path = !preview && cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1);
+    let animated_path = !preview && cue.paths().any(|shape| shape.keys.len() > 1);
     if source_style
         && !animated_path
         && !placement_changed
@@ -1026,7 +1026,8 @@ fn encode_source_cue(
                 &extra,
                 generated_field("Start")
                     .and_then(crate::model::parse_time)
-                    .map_or(0.0, |time| cue.local(time)),
+                    .filter(|_| generated_lines.len() > 1)
+                    .map(|time| cue.local(time)),
                 "",
             ))
         };
@@ -1104,12 +1105,9 @@ fn encode_cue(
     warnings: &mut Vec<&'static str>,
     fallback_styles: [&str; 2],
 ) -> Result<()> {
-    let animated_path = cue
-        .shape
-        .as_ref()
-        .is_some_and(|shape| !shape.keys.is_empty());
+    let animated_path = cue.paths().any(|shape| !shape.keys.is_empty());
     let dynamic = !preview
-        && (cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1)
+        && (cue.paths().any(|shape| shape.keys.len() > 1)
             || cue.tracks.iter().any(|(property, track)| {
                 track.keys.len() > 1
                     && cue
@@ -1135,8 +1133,9 @@ fn encode_cue(
     let automatic = automatic_placement(cue);
     let omit = |tag: &str| automatic && position_tag(tag);
     let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
-    let static_text =
-        (!animated_path && !restores_cue_style).then(|| ass_text(project, cue, omit, "", 0.0, ""));
+    let timed = dynamic && changes().any(markup::needs_retiming);
+    let static_text = (!animated_path && !restores_cue_style && !timed)
+        .then(|| ass_text(project, cue, omit, "", None, ""));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]
             .iter()
@@ -1303,7 +1302,7 @@ fn encode_cue(
                     cue,
                     omit,
                     "",
-                    cue.local(sample),
+                    dynamic.then(|| cue.local(sample)),
                     &appearance,
                 ))
             },
@@ -1324,7 +1323,7 @@ fn ass_text(
     cue: &Cue,
     omit: impl Fn(&str) -> bool,
     after_leading: &str,
-    time: f64,
+    sample: Option<f64>,
     appearance: &str,
 ) -> String {
     let spacing = source_spacing(cue);
@@ -1333,7 +1332,7 @@ fn ass_text(
         cue,
         omit,
         after_leading,
-        time,
+        sample,
         appearance,
         |index| spacing.get(&index).copied(),
     )
@@ -1344,7 +1343,7 @@ fn ass_body(
     cue: &Cue,
     omit: impl Fn(&str) -> bool,
     after_leading: &str,
-    time: f64,
+    sample: Option<f64>,
     appearance: &str,
     spacing: impl Fn(usize) -> Option<&'static str>,
 ) -> String {
@@ -1377,10 +1376,14 @@ fn ass_body(
             if let Change::Graphic(shape) = change {
                 push_tags(output, &code);
                 code.clear();
-                output.push_str(&drawing::shape_text_at(shape, time));
+                output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
                 output.push_str(r"{\p0}");
             } else {
-                markup::write(change, &mut code);
+                if let Some(local) = sample {
+                    markup::write_sample(change, &mut code, local, cue.end - cue.start);
+                } else {
+                    markup::write(change, &mut code);
+                }
                 if matches!(change, Change::ResetStyle(None)) {
                     code.push_str(appearance);
                 } else if let Change::ResetStyle(Some(name)) = change
@@ -1401,7 +1404,7 @@ fn ass_body(
         native(&mut output, block);
     }
     if let Some(shape) = &cue.shape {
-        output.push_str(&drawing::shape_text_at(shape, time));
+        output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
     }
     for (index, character) in cue.text.chars().enumerate() {
         for block in std::iter::from_fn(|| formatting.next_if(|block| block.character <= index)) {
@@ -1512,6 +1515,103 @@ pub(super) fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {
 mod tests {
     use super::*;
     use crate::model::formatting::FormatChange;
+
+    #[test]
+    fn sampled_dialogues_keep_motion_fades_and_transitions_on_the_cue_clock() -> Result<()> {
+        let mut project = Project {
+            width: 640,
+            height: 360,
+            fps: 10.0,
+            ..Project::default()
+        };
+        project.add(1.0, 3.0, "Motion");
+        let cue = &mut project.cues[0];
+        cue.set_value(Property::Outline, 3.0, 4.0, true);
+        cue.layout.formatting.push(FormatChange {
+            character: 0,
+            changes: vec![
+                Change::Motion {
+                    start: [120.0, 180.0],
+                    end: [520.0, 180.0],
+                    interval: None,
+                },
+                Change::Fade {
+                    enter: 0.6,
+                    exit: 0.6,
+                },
+                Change::Transition {
+                    interval: Some([0.2, 1.4]),
+                    exponent: 2.0,
+                    target: vec![Change::Property {
+                        property: Property::Size,
+                        value: crate::model::Value::Scalar(72.0),
+                    }],
+                },
+            ],
+        });
+        let mut output = Vec::new();
+        encode(&project, &mut output, false)?;
+        let text = std::str::from_utf8(&output)?;
+        let middle = text
+            .lines()
+            .filter(|line| line.starts_with("Dialogue:"))
+            .nth(10)
+            .unwrap();
+        assert!(middle.contains(r"\pos(320,180)"), "{middle}");
+        assert!(
+            middle.contains(r"\fade(255,0,255,-1000,-400,400,1000)"),
+            "{middle}"
+        );
+        assert!(middle.contains(r"\t(-800,400,2,\fs72)"), "{middle}");
+        let (exported, _) = decode(text)?;
+        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
+            return Ok(());
+        };
+        for time in [1.3, 2.0, 2.4, 2.7] {
+            renderer.render(&crate::libass::snapshot(&project, time), time, (640, 360))?;
+            let expected = renderer.take_overlay().unwrap();
+            renderer.render(&exported, time, (640, 360))?;
+            let actual = renderer.take_overlay().unwrap();
+            assert_eq!(
+                (actual.x, actual.y, actual.width, actual.height),
+                (expected.x, expected.y, expected.width, expected.height),
+                "at {time}"
+            );
+            assert!(actual.bgra == expected.bgra, "pixels at {time}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inline_graphic_keys_are_sampled_in_preview_and_ass() -> Result<()> {
+        use crate::model::vector::{Kind, Shape};
+        let mut project = Project {
+            fps: 2.0,
+            ..Project::default()
+        };
+        project.add(1.0, 3.0, "AB");
+        let mut shape = Shape::primitive(Kind::Rectangle, 60.0, 30.0);
+        let mut wider = shape.path.clone();
+        wider.map_points(|[x, y]| [x * 2.0, y]);
+        shape.edit_path(2.0, wider, true);
+        project.cues[0].layout.formatting.push(FormatChange {
+            character: 1,
+            changes: vec![Change::Graphic(shape)],
+        });
+        assert!(crate::libass::cue_changes_over_time(&project.cues[0]));
+        let snapshot = crate::libass::snapshot(&project, 2.0);
+        let shape = snapshot.cues[0].paths().next().unwrap();
+        assert_eq!(shape.dimension(0, 0.0), 90.0);
+        let mut output = Vec::new();
+        encode(&project, &mut output, false)?;
+        let lines: Vec<_> = std::str::from_utf8(&output)?
+            .lines()
+            .filter(|line| line.starts_with("Dialogue:"))
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[2].contains("90 30"), "{}", lines[2]);
+        Ok(())
+    }
 
     #[test]
     fn native_motion_replaces_static_position_in_preview_and_export() -> Result<()> {

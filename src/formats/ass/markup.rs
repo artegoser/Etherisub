@@ -234,9 +234,64 @@ fn property_tag(property: Property) -> Option<&'static str> {
     })
 }
 
+pub(super) fn needs_retiming(change: &Change) -> bool {
+    matches!(
+        change,
+        Change::Motion { .. }
+            | Change::Fade { .. }
+            | Change::OpacityEnvelope { .. }
+            | Change::Transition { .. }
+    )
+}
+
+// Each sampled dialogue starts a new ASS clock. Keep animation times relative
+// to the original cue, including implicit intervals that span the whole cue.
+pub(super) fn write_sample(change: &Change, out: &mut String, local: f64, duration: f64) {
+    let relative = |time: f64| time - local;
+    match change {
+        Change::Motion { .. } => {
+            if let Some(position) = change.position_at(local, duration) {
+                write(&Change::Position(position), out);
+            }
+        }
+        Change::Fade { enter, exit } => write(
+            &Change::OpacityEnvelope {
+                values: [0.0, 1.0, 0.0],
+                times: [0.0, *enter, duration - exit, duration].map(relative),
+            },
+            out,
+        ),
+        Change::OpacityEnvelope { values, times } => write(
+            &Change::OpacityEnvelope {
+                values: *values,
+                times: times.map(relative),
+            },
+            out,
+        ),
+        Change::Transition {
+            interval,
+            exponent,
+            target,
+        } => {
+            let [from, to] = interval.unwrap_or([0.0, duration]).map(relative);
+            // ASS treats a zero end time as the duration of this dialogue.
+            let end = if millis(to) == 0.0 { -1.0 } else { millis(to) };
+            let _ = write!(out, r"\t({},{end},{exponent},", millis(from).min(end));
+            for change in target {
+                write_sample(change, out, local, duration);
+            }
+            out.push(')');
+        }
+        _ => write(change, out),
+    }
+}
+
+fn millis(seconds: f64) -> f64 {
+    (seconds * 1000.0).round()
+}
+
 pub(in crate::formats) fn write(change: &Change, out: &mut String) {
     use Change::*;
-    let millis = |seconds: f64| (seconds * 1000.0).round();
     let _ = match change {
         Property { property, value } => {
             let Some(tag) = property_tag(*property) else {

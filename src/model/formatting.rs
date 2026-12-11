@@ -64,6 +64,21 @@ pub enum Change {
     },
 }
 
+impl super::Cue {
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Shape> {
+        self.shape.iter().chain(
+            self.layout
+                .formatting
+                .iter()
+                .flat_map(|block| &block.changes)
+                .filter_map(|change| match change {
+                    Change::Graphic(shape) => Some(shape),
+                    _ => None,
+                }),
+        )
+    }
+}
+
 impl Change {
     pub fn position_at(&self, local: f64, duration: f64) -> Option<[f64; 2]> {
         match self {

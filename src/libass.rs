@@ -627,7 +627,7 @@ pub(crate) fn cue_changes_over_time(cue: &crate::model::Cue) -> bool {
     !cue.layout.effect.is_empty()
         || cue.layout.motion.is_some()
         || cue.tracks.values().any(|track| track.keys.len() > 1)
-        || cue.shape.as_ref().is_some_and(|shape| shape.keys.len() > 1)
+        || cue.paths().any(|shape| shape.keys.len() > 1)
         || cue
             .layout
             .formatting
@@ -659,7 +659,21 @@ pub fn snapshot(project: &Project, time: f64) -> Project {
 pub fn sample_paths(project: &mut Project, time: f64) {
     for cue in &mut project.cues {
         let local = cue.local(time);
-        if let Some(shape) = cue.shape.as_mut().filter(|shape| !shape.keys.is_empty()) {
+        let graphics = cue
+            .layout
+            .formatting
+            .iter_mut()
+            .flat_map(|block| &mut block.changes)
+            .filter_map(|change| match change {
+                Change::Graphic(shape) => Some(shape),
+                _ => None,
+            });
+        for shape in cue
+            .shape
+            .iter_mut()
+            .chain(graphics)
+            .filter(|shape| !shape.keys.is_empty())
+        {
             shape.path = shape.path_at(local).into_owned();
             shape.keys = Default::default();
         }
