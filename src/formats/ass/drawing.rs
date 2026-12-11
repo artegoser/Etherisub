@@ -268,6 +268,40 @@ pub struct Drawing {
 }
 
 impl Drawing {
+    pub fn edit_polygon(&self, cue: &mut Cue, edit: crate::model::vector::PolygonEdit) -> bool {
+        use crate::model::vector::{Kind, PolygonEdit};
+        let shape = if let Some((block, index)) = self.formatting {
+            match &mut cue.layout.formatting[block].changes[index] {
+                Change::Mask(mask) => return mask.edit_polygon(edit),
+                Change::Graphic(shape) => Some(shape),
+                _ => None,
+            }
+        } else if let Some(block) = self.clip {
+            return cue
+                .layout
+                .ass_overrides
+                .get_mut(block)
+                .and_then(|b| b.mask.as_mut())
+                .is_some_and(|mask| mask.edit_polygon(edit));
+        } else if self.native {
+            cue.shape.as_mut()
+        } else {
+            None
+        };
+        let Some(shape) = shape else {
+            return false;
+        };
+        if !shape.geometry.edit_polygon(edit) {
+            return false;
+        }
+        shape.kind = if matches!(edit, PolygonEdit::Curves) {
+            Kind::Path
+        } else {
+            Kind::Polygon
+        };
+        true
+    }
+
     pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]], time: f64, auto_key: bool) {
         if let Some((block, change)) = self.formatting {
             let local = cue.local(time);

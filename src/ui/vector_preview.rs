@@ -6,7 +6,7 @@ use super::{Editor, Property};
 use crate::formats::ass::drawing::{
     Drawing, clip_drawings_at, clip_inverse, drawings_at, point_bounds, set_mask,
 };
-use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
+use crate::model::vector::{Command, Geometry, Kind, PolygonEdit, Shape as VectorShape};
 use crate::model::{Cue, horizontal_anchor};
 
 const NODE_TARGET: f64 = 8.0;
@@ -261,6 +261,48 @@ impl Shape {
         })
     }
 
+    fn polygon_edit(&self, event: &MouseDownEvent) -> Option<PolygonEdit> {
+        let vertices = &self.drawing.path.vertices;
+        if !matches!(
+            self.drawing.path.commands.as_slice(),
+            [(Command::Move, _), (Command::Line, _)]
+        ) {
+            return None;
+        }
+        if event.modifiers.alt {
+            return vertices
+                .iter()
+                .position(|v| {
+                    is_near(
+                        self.projection.project(v.position),
+                        event.position,
+                        NODE_TARGET as f32,
+                    )
+                })
+                .map(PolygonEdit::Remove);
+        }
+        let (edge, (_, fraction)) = vertices
+            .iter()
+            .zip(vertices.iter().cycle().skip(1))
+            .enumerate()
+            .filter_map(|(i, (a, b))| {
+                let hit = super::drawing::edge_hit(
+                    self.projection.project(a.position),
+                    self.projection.project(b.position),
+                    event.position,
+                )?;
+                Some((i, hit))
+            })
+            .min_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
+        if event.modifiers.control {
+            Some(PolygonEdit::Curves)
+        } else if (0.001..0.999).contains(&fraction) {
+            Some(PolygonEdit::Insert { edge, fraction })
+        } else {
+            None
+        }
+    }
+
     fn handle_at(&self, at: Point<Pixels>, controls: ShapeControls) -> Option<Handle> {
         let vertices = self
             .drawing
@@ -363,8 +405,10 @@ impl Tool {
 
     pub fn hint(self) -> Option<&'static str> {
         match self {
-            Self::Select | Self::Pan | Self::EditMask => None,
-            Self::EditPath => Some("Drag path points · Esc to finish"),
+            Self::Select | Self::Pan => None,
+            Self::EditMask | Self::EditPath => Some(
+                "Double-click an edge to add · Alt-click a point to remove · Ctrl-double-click for curves",
+            ),
             Self::Text => Some("Click to place text"),
             Self::Split => Some("Click between characters to split the cue"),
             Self::Draw(Kind::Polygon) | Self::Mask => {
@@ -598,6 +642,33 @@ impl Editor {
         let editing_mask = self.preview_tool == Tool::EditMask;
         let editing_path = self.preview_tool == Tool::EditPath;
         let on_frame = frame.contains(&at);
+        if (editing_mask || editing_path)
+            && (event.click_count == 2 || event.modifiers.alt)
+            && let Some(cue) = self.cue().filter(|cue| cue.contains(self.playback.time))
+        {
+            let find = |shape: Shape| shape.polygon_edit(event).map(|edit| (shape.drawing, edit));
+            let hit = if editing_mask {
+                Shape::clips(cue, frame, script, self.playback.time).find_map(find)
+            } else {
+                Shape::all(cue, frame, script, self.playback.time)
+                    .into_iter()
+                    .find_map(find)
+            };
+            if let Some((drawing, edit)) = hit {
+                self.vector_gesture = None;
+                if self
+                    .cue_mut()
+                    .is_some_and(|cue| drawing.edit_polygon(cue, edit))
+                {
+                    self.note_change(cx);
+                    self.finish_history();
+                } else {
+                    self.status("A polygon needs at least three points", cx);
+                }
+                self.focus.focus(window);
+                return true;
+            }
+        }
         let hit = if editing_mask {
             self.cue()
                 .filter(|cue| cue.contains(self.playback.time))

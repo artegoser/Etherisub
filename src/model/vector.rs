@@ -271,7 +271,70 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PolygonEdit {
+    Insert { edge: usize, fraction: f64 },
+    Remove(usize),
+    Curves,
+}
+
 impl AnimatedPath {
+    pub(crate) fn edit_polygon(&mut self, edit: PolygonEdit) -> bool {
+        let [first, edges] = self.path.0.as_slice() else {
+            return false;
+        };
+        if first.command != Command::Move || edges.command != Command::Line {
+            return false;
+        }
+        let count = 1 + edges.points.len();
+        match edit {
+            PolygonEdit::Remove(i) if i >= count || count <= 3 => return false,
+            PolygonEdit::Insert { edge, fraction }
+                if edge >= count || !(0.0..1.0).contains(&fraction) || fraction == 0. =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        for path in std::iter::once(&mut self.path).chain(
+            Arc::make_mut(&mut self.keys)
+                .iter_mut()
+                .map(|k| &mut k.path),
+        ) {
+            let mut points = path.points().collect::<Vec<_>>();
+            let between = |edge: usize, t: f64| {
+                let a = points[edge];
+                let b = points[(edge + 1) % count];
+                std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+            };
+            match edit {
+                PolygonEdit::Remove(index) => {
+                    points.remove(index);
+                }
+                PolygonEdit::Insert { edge, fraction } => {
+                    points.insert(edge + 1, between(edge, fraction))
+                }
+                PolygonEdit::Curves => {
+                    let mut controls = Vec::with_capacity(count * 3);
+                    for i in 0..count {
+                        controls.extend([
+                            between(i, 1. / 3.),
+                            between(i, 2. / 3.),
+                            points[(i + 1) % count],
+                        ]);
+                    }
+                    path.0[1] = Segment {
+                        command: Command::Bezier,
+                        points: controls,
+                    };
+                    continue;
+                }
+            }
+            *path = Geometry::polygon(&points);
+        }
+        true
+    }
+
     pub fn valid(&self) -> bool {
         self.path.valid()
             && self.keys.windows(2).all(|keys| keys[0].at < keys[1].at)
@@ -434,6 +497,23 @@ impl AnimatedPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn polygon_edits_keep_matching_topology_at_every_key() {
+        let mut path = Shape::primitive(Kind::Rectangle, 20., 10.).geometry;
+        path.resize(0, 100., 2., true);
+        assert!(path.edit_polygon(PolygonEdit::Insert {
+            edge: 0,
+            fraction: 0.25
+        }));
+        assert_eq!(path.path_at(1.).points().nth(1), Some([15., 0.]));
+        assert!(path.edit_polygon(PolygonEdit::Remove(1)));
+        assert!(path.edit_polygon(PolygonEdit::Remove(0)));
+        assert!(!path.edit_polygon(PolygonEdit::Remove(0)));
+        assert!(path.edit_polygon(PolygonEdit::Curves));
+        assert_eq!(path.keys[1].path.0[1].points.len(), 9);
+        assert!(path.valid());
+    }
+
     #[test]
     fn cutting_an_eased_path_preserves_both_halves() {
         let mut path = Shape::primitive(Kind::Rectangle, 20., 10.).geometry;
