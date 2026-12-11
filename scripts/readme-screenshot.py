@@ -17,14 +17,14 @@ def write_project(path):
     def caption(start, end, text, actor="Narrator"):
         return {
             "start": start, "end": end, "text": text, "font": "DejaVu Sans",
-            "layout": {"alignment": 2, "actor": actor},
+            "layout": {"alignment": "bottom", "actor": actor},
             "tracks": {"y": track(0.90), "size": track(44), "outline": track(2)},
         }
 
     def title(start, end, text):
         return {
             "start": start, "end": end, "text": text, "layer": 2,
-            "font": "DejaVu Sans", "bold": True, "layout": {"alignment": 4},
+            "font": "DejaVu Sans", "bold": True, "layout": {"alignment": "left"},
             "tracks": {
                 "x": track(0.085, (0, 0.075), (1.25, 0.085), (4.5, 0.085), (6, 0.10)),
                 "y": track(0.225),
@@ -39,7 +39,7 @@ def write_project(path):
     def accent(start, end):
         return {
             "start": start, "end": end, "text": "", "layer": 1,
-            "layout": {"alignment": 7},
+            "layout": {"alignment": "top_left"},
             "shape": {
                 "kind": "rectangle",
                 "path": [

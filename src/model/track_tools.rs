@@ -8,6 +8,9 @@ use super::{Cue, Project, Property, Track, Value, cue_tools};
 const STYLE_PROPERTIES: &[Property] = &[
     Property::Size,
     Property::Spacing,
+    Property::ScaleX,
+    Property::ScaleY,
+    Property::RotationZ,
     Property::FillColor,
     Property::SecondaryColor,
     Property::StrokeColor,
@@ -26,10 +29,16 @@ const STYLE_PROPERTIES: &[Property] = &[
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CueStyle {
-    font: String,
-    emphasis: [bool; 4],
-    border_style: u8,
+    pub(crate) font: String,
+    pub(crate) emphasis: [bool; 4],
+    #[serde(with = "super::document::border")]
+    pub(crate) border_style: u8,
+    #[serde(with = "super::document::alignment")]
+    pub(crate) alignment: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) margins: Option<[f64; 3]>,
     pub(super) values: BTreeMap<Property, Value>,
 }
 
@@ -43,6 +52,8 @@ impl CueStyle {
             font: cue.font.clone(),
             emphasis: [cue.bold, cue.italic, cue.underline, cue.strike],
             border_style: cue.layout.border_style,
+            alignment: cue.layout.alignment,
+            margins: cue.layout.margins,
             values: STYLE_PROPERTIES
                 .iter()
                 .map(|&property| {
@@ -57,10 +68,49 @@ impl CueStyle {
         }
     }
 
+    pub(crate) fn inherited(&self, property: Property, track: &Track) -> bool {
+        track.keys.is_empty() && track.offset == 0.0 && self.value(property) == Some(track.value)
+    }
+
+    fn update_linked(&self, previous: &Self, cue: &mut Cue) {
+        if cue.font == previous.font {
+            cue.font.clone_from(&self.font);
+        }
+        for (index, field) in [
+            &mut cue.bold,
+            &mut cue.italic,
+            &mut cue.underline,
+            &mut cue.strike,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if *field == previous.emphasis[index] {
+                *field = self.emphasis[index];
+            }
+        }
+        if cue.layout.border_style == previous.border_style {
+            cue.layout.border_style = self.border_style;
+        }
+        if cue.layout.alignment == previous.alignment {
+            cue.layout.alignment = self.alignment;
+        }
+        if cue.layout.margins == previous.margins {
+            cue.layout.margins = self.margins;
+        }
+        for (&p, &value) in &self.values {
+            if cue.tracks.get(&p).is_none_or(|t| previous.inherited(p, t)) {
+                cue.track_mut(p).value = value;
+            }
+        }
+    }
+
     pub(crate) fn apply(&self, cue: &mut Cue) {
         cue.font.clone_from(&self.font);
         [cue.bold, cue.italic, cue.underline, cue.strike] = self.emphasis;
         cue.layout.border_style = self.border_style;
+        cue.layout.alignment = self.alignment;
+        cue.layout.margins = self.margins;
         for (&property, &value) in &self.values {
             if cue
                 .tracks
@@ -111,17 +161,22 @@ impl Project {
         else {
             return false;
         };
-        if name.is_empty() {
+        if name.is_empty() || name.contains([',', '\n', '\r']) {
             return false;
         }
         let style = CueStyle::from_cue(cue, time);
         cue.style = Some(name.to_owned());
+        let previous = self.styles.get(name);
         for cue in self
             .cues
             .iter_mut()
             .filter(|cue| cue.style.as_deref() == Some(name) && cue.id != id)
         {
-            style.apply(cue);
+            if let Some(previous) = previous {
+                style.update_linked(previous, cue);
+            } else {
+                style.apply(cue);
+            }
         }
         self.styles.insert(name.to_owned(), style);
         true
@@ -150,6 +205,47 @@ impl Project {
             changed = true;
         }
         changed
+    }
+
+    pub fn rename_style(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        if new.is_empty() || self.styles.contains_key(new) || new.contains([',', '\n', '\r']) {
+            return false;
+        }
+        let Some(style) = self.styles.remove(old) else {
+            return false;
+        };
+        self.styles.insert(new.to_owned(), style);
+        self.replace_style_references(old, Some(new));
+        true
+    }
+
+    pub fn remove_style(&mut self, name: &str) -> bool {
+        if self.styles.remove(name).is_none() {
+            return false;
+        }
+        self.replace_style_references(name, None);
+        true
+    }
+
+    fn replace_style_references(&mut self, old: &str, new: Option<&str>) {
+        for cue in &mut self.cues {
+            if cue.style.as_deref() == Some(old) {
+                cue.style = new.map(str::to_owned);
+            }
+            for op in cue
+                .layout
+                .formatting
+                .iter_mut()
+                .flat_map(|block| &mut block.changes)
+            {
+                if let super::formatting::Change::ResetStyle(name) = op
+                    && name.as_deref() == Some(old)
+                {
+                    *name = new.map(str::to_owned);
+                }
+            }
+        }
     }
 
     pub fn shift_cues(&mut self, ids: &BTreeSet<u64>, shift: f64) -> Result<usize> {
@@ -246,6 +342,36 @@ mod tests {
         assert_eq!(project.shift_cues(&BTreeSet::from([a, b]), 0.5).unwrap(), 2);
         assert_eq!(project.cues[0].start, 1.5);
         assert_eq!(project.cues[0].tracks, before.cues[0].tracks);
+    }
+
+    #[test]
+    fn styles_store_only_local_overrides_and_propagate_updates() -> Result<()> {
+        let mut p = Project::default();
+        let a = p.add(0.0, 1.0, "A");
+        let b = p.add(1.0, 2.0, "B");
+        p.cues[0].font = "Serif".into();
+        p.cues[0].bold = true;
+        p.cues[0].layout.alignment = 8;
+        p.save_style(a, "Title", 0.0);
+        p.assign_style(&BTreeSet::from([b]), Some("Title"));
+        p.cues[1].bold = false;
+        p.cues[1].set_value(Property::Size, 1.0, 40.0, false);
+        let wire = serde_json::to_value(&p)?;
+        assert!(wire["cues"][1].get("font").is_none());
+        assert_eq!(wire["cues"][1]["tracks"].as_object().unwrap().len(), 1);
+        let mut restored: Project = serde_json::from_value(wire)?;
+        restored.cues[0].font = "Other".into();
+        restored.cues[0].set_value(Property::Size, 0.0, 80.0, false);
+        restored.save_style(a, "Title", 0.0);
+        assert_eq!(restored.cues[1].font, "Other");
+        assert!(!restored.cues[1].bold);
+        assert_eq!(restored.cues[1].sample(Property::Size, 1.0), 40.0);
+        assert!(restored.rename_style("Title", "Heading"));
+        assert_eq!(restored.cues[1].style.as_deref(), Some("Heading"));
+        assert!(restored.remove_style("Heading"));
+        assert!(restored.cues[1].style.is_none());
+        assert_eq!(restored.cues[1].font, "Other");
+        Ok(())
     }
 
     #[test]

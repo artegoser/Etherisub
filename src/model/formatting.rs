@@ -27,11 +27,9 @@ pub enum Change {
     Italic(bool),
     Underline(bool),
     Strikethrough(bool),
-    FontSizeFactor(f64),
-    Encoding(u16),
     ResetStyle(Option<String>),
-    Alignment(u8),
-    Wrapping(u8),
+    Alignment(#[serde(with = "super::document::alignment")] u8),
+    Wrapping(#[serde(with = "super::document::wrapping")] u8),
     Origin([f64; 2]),
     RectangleClip {
         bounds: [f64; 4],
@@ -65,7 +63,6 @@ impl Change {
             Self::Highlight { start, end, .. } => {
                 start.is_finite() && end.is_finite() && end >= start
             }
-            Self::FontSizeFactor(scale) => scale.is_finite(),
             _ => true,
         }
     }

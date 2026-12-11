@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 mod canvas;
 pub(crate) mod cue_search;
 pub(crate) mod cue_tools;
+pub(crate) mod document;
 pub(crate) mod formatting;
 mod frame_grid;
 pub(crate) use frame_grid::FrameGrid;
@@ -461,37 +462,24 @@ impl Track {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
     pub id: u64,
     pub start: f64,
     pub end: f64,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<vector::Shape>,
-    #[serde(default, skip_serializing_if = "is_zero")]
     pub layer: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) source_layer: Option<i32>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) compositing_order: Option<i32>,
     pub font: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bold: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub italic: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub underline: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strike: bool,
-    #[serde(default)]
     pub layout: Layout,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
-    #[serde(default)]
     pub tracks: std::collections::BTreeMap<Property, Track>,
-    #[serde(skip)]
     pub ass_event: Option<Arc<AssEvent>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) original_placement: Option<Placement>,
 }
 
@@ -499,23 +487,29 @@ const PLACEMENT_PROPERTIES: [Property; 3] = [Property::X, Property::Y, Property:
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Placement {
+    #[serde(with = "document::alignment")]
     alignment: u8,
+    pub(crate) automatic: Option<bool>,
     tracks: std::collections::BTreeMap<Property, Track>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Layout {
+    #[serde(with = "document::alignment")]
     pub alignment: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_placement: Option<bool>,
+    #[serde(with = "document::wrapping")]
     pub wrap: u8,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrap_from_project: bool,
+    #[serde(with = "document::border")]
     pub border_style: u8,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub actor: String,
     #[serde(skip)]
     pub effect: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inverse_clip: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margins: Option<[f64; 3]>,
@@ -692,7 +686,7 @@ impl Cue {
             text: text.into(),
             shape: None,
             layer: 0,
-            source_layer: None,
+            compositing_order: None,
             font: String::new(),
             bold: false,
             italic: false,
@@ -707,12 +701,13 @@ impl Cue {
     }
 
     pub fn render_layer(&self) -> i32 {
-        self.source_layer.unwrap_or(self.layer)
+        self.compositing_order.unwrap_or(self.layer)
     }
 
     pub fn remember_placement(&mut self) {
         self.original_placement = Some(Placement {
             alignment: self.layout.alignment,
+            automatic: self.layout.automatic_placement,
             tracks: PLACEMENT_PROPERTIES
                 .into_iter()
                 .filter_map(|property| {
@@ -785,7 +780,8 @@ impl Cue {
     }
 
     pub fn reset_placement(&mut self) {
-        self.layout.automatic_placement = None;
+        self.layout.automatic_placement =
+            self.original_placement.as_ref().and_then(|p| p.automatic);
         self.layout.alignment = self.original_placement.as_ref().map_or_else(
             || Layout::default().alignment,
             |placement| placement.alignment,
@@ -980,40 +976,21 @@ pub(crate) fn horizontal_anchor(alignment: u8) -> f64 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(into = "document::Document", try_from = "document::Document")]
 pub struct Project {
     pub version: u32,
-    #[serde(
-        default = "default_canvas_width",
-        skip_serializing_if = "is_default_canvas_width"
-    )]
     pub width: u32,
-    #[serde(
-        default = "default_canvas_height",
-        skip_serializing_if = "is_default_canvas_height"
-    )]
     pub height: u32,
-    #[serde(skip)]
     pub(crate) canvas_from_video: bool,
     pub fps: f64,
-    #[serde(skip)]
     pub(crate) frames: FrameGrid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playhead: Option<f64>,
     pub cues: Vec<Cue>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layers: std::collections::BTreeMap<i32, String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub speakers: std::collections::BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub styles: std::collections::BTreeMap<String, track_tools::CueStyle>,
-    #[serde(skip)]
     pub ass: Option<Arc<AssDocument>>,
-    #[serde(
-        default,
-        skip_serializing_if = "formatting::RenderSettings::is_default"
-    )]
     pub rendering: Arc<formatting::RenderSettings>,
 }
 
@@ -1161,6 +1138,13 @@ impl Project {
                         .iter()
                         .all(|block| { block.mask.as_ref().is_none_or(vector::Mask::valid) }),
                 "Invalid vector geometry for cue {}",
+                cue.id
+            );
+            ensure!(
+                cue.style
+                    .as_ref()
+                    .is_none_or(|name| self.styles.contains_key(name)),
+                "Missing style for cue {}",
                 cue.id
             );
             let layout = &cue.layout;

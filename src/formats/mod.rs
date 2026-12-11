@@ -178,7 +178,7 @@ impl AssSource {
                     }
                 } else if cue.render_layer() == original.render_layer() {
                     cue.layer = original.layer;
-                    cue.source_layer = original.source_layer;
+                    cue.compositing_order = original.compositing_order;
                 }
                 cue.id = id;
                 cue.style.clone_from(&original.style);

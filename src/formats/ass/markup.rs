@@ -27,11 +27,9 @@ pub(super) fn parse(tag: &str, value: &str) -> Option<Change> {
         "i" => Italic(value != "0"),
         "u" => Underline(value != "0"),
         "s" => Strikethrough(value != "0"),
-        "fe" => Encoding(value.parse().ok()?),
         "r" => ResetStyle((!value.is_empty()).then(|| value.to_owned())),
         "an" | "a" => Alignment(ass::alignment(tag, value)?),
         "q" => Wrapping(value.parse().ok()?),
-        "fs" if value.starts_with(['+', '-']) => FontSizeFactor(1.0 + number(value)? / 10.0),
         "org" => Origin(array(value)?),
         "clip" | "iclip" => {
             let inverse = tag == "iclip";
@@ -174,8 +172,6 @@ pub(in crate::formats) fn write(change: &Change, out: &mut String) {
         Italic(value) => write!(out, r"\i{}", u8::from(*value)),
         Underline(value) => write!(out, r"\u{}", u8::from(*value)),
         Strikethrough(value) => write!(out, r"\s{}", u8::from(*value)),
-        FontSizeFactor(factor) => write!(out, r"\fs{:+.6}", (factor - 1.0) * 10.0),
-        Encoding(value) => write!(out, r"\fe{value}"),
         ResetStyle(name) => write!(
             out,
             r"\r{}",

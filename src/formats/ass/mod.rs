@@ -205,6 +205,16 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                     "fade" | "fad" => {
                         fade.get_or_insert((tag, value));
                     }
+                    "fs" if value.starts_with(['+', '-']) => {
+                        if let Some(delta) = number(value) {
+                            cue.set_value(
+                                Property::Size,
+                                start,
+                                cue.sample(Property::Size, start) * (1.0 + delta / 10.0),
+                                false,
+                            );
+                        }
+                    }
                     "fn" => cue.font = value.to_owned(),
                     "b" => cue.bold = value != "0",
                     "i" => cue.italic = value != "0",
@@ -587,9 +597,12 @@ pub(super) fn transform_tracks(
                     .map(|(i, &p)| (p, Value::Scalar(bounds[i] / canvas[i % 2])))
                     .collect()
             }
-            Some(Change::FontSizeFactor(factor)) => vec![(
+            _ if tag == "fs" && arg.starts_with(['+', '-']) => vec![(
                 Property::Size,
-                Value::Scalar(cue.sample(Property::Size, cue.start + start) * factor),
+                Value::Scalar(
+                    cue.sample(Property::Size, cue.start + start)
+                        * (1.0 + number(arg).unwrap_or_default() / 10.0),
+                ),
             )],
             _ => markup::parse_all(tag, arg)
                 .into_iter()
@@ -657,7 +670,7 @@ pub(super) fn transform_tracks(
                 let mid = (a + b) * 0.5;
                 let weight = b.powf(exponent);
                 let error = (mid.powf(exponent) - (a.powf(exponent) + weight) * 0.5).abs();
-                if (b - a) * (end - start) > 0.001 && error > 1.0 / 1024.0 {
+                if mid > a && mid < b && (b - a) * (end - start) > 0.001 && error > 1.0 / 1024.0 {
                     intervals.extend([(mid, b), (a, mid)]);
                 } else {
                     track.set_key(start + (end - start) * b, from.interpolate(target, weight));
@@ -786,7 +799,7 @@ fn write_native_style(
     };
     writeln!(
         out,
-        "Style: {},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},0,0,0,1",
+        "Style: {},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{:.0},{:.0},1",
         name.replace([',', '\n', '\r'], ""),
         cue.font.replace([',', '\n', '\r'], ""),
         cue.sample(Property::Size, 0.0),
@@ -806,6 +819,9 @@ fn write_native_style(
         cue.sample(Property::Outline, 0.0),
         cue.sample(Property::ShadowX, 0.0),
         cue.layout.alignment,
+        cue.layout.margins.unwrap_or_default()[0],
+        cue.layout.margins.unwrap_or_default()[1],
+        cue.layout.margins.unwrap_or_default()[2],
     )?;
     Ok(())
 }
@@ -1389,7 +1405,17 @@ fn encode_cue(
         };
         let actor = cue.layout.actor.replace([',', '\n', '\r'], "");
         let effect = cue.layout.effect.replace([',', '\n', '\r'], "");
-        let style = fallback_styles[usize::from(cue.layout.border_style == 3)];
+        let style = cue
+            .style
+            .as_deref()
+            .filter(|name| {
+                project
+                    .styles
+                    .get(*name)
+                    .is_some_and(|s| s.border_style == cue.layout.border_style)
+                    && !name.contains([',', '\n', '\r'])
+            })
+            .unwrap_or(fallback_styles[usize::from(cue.layout.border_style == 3)]);
         let alignment = if has_alignment_override {
             String::new()
         } else {

@@ -67,10 +67,13 @@ pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>
                         let mut reference = Cue::new(0, 0.0, 1.0, "");
                         ass::apply_style(&mut reference, &row);
                         let margins = ass::margins(&row, |_| None);
-                        styles.insert(
-                            name,
-                            (margins, row.get("Encoding").and_then(|v| v.parse().ok())),
-                        );
+                        styles.insert(name, margins);
+                        reference.layout.margins = Some(margins);
+                        reference.layout.alignment = row
+                            .get("Alignment")
+                            .and_then(|v| v.parse().ok())
+                            .filter(|v| (1..=9).contains(v))
+                            .unwrap_or(2);
                         project
                             .styles
                             .entry(name.to_owned())
@@ -110,7 +113,7 @@ pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>
 
 fn convert_cues(
     project: &mut Project,
-    styles: &BTreeMap<&str, ([f64; 3], Option<u16>)>,
+    styles: &BTreeMap<&str, [f64; 3]>,
     warnings: &mut Vec<&'static str>,
 ) {
     let wrap = project.rendering.wrapping.unwrap_or(0);
@@ -121,7 +124,11 @@ fn convert_cues(
         }
         let automatic = ass::automatic_placement(cue);
         if let Some(event) = &cue.ass_event {
-            let saved = styles.get(event_field(event, "Style").trim());
+            let name = event_field(event, "Style").trim();
+            let saved = styles.get(name);
+            if project.styles.contains_key(name) && cue.shape.is_none() {
+                cue.style = Some(name.to_owned());
+            }
             let margins = ["MarginL", "MarginR", "MarginV"].map(|field| {
                 ass::number(event_field(event, field))
                     .filter(|&v| v != 0.0)
@@ -131,16 +138,10 @@ fn convert_cues(
                             "MarginR" => 1,
                             _ => 2,
                         };
-                        saved.map_or(10.0, |(margins, _)| margins[index])
+                        saved.map_or(10.0, |margins| margins[index])
                     })
             });
             cue.layout.margins = Some(margins);
-            if let Some(encoding) = saved.and_then(|(_, encoding)| *encoding) {
-                cue.layout.formatting.push(FormatChange {
-                    character: 0,
-                    changes: vec![Change::Encoding(encoding)],
-                });
-            }
             if !event.field_changed(cue, AssField::Wrap)
                 && !cue.layout.ass_overrides.iter().any(|block| {
                     block.character == 0 && ass::tags_iter(&block.code).any(|(tag, _)| tag == "q")
@@ -152,6 +153,9 @@ fn convert_cues(
                 cue.layout.wrap_from_project = false;
             }
             cue.layout.automatic_placement = Some(automatic);
+            if let Some(reset) = &mut cue.original_placement {
+                reset.automatic = Some(automatic);
+            }
         }
 
         cue.layout.soft_breaks.extend(
@@ -202,7 +206,7 @@ fn convert_cues(
                     }
                     continue;
                 }
-                if matches!(tag, "p" | "pbo") {
+                if matches!(tag, "p" | "pbo" | "fe") {
                     continue;
                 }
                 if matches!(tag, "pos" | "move" | "fade" | "fad") {
@@ -219,6 +223,42 @@ fn convert_cues(
                             changes.retain(|c| !matches!(c, Change::Property{property:p,..} | Change::Animated{property:p,..} if *p==property));
                             changes.push(Change::Animated { property, track });
                         }
+                    }
+                    continue;
+                }
+                if tag == "fs" && value.starts_with(['+', '-']) {
+                    if !leading && let Some(delta) = ass::number(value) {
+                        let base = changes
+                            .iter()
+                            .rev()
+                            .chain(
+                                cue.layout
+                                    .formatting
+                                    .iter()
+                                    .rev()
+                                    .flat_map(|b| b.changes.iter().rev()),
+                            )
+                            .find_map(|op| match op {
+                                Change::Property {
+                                    property: Property::Size,
+                                    value,
+                                } => Some(value.scalar()),
+                                Change::Animated {
+                                    property: Property::Size,
+                                    track,
+                                } => Some(track.translate(track.sample(0.0), false).scalar()),
+                                Change::ResetStyle(_) | Change::ResetProperty(Property::Size) => {
+                                    Some(cue.sample(Property::Size, cue.start))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| cue.sample(Property::Size, cue.start));
+                        changes.push(Change::Property {
+                            property: Property::Size,
+                            value: crate::model::Value::Scalar(
+                                Property::Size.clamp(base * (1.0 + delta / 10.0)),
+                            ),
+                        });
                     }
                     continue;
                 }

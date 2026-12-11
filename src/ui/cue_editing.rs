@@ -264,7 +264,7 @@ impl Editor {
                                 let layer = editor.document.project.cues.last().unwrap().layer;
                                 cue.id = id;
                                 cue.layer = layer;
-                                cue.source_layer = None;
+                                cue.compositing_order = None;
                                 *editor.document.project.cues.last_mut().unwrap() = cue;
                                 editor.select(id, false, window, cx);
                                 editor.note_change(cx);

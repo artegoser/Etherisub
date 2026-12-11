@@ -207,7 +207,7 @@ impl Project {
     }
 
     fn use_native_layer_order(&mut self, changed: impl Fn(&Cue) -> bool) {
-        if self.cues.iter().all(|cue| cue.source_layer.is_none()) {
+        if self.cues.iter().all(|cue| cue.compositing_order.is_none()) {
             return;
         }
         // Keep authored compositing in untouched parts of a legacy project.
@@ -221,7 +221,7 @@ impl Project {
             if ordered[index].start >= end {
                 if affected {
                     for cue in &mut ordered[start..index] {
-                        cue.source_layer = None;
+                        cue.compositing_order = None;
                     }
                 }
                 (start, end, affected) = (index, f64::NEG_INFINITY, false);
@@ -231,7 +231,7 @@ impl Project {
         }
         if affected {
             for cue in &mut ordered[start..] {
-                cue.source_layer = None;
+                cue.compositing_order = None;
             }
         }
     }
@@ -281,7 +281,7 @@ impl Project {
                     let cue = &mut self.cues[index];
                     let source = cue.render_layer();
                     cue.layer = layer;
-                    cue.source_layer = (source != layer).then_some(source);
+                    cue.compositing_order = (source != layer).then_some(source);
                 }
             }
         }
@@ -320,7 +320,7 @@ mod tests {
         let first = project.add_layer_cue(1.0, 3.0, "One", 0);
         let second = project.add_layer_cue(2.0, 4.0, "Two", 1);
         project.add_layer_cue(5.0, 7.0, "Later", 1);
-        project.cues[1].source_layer = Some(0);
+        project.cues[1].compositing_order = Some(0);
         assert_eq!(project.cue_layer_swap(first, 1, 1.0, 3.0), Some(second));
         assert!(project.place_cue(first, 1, 1.0, 3.0).unwrap());
         assert_eq!(
@@ -369,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_layers_have_no_row_limit_and_keep_source_layers() {
+    fn legacy_layers_have_no_row_limit_and_keep_compositing_orders() {
         let mut project = Project::default();
         for _ in 0..6 {
             project.add(1.0, 4.0, "Overlap");

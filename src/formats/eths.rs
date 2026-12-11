@@ -5,7 +5,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Cue, Project, formatting::RenderSettings, track_tools::CueStyle};
+use crate::model::{
+    Project, document::StoredCue, formatting::RenderSettings, track_tools::CueStyle,
+};
 
 const MAGIC: &[u8; 4] = b"ETHS";
 const VERSION: u16 = 1;
@@ -14,8 +16,8 @@ const VERSION: u16 = 1;
 /// the project. Its envelope contains only the data of the subtitle track.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Subtitles<Cues> {
-    cues: Cues,
+struct Subtitles {
+    cues: Vec<StoredCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layers: BTreeMap<i32, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -35,7 +37,11 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
 pub(super) fn write_native(mut project: Project, out: &mut impl Write) -> Result<()> {
     project.encode_track_percentages();
     let subtitles = Subtitles {
-        cues: &project.cues,
+        cues: project
+            .cues
+            .into_iter()
+            .map(|cue| StoredCue::store(cue, &project.styles))
+            .collect(),
         layers: project.layers.clone(),
         speakers: project.speakers.clone(),
         styles: project.styles.clone(),
@@ -56,11 +62,15 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         .context("Truncated ETHS header")?;
     let version = u16::from_le_bytes(*version);
     ensure!(version == VERSION, "Unsupported ETHS version {version}");
-    let subtitles: Subtitles<Vec<Cue>> =
+    let subtitles: Subtitles =
         ciborium::from_reader(&mut payload).context("Decode Etherisub subtitles")?;
     ensure!(payload.is_empty(), "Trailing data in ETHS file");
     let mut project = Project {
-        cues: subtitles.cues,
+        cues: subtitles
+            .cues
+            .into_iter()
+            .map(|cue| cue.resolve(&subtitles.styles))
+            .collect::<Result<_>>()?,
         layers: subtitles.layers,
         speakers: subtitles.speakers,
         styles: subtitles.styles,
@@ -75,7 +85,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{DEFAULT_CANVAS, Property, Value};
+    use crate::model::{Cue, DEFAULT_CANVAS, Property, Value};
 
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
@@ -103,7 +113,7 @@ mod tests {
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
         assert_eq!(&bytes[..6], b"ETHS\x01\x00");
-        let payload: Subtitles<Vec<Cue>> = ciborium::from_reader(&bytes[6..]).unwrap();
+        let payload: Subtitles = ciborium::from_reader(&bytes[6..]).unwrap();
         assert_eq!(
             payload.cues[0].tracks[&Property::X].keys[0].value,
             Value::Scalar(20.0)
@@ -222,7 +232,7 @@ mod tests {
         let exported = crate::formats::ass_source(&restored).unwrap().text;
         for value in [
             "Style: Styled,",
-            "\\fs+2",
+            "\\fs33.6",
             "\\kf30",
             "\\nMore\\htext",
             "\\clip(2,m 200 200",

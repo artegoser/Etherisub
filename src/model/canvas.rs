@@ -102,6 +102,11 @@ impl Project {
             scale.cue(cue);
         }
         for style in self.styles.values_mut() {
+            if let Some([l, r, v]) = &mut style.margins {
+                *l *= pixels[0];
+                *r *= pixels[0];
+                *v *= pixels[1];
+            }
             for (&property, value) in &mut style.values {
                 scale.property(property, value, true);
             }
@@ -251,7 +256,6 @@ impl CanvasScale {
                     shape,
                     self.ratio_factor / self.factor(Property::ScaleX, text),
                 ),
-                Change::FontSizeFactor(value) => *value *= self.ratio_factor,
                 _ => {}
             }
         }

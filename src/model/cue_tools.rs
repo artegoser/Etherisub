@@ -402,7 +402,7 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
         }],
         Property { property, .. } if is_line_property(*property) => vec![change.clone()],
         Font(_) | FontWeight(_) | Italic(_) | Underline(_) | Strikethrough(_)
-        | FontSizeFactor(_) | Encoding(_) | ResetStyle(Some(_)) => vec![change.clone()],
+        | ResetStyle(Some(_)) => vec![change.clone()],
         _ => Vec::new(),
     }
 }
