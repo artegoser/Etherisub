@@ -1236,6 +1236,23 @@ fn encode_cue(
         });
     let animation = animated.then(|| animation::compile(project, cue)).flatten();
     let dynamic = !preview && animated && animation.is_none();
+    if dynamic && let Some(times) = animation::movement_segments(cue) {
+        let mut segment = cue.clone();
+        for pair in times.windows(2) {
+            segment.start = pair[0];
+            segment.end = pair[1];
+            for property in [Property::X, Property::Y] {
+                let track = segment.track_mut(property);
+                track.keys.clear();
+                track.offset = 0.;
+                for &time in pair {
+                    track.set_key(time - pair[0], Value::Scalar(cue.sample(property, time)));
+                }
+            }
+            encode_cue(project, &segment, out, false, warnings, fallback_styles)?;
+        }
+        return Ok(());
+    }
     let animation = animation.unwrap_or_default();
     // The preview snapshot has already filtered exact cue times.
     let start = event_centiseconds(cue.start, preview, true) as u64;
@@ -1250,6 +1267,22 @@ fn encode_cue(
     let has_clip_override =
         changes().any(|change| matches!(change, Change::RectangleClip { .. } | Change::Mask(_)));
     let has_alignment_override = changes().any(|change| matches!(change, Change::Alignment(_)));
+    let linked = cue.style.as_deref().and_then(|name| {
+        project
+            .styles
+            .get(name)
+            .filter(|s| {
+                s.border_style == cue.layout.border_style && !name.contains([',', '\n', '\r'])
+            })
+            .map(|s| (name, s))
+    });
+    let style = linked.map_or(
+        fallback_styles[usize::from(cue.layout.border_style == 3)],
+        |(name, _)| name,
+    );
+    let inherited = linked
+        .map(|(_, s)| s)
+        .filter(|s| !cue.layout.inverse_clip && s.matches_appearance(cue));
     let automatic = automatic_placement(cue);
     let omit = |tag: &str| automatic && position_tag(tag);
     let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
@@ -1407,18 +1440,9 @@ fn encode_cue(
         };
         let actor = cue.layout.actor.replace([',', '\n', '\r'], "");
         let effect = cue.layout.effect.replace([',', '\n', '\r'], "");
-        let style = cue
-            .style
-            .as_deref()
-            .filter(|name| {
-                project
-                    .styles
-                    .get(*name)
-                    .is_some_and(|s| s.border_style == cue.layout.border_style)
-                    && !name.contains([',', '\n', '\r'])
-            })
-            .unwrap_or(fallback_styles[usize::from(cue.layout.border_style == 3)]);
-        let alignment = if has_alignment_override {
+        let alignment = if has_alignment_override
+            || linked.is_some_and(|(_, s)| s.alignment == cue.layout.alignment)
+        {
             String::new()
         } else {
             format!("\\an{}", cue.layout.alignment)
@@ -1428,13 +1452,19 @@ fn encode_cue(
         } else {
             format!("\\q{}", cue.layout.wrap)
         };
-        let appearance = format!(
-            "{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}",
-            u8::from(cue.bold),
-            u8::from(cue.italic),
-            u8::from(cue.underline),
-            u8::from(cue.strike)
-        );
+        let appearance = if let Some(base) = inherited {
+            let mut tags = String::new();
+            write_style_effects(&mut tags, base);
+            tags
+        } else {
+            format!(
+                "{font}\\b{}\\i{}\\u{}\\s{}\\fs{size:.2}\\bord{border:.2}{effects}{colors}",
+                u8::from(cue.bold),
+                u8::from(cue.italic),
+                u8::from(cue.underline),
+                u8::from(cue.strike)
+            )
+        };
         let text = static_text.as_deref().map_or_else(
             || {
                 std::borrow::Cow::Owned(ass_text(
@@ -1448,10 +1478,12 @@ fn encode_cue(
             },
             std::borrow::Cow::Borrowed,
         );
-        let body = format!(
-            "{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{{alignment}{position}{wrap}{appearance}{}}}{text}",
-            animation.tags
-        );
+        let tags = format!("{alignment}{position}{wrap}{appearance}{}", animation.tags);
+        let mut body = format!("{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},");
+        if !tags.is_empty() {
+            write!(body, "{{{tags}}}")?;
+        }
+        body.push_str(&text);
         if pending
             .as_ref()
             .is_none_or(|(_, previous)| *previous != body)
@@ -1724,6 +1756,28 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 4);
         assert!(lines[2].contains("90 30"), "{}", lines[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn linked_styles_only_need_local_overrides_in_ass() -> Result<()> {
+        let mut project = Project::default();
+        let id = project.add(0., 2., "Hello");
+        let cue = &mut project.cues[0];
+        cue.font = "Serif".into();
+        cue.layout.automatic_placement = Some(true);
+        assert!(project.save_style(id, "Heading", 0.));
+        let mut bytes = vec![];
+        encode(&project, &mut bytes, false)?;
+        let text = std::str::from_utf8(&bytes)?;
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Dialogue:"))
+            .unwrap();
+        assert!(
+            line.contains(",Heading,") && line.ends_with(",,Hello"),
+            "{line}"
+        );
         Ok(())
     }
 

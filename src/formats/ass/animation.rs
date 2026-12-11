@@ -257,6 +257,50 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     Some(result)
 }
 
+/// ASS supports one move per event. Cut a piecewise-linear trajectory at
+/// authored times only when the event clock can represent every cut exactly.
+pub(super) fn movement_segments(cue: &Cue) -> Option<Vec<f64>> {
+    if cue.ass_event.is_some()
+        || !cue.layout.ass_overrides.is_empty()
+        || automatic_placement(cue)
+        || cue.paths().any(|path| path.keys.len() > 1)
+        || cue
+            .layout
+            .formatting
+            .iter()
+            .flat_map(|b| &b.changes)
+            .any(|c| matches!(c, Change::Animated { .. } | Change::Highlight { .. }))
+    {
+        return None;
+    }
+    let mut cuts = vec![cue.start, cue.end];
+    for (&property, track) in &cue.tracks {
+        if track.keys.len() < 2 {
+            continue;
+        }
+        if !matches!(property, Property::X | Property::Y)
+            || track
+                .keys
+                .windows(2)
+                .any(|p| power(&p[0], &p[1]) != Some(1))
+        {
+            return None;
+        }
+        for key in &track.keys {
+            let time = cue.start + key.at;
+            if time > cue.start && time < cue.end {
+                cuts.push(time);
+            }
+        }
+    }
+    if cuts.iter().any(|&t| !close(t * 100., (t * 100.).round())) {
+        return None;
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| close(*a, *b));
+    (cuts.len() > 2).then_some(cuts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +330,23 @@ mod tests {
             opacity.set_key(at, Value::Scalar(value));
         }
         project
+    }
+
+    #[test]
+    fn a_turn_in_the_motion_path_uses_two_moves_instead_of_sampling_frames() -> anyhow::Result<()> {
+        let mut p = Project::default();
+        p.add(0., 2., "Turn");
+        let cue = &mut p.cues[0];
+        let x = cue.track_mut(Property::X);
+        for (t, v) in [(0., 0.25), (1., 0.75), (2., 0.25)] {
+            x.set_key(t, Value::Scalar(v));
+        }
+        let mut bytes = vec![];
+        assert!(encode(&p, &mut bytes, false)?.is_empty());
+        let ass = std::str::from_utf8(&bytes)?;
+        assert_eq!(ass.matches("Dialogue:").count(), 2);
+        assert_eq!(ass.matches(r"\move(").count(), 2);
+        Ok(())
     }
 
     #[test]

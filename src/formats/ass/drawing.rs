@@ -68,7 +68,17 @@ pub(in crate::formats) fn shape_text(shape: &Shape) -> String {
 pub(in crate::formats) fn shape_text_at(shape: &Shape, time: f64, rotated: bool) -> String {
     let geometry = shape.path_at(time);
     // Retain a fractional bit for edges that libass rounds before rotation.
-    let precision = coordinate_bits(&geometry).max(i32::from(rotated));
+    // Native 26.6 fixed-point coordinates already fit the base scale.
+    // Avoid another round of scaling for fractional, axis-aligned shapes.
+    let precision = if geometry
+        .points()
+        .flatten()
+        .all(|v| (v * 64. - (v * 64.).round()).abs() < 1e-8)
+    {
+        i32::from(rotated)
+    } else {
+        6
+    };
     let scale = precision + 1;
     let path = compile(&geometry, 2.0_f64.powi(precision));
     let baseline = if shape.baseline == 0.0 {

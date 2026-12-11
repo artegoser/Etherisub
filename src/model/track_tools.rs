@@ -53,6 +53,18 @@ impl CueStyle {
             .copied()
     }
 
+    pub(crate) fn matches_appearance(&self, cue: &Cue) -> bool {
+        self.font == cue.font
+            && self.emphasis == [cue.bold, cue.italic, cue.underline, cue.strike]
+            && cue.tracks.iter().all(|(&p, t)| {
+                matches!(p, Property::X | Property::Y | Property::Width) || self.inherited(p, t)
+            })
+            && self
+                .values
+                .iter()
+                .all(|(&p, &value)| cue.tracks.contains_key(&p) || p.default_value() == value)
+    }
+
     pub(super) fn valid(&self) -> bool {
         matches!(self.border_style, 1 | 3 | 4)
             && (1..=9).contains(&self.alignment)
