@@ -1,0 +1,389 @@
+//! Editing keyframes independently of the timeline's zoom and scroll state.
+use super::{
+    Editor,
+    formatting::Address,
+    selector::{Choice, Selector},
+};
+use crate::model::{
+    Bezier, Cue, Keyframe, Property, Track,
+    formatting::Change,
+    vector::{AnimatedPath, PathKeyframe},
+};
+use gpui::{Context, IntoElement};
+use std::sync::Arc;
+
+pub(super) enum CopiedKey {
+    Value(Property, Keyframe),
+    Path(PathKeyframe),
+}
+
+impl CopiedKey {
+    fn value(p: Property, t: &Track, index: usize) -> Option<Self> {
+        let mut key = t.keys.get(index)?.clone();
+        key.value = t.translate(key.value, false);
+        Some(Self::Value(p, key))
+    }
+
+    fn at(&self) -> f64 {
+        match self {
+            Self::Value(_, k) => k.at,
+            Self::Path(k) => k.at,
+        }
+    }
+
+    fn paste(&self, cue: &mut Cue, at: f64, inline: Option<&Address>) -> bool {
+        if inline.is_some_and(|address| address.get(cue).is_none()) {
+            return false;
+        }
+        let target = inline
+            .and_then(|address| address.list(cue))
+            .and_then(|(changes, j)| changes.get_mut(j));
+        match self {
+            Self::Value(property, key) => {
+                let track = match target {
+                    Some(Change::Animated { property: p, track }) if property == p => track,
+                    Some(_) => return false,
+                    None => {
+                        if matches!(property, Property::X | Property::Y) {
+                            cue.layout.automatic_placement = Some(false);
+                        }
+                        cue.track_mut(*property)
+                    }
+                };
+                let i = track.set_key(at, track.translate(key.value, true));
+                track.keys[i].curve = key.curve;
+            }
+            Self::Path(key) => {
+                let path = match target {
+                    Some(op) => op.path_mut(),
+                    None => cue.shape.as_mut().map(|s| &mut s.geometry),
+                };
+                let Some(path) = path.filter(|path| path.path.matches_topology(&key.path)) else {
+                    return false;
+                };
+                path.add_key(at);
+                let Some(index) = path.key_at(at) else {
+                    return false;
+                };
+                let dest = &mut Arc::make_mut(&mut path.keys)[index];
+                dest.path = key.path.clone();
+                dest.curve = key.curve;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Reverse,
+    Even,
+    Fit,
+    Align,
+    Copy,
+    Paste,
+}
+
+fn reverse_curve(c: Bezier) -> Bezier {
+    let flip = |[x, y]: [f64; 2]| [1. - x, 1. - y];
+    Bezier {
+        out: flip(c.incoming),
+        incoming: flip(c.out),
+        tangents: c.tangents.map(|[a, b]| [b, a]),
+        hold: c.hold,
+    }
+}
+
+fn retime<T>(
+    keys: &mut [T],
+    action: Action,
+    duration: f64,
+    at: f64,
+    fields: impl Fn(&mut T) -> (&mut f64, &mut Bezier),
+) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    let last = keys.len() - 1;
+    let start = *fields(&mut keys[0]).0;
+    let end = *fields(&mut keys[last]).0;
+    let span = end - start;
+    if last == 0 && action != Action::Align {
+        return false;
+    }
+    if action == Action::Align && at + span > duration + 1e-8 {
+        return false;
+    }
+    if action == Action::Reverse {
+        keys.reverse();
+        let unused = *fields(&mut keys[0]).1;
+        for i in 0..last {
+            let curve = reverse_curve(*fields(&mut keys[i + 1]).1);
+            *fields(&mut keys[i]).1 = curve;
+        }
+        *fields(&mut keys[last]).1 = unused;
+    }
+    for (i, key) in keys.iter_mut().enumerate() {
+        let t = fields(key).0;
+        *t = match action {
+            Action::Align => at + (*t - start),
+            Action::Reverse => start + (end - *t),
+            Action::Even => start + span * i as f64 / last as f64,
+            Action::Fit => duration * ((*t - start) / span),
+            _ => return false,
+        };
+    }
+    true
+}
+
+impl Editor {
+    pub(super) fn copy_keys(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(cue) = self.cue() else {
+            return false;
+        };
+        let property_key = |p, i| {
+            cue.tracks
+                .get(&p)
+                .and_then(|track| CopiedKey::value(p, track, i))
+        };
+        let keys: Vec<_> = if let Some((address, i)) = &self.formatting_editor.inline_key {
+            match address.get(cue) {
+                Some(Change::Animated { property, track }) => {
+                    CopiedKey::value(*property, track, *i)
+                }
+                Some(Change::Graphic(shape)) => shape.keys.get(*i).cloned().map(CopiedKey::Path),
+                Some(Change::Mask(mask)) => mask.keys.get(*i).cloned().map(CopiedKey::Path),
+                _ => None,
+            }
+            .into_iter()
+            .collect()
+        } else if !self.timeline_selection.keys.is_empty() {
+            self.timeline_selection
+                .keys
+                .iter()
+                .filter_map(|k| match k.property {
+                    Some(p) => property_key(p, k.index),
+                    None => cue
+                        .shape
+                        .as_ref()?
+                        .keys
+                        .get(k.index)
+                        .cloned()
+                        .map(CopiedKey::Path),
+                })
+                .collect()
+        } else {
+            self.graph_key(true)
+                .and_then(|i| property_key(self.property, i))
+                .into_iter()
+                .collect()
+        };
+        if keys.is_empty() {
+            return false;
+        }
+        self.copied_inline = self.formatting_editor.inline_key.is_some();
+        self.copied_keys = keys;
+        self.status(format!("Copied {} keyframes", self.copied_keys.len()), cx);
+        true
+    }
+
+    pub(super) fn paste_keys(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(first) = self
+            .copied_keys
+            .iter()
+            .map(CopiedKey::at)
+            .min_by(f64::total_cmp)
+        else {
+            return false;
+        };
+        let Some(mut cue) = self.cue().cloned() else {
+            return false;
+        };
+        let inline = self
+            .formatting_editor
+            .inline_key
+            .as_ref()
+            .map(|(a, _)| a)
+            .or_else(|| {
+                self.formatting_editor
+                    .selected
+                    .as_ref()
+                    .filter(|a| self.copied_inline && a.get(&cue).is_some())
+            });
+        if self.copied_inline && inline.is_none() {
+            self.report("Select a destination text, drawing or mask track", cx);
+            return true;
+        }
+        let start = cue.local(self.playback.time);
+        for key in &self.copied_keys {
+            let t = start + (key.at() - first);
+            if t > cue.end - cue.start + 1e-8 || !key.paste(&mut cue, t, inline) {
+                self.report(
+                    "Keys must fit inside the cue and match the destination track",
+                    cx,
+                );
+                return true;
+            }
+        }
+        if let Some(target) = self.cue_mut() {
+            *target = cue;
+        }
+        self.clear_key_selection();
+        self.note_change(cx);
+        true
+    }
+
+    pub(super) fn track_actions(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let cue = self.cue()?;
+        let inline = self
+            .formatting_editor
+            .inline_key
+            .as_ref()
+            .map(|(a, _)| a.clone());
+        let shape = self
+            .timeline_selection
+            .keys
+            .iter()
+            .any(|k| k.property.is_none());
+        let property = self.property;
+        let name = if inline.is_some() {
+            "Inline keys"
+        } else if shape {
+            "Path keys"
+        } else if cue
+            .tracks
+            .get(&property)
+            .is_some_and(|t| !t.keys.is_empty())
+        {
+            property.label()
+        } else {
+            return None;
+        };
+        let id = cue.id;
+        Some(
+            Selector::new(
+                "track-actions",
+                format!("Edit · {name}"),
+                cx.entity().downgrade(),
+                move |action, editor, window, cx| {
+                    editor.focus.focus(window);
+                    match action {
+                        Action::Copy => {
+                            if !editor.copy_keys(cx) {
+                                editor.status("Select a key to copy", cx);
+                            }
+                            return;
+                        }
+                        Action::Paste => {
+                            if !editor.paste_keys(cx) {
+                                editor.status("Copy keys first", cx);
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                    let time = editor.playback.time;
+                    let Some(cue) = editor.cue_mut().filter(|c| c.id == id) else {
+                        return;
+                    };
+                    let duration = cue.end - cue.start;
+                    let at = cue.local(time);
+                    let edit_track = |track: &mut Track| {
+                        retime(&mut track.keys, action, duration, at, |k| {
+                            (&mut k.at, &mut k.curve)
+                        })
+                    };
+                    let edit_path = |path: &mut AnimatedPath| {
+                        retime(
+                            Arc::make_mut(&mut path.keys).as_mut_slice(),
+                            action,
+                            duration,
+                            at,
+                            |k| (&mut k.at, &mut k.curve),
+                        )
+                    };
+                    let changed = if let Some(address) = &inline {
+                        address
+                            .list(cue)
+                            .and_then(|(ops, j)| ops.get_mut(j))
+                            .is_some_and(|op| match op {
+                                Change::Animated { track, .. } => edit_track(track),
+                                _ => op.path_mut().is_some_and(edit_path),
+                            })
+                    } else if shape {
+                        cue.shape
+                            .as_mut()
+                            .is_some_and(|s| edit_path(&mut s.geometry))
+                    } else {
+                        cue.tracks.get_mut(&property).is_some_and(edit_track)
+                    };
+                    if changed {
+                        editor.clear_key_selection();
+                        editor.note_change(cx);
+                    } else {
+                        editor.status("Check key count and available space in the cue", cx);
+                    }
+                },
+            )
+            .icon("adjustments")
+            .group(
+                "Selection",
+                vec![
+                    Choice::new(Action::Copy, "Copy keys · Ctrl+C"),
+                    Choice::new(Action::Paste, "Paste at playhead · Ctrl+V"),
+                ],
+            )
+            .group(
+                "Whole track",
+                vec![
+                    Choice::new(Action::Reverse, "Reverse"),
+                    Choice::new(Action::Even, "Space evenly"),
+                    Choice::new(Action::Fit, "Fit to cue"),
+                    Choice::new(Action::Align, "Move start to playhead"),
+                ],
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Value;
+    #[test]
+    fn copied_keys_use_the_visible_value_on_tracks_with_different_offsets() {
+        let mut cue = Cue::new(1, 0., 4., "text");
+        let p = Property::Size;
+        let track = cue.track_mut(p);
+        track.offset = 5.;
+        track.set_key(0., Value::Scalar(30.));
+        let copy = CopiedKey::value(p, track, 0).unwrap();
+        track.offset = -4.;
+        assert!(copy.paste(&mut cue, 2., None));
+        assert_eq!(cue.sample(p, 2.), 35.);
+    }
+    #[test]
+    fn reversed_keys_keep_the_original_motion_and_can_be_fitted() {
+        let mut cue = Cue::new(1, 0., 4., "text");
+        let track = cue.track_mut(Property::X);
+        for (t, v) in [(0.5, 0.2), (1., 0.9), (3., 0.6)] {
+            track.set_key(t, Value::Scalar(v));
+        }
+        track.keys[0].curve.tangents = Some([0.3, -0.1]);
+        let before = track.clone();
+        assert!(retime(&mut track.keys, Action::Reverse, 4., 0., |k| (
+            &mut k.at,
+            &mut k.curve
+        )));
+        for i in 0..=20 {
+            let t = 0.5 + i as f64 / 8.;
+            assert!((before.sample(t).scalar() - track.sample(3.5 - t).scalar()).abs() < 1e-6);
+        }
+        assert!(retime(&mut track.keys, Action::Fit, 4., 0., |k| (
+            &mut k.at,
+            &mut k.curve
+        )));
+        assert_eq!(track.keys[0].at, 0.);
+        assert_eq!(track.keys[2].at, 4.);
+    }
+}

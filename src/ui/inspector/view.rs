@@ -285,6 +285,7 @@ impl Editor {
                             ),
                         ),
                     )
+                    .children(self.track_actions(cx))
                     .child(self.properties(cue, &tracks, cx))
                     .children(easing),
             )

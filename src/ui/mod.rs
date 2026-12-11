@@ -14,6 +14,7 @@ mod formatting;
 mod inline_text;
 mod inspector;
 mod inspector_font;
+mod key_tools;
 mod keyframes;
 mod layers;
 mod media_workflows;
@@ -219,6 +220,8 @@ struct Editor {
     layer_edit: Option<layers::LayerEdit>,
     property: Property,
     key: Option<usize>,
+    copied_keys: Vec<key_tools::CopiedKey>,
+    copied_inline: bool,
     auto_key: bool,
     tab: Tab,
     wheel_scroll: scrolling::WheelScroll,
@@ -345,6 +348,8 @@ impl Editor {
             layer_edit: None,
             property: Property::X,
             key: None,
+            copied_keys: Vec::new(),
+            copied_inline: false,
             auto_key: false,
             tab: Tab::Timeline,
             wheel_scroll: Default::default(),

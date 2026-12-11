@@ -170,6 +170,18 @@ impl Editor {
                 cx.stop_propagation();
                 return;
             }
+            if self.tab == Tab::Timeline && self.focus.is_focused(window) && !event.is_held {
+                let handled = match key.key.as_str() {
+                    "c" => self.copy_keys(cx),
+                    "v" => self.paste_keys(cx),
+                    _ => false,
+                };
+                if handled {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    return;
+                }
+            }
             match key.key.as_str() {
                 "n" => self.confirm_new_project(window, cx),
                 "m" if key.modifiers.shift
