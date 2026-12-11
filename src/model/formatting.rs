@@ -32,12 +32,6 @@ pub enum Change {
     ResetStyle(Option<String>),
     Alignment(u8),
     Wrapping(u8),
-    Position([f64; 2]),
-    Motion {
-        start: [f64; 2],
-        end: [f64; 2],
-        interval: Option<[f64; 2]>,
-    },
     Origin([f64; 2]),
     RectangleClip {
         bounds: [f64; 4],
@@ -45,18 +39,10 @@ pub enum Change {
     },
     Mask(Mask),
     Graphic(Shape),
-    Fade {
-        enter: f64,
-        exit: f64,
-    },
-    OpacityEnvelope {
-        values: [f64; 3],
-        times: [f64; 4],
-    },
-    Transition {
-        interval: Option<[f64; 2]>,
-        exponent: f64,
-        target: Vec<Change>,
+    /// A property track starting at this text boundary.
+    Animated {
+        property: Property,
+        track: super::Track,
     },
     Highlight {
         mode: Highlight,
@@ -79,46 +65,6 @@ impl super::Cue {
     }
 }
 
-impl Change {
-    pub fn position_at(&self, local: f64, duration: f64) -> Option<[f64; 2]> {
-        match self {
-            Self::Position(point) => Some(*point),
-            Self::Motion {
-                start,
-                end,
-                interval,
-            } => {
-                let [from, to] = interval.unwrap_or([0.0, duration]);
-                let t = if to > from {
-                    ((local - from) / (to - from)).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                Some(std::array::from_fn(|axis| {
-                    start[axis] + (end[axis] - start[axis]) * t
-                }))
-            }
-            _ => None,
-        }
-    }
-
-    pub fn translate_position(&mut self, delta: [f64; 2]) {
-        let shift = |point: &mut [f64; 2]| {
-            for (value, delta) in point.iter_mut().zip(delta) {
-                *value += delta;
-            }
-        };
-        match self {
-            Self::Position(point) => shift(point),
-            Self::Motion { start, end, .. } => {
-                shift(start);
-                shift(end);
-            }
-            _ => {}
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Highlight {
@@ -126,22 +72,6 @@ pub enum Highlight {
     Sweep,
     Outline,
     Offset,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MotionEffect {
-    Marquee {
-        step_time: f64,
-        left_to_right: bool,
-        edge_fade: f64,
-    },
-    Scroll {
-        region: [f64; 2],
-        step_time: f64,
-        down: bool,
-        edge_fade: f64,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -88,7 +88,6 @@ pub(in crate::ui) struct MoveDrag {
     edge: i32,
     wrap_center: f64,
     clipped_shape: Option<Cue>,
-    position_effect: Option<(usize, usize, crate::model::formatting::Change)>,
 }
 
 struct SnapGrid {
@@ -338,7 +337,9 @@ impl Editor {
                     ColorSample::Property(property) => {
                         self.inspector.use_color_sample(property, color, window, cx)
                     }
-                    ColorSample::Effect(address) => address.set_color(color, self, cx),
+                    ColorSample::Inline(address, index) => {
+                        address.set_color(index, color, self, cx)
+                    }
                 }
                 cx.notify();
             }
@@ -512,28 +513,6 @@ impl Editor {
         cx: &App,
     ) {
         let Some(cue) = self.cue() else { return };
-        let position_effect = if edge == 0 {
-            cue.layout
-                .formatting
-                .iter()
-                .enumerate()
-                .find_map(|(block, markup)| {
-                    markup
-                        .changes
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, change)| {
-                            matches!(
-                                change,
-                                crate::model::formatting::Change::Position(_)
-                                    | crate::model::formatting::Change::Motion { .. }
-                            )
-                            .then(|| (block, index, change.clone()))
-                        })
-                })
-        } else {
-            None
-        };
         let clipped_shape = (edge == 0
             && ass_drawing::is_drawing(cue)
             && (ass_drawing::clip_inverse(cue).is_some()
@@ -558,7 +537,7 @@ impl Editor {
             x: cue.sample(Property::X, self.property_edit_time(Property::X)),
             y: cue.sample(Property::Y, self.property_edit_time(Property::Y)),
             position_tracks: [Property::X, Property::Y].map(|property| {
-                (edge == 0 && position_effect.is_none())
+                (edge == 0)
                     .then(|| cue.tracks.get(&property).cloned())
                     .flatten()
             }),
@@ -566,7 +545,6 @@ impl Editor {
             edge,
             wrap_center: cue.wrap_center(self.property_edit_time(Property::Width)),
             clipped_shape,
-            position_effect,
         }));
     }
 
@@ -649,39 +627,29 @@ impl Editor {
             if crate::formats::automatic_placement(cue) {
                 cue.layout.automatic_placement = Some(false);
             }
-            let canvas = [
-                f64::from(self.document.project.width),
-                f64::from(self.document.project.height),
+            let movement = [
+                (Property::X, x_time, drag.x, dx, delta.x != previous.x),
+                (Property::Y, y_time, drag.y, dy, delta.y != previous.y),
             ];
-            if drag.position_effect.is_none() {
-                let movement = [
-                    (Property::X, x_time, drag.x, dx, delta.x != previous.x),
-                    (Property::Y, y_time, drag.y, dy, delta.y != previous.y),
-                ];
-                for ((property, at, origin, offset, changed), initial) in
-                    movement.into_iter().zip(&drag.position_tracks)
-                {
-                    if !changed {
-                        continue;
-                    }
-                    if offset != 0.0 {
-                        cue.move_property(property, at, origin + offset, auto_key);
-                    } else if let Some(track) = initial {
-                        cue.tracks.insert(property, track.clone());
-                    } else {
-                        cue.tracks.remove(&property);
-                    }
+            for ((property, at, origin, offset, changed), initial) in
+                movement.into_iter().zip(&drag.position_tracks)
+            {
+                if !changed {
+                    continue;
+                }
+                if offset != 0.0 {
+                    cue.move_property(property, at, origin + offset, auto_key);
+                } else if let Some(track) = initial {
+                    cue.tracks.insert(property, track.clone());
+                } else {
+                    cue.tracks.remove(&property);
                 }
             }
             if let Some(initial) = &drag.clipped_shape {
-                let shift = if drag.position_effect.is_some() {
-                    [dx, dy]
-                } else {
-                    [
-                        cue.sample(Property::X, x_time) - drag.x,
-                        cue.sample(Property::Y, y_time) - drag.y,
-                    ]
-                };
+                let shift = [
+                    cue.sample(Property::X, x_time) - drag.x,
+                    cue.sample(Property::Y, y_time) - drag.y,
+                ];
                 vector_preview::translate_clipping(
                     cue,
                     initial,
@@ -693,16 +661,6 @@ impl Editor {
                     time,
                     auto_key,
                 );
-            }
-            if let Some((block, index, initial)) = &drag.position_effect
-                && let Some(change) = cue
-                    .layout
-                    .formatting
-                    .get_mut(*block)
-                    .and_then(|block| block.changes.get_mut(*index))
-            {
-                *change = initial.clone();
-                change.translate_position([dx * canvas[0], dy * canvas[1]]);
             }
         } else {
             cue.resize_wrap(
@@ -777,7 +735,6 @@ mod tests {
             edge: 0,
             wrap_center: 0.5,
             clipped_shape: None,
-            position_effect: None,
         };
         assert_eq!(drag.delta(drag.start, true), at(0.0, 0.0));
         assert_eq!(drag.delta(at(60.0, 60.0), true), at(50.0, 0.0));

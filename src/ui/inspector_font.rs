@@ -10,7 +10,7 @@ use gpui_component::{IndexPath, Sizable};
 use crate::formats::ass::inline::{self, Emphasis};
 use crate::model::{Project, formatting::FontResource};
 
-use super::selector::{Choice, SelectorTrigger};
+use super::selector::SelectorTrigger;
 use super::settings::Settings;
 use super::unsaved::{modal_backdrop, modal_panel};
 use super::{Editor, palette};
@@ -39,10 +39,6 @@ struct FontConfirmation {
 impl FontPicker {
     pub(super) fn confirming(&self) -> bool {
         self.confirmation.is_some()
-    }
-
-    pub(super) fn families<'a>(&'a self, cx: &'a App) -> &'a [SharedString] {
-        &self.list.read(cx).delegate().families
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
@@ -198,7 +194,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn choose_font(
+    fn choose_font(
         &mut self,
         row: FontRow,
         window: &mut Window,
@@ -421,7 +417,7 @@ impl ListDelegate for Fonts {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct FontRow {
+struct FontRow {
     pub family: SharedString,
     label: SharedString,
     system: bool,
@@ -443,19 +439,9 @@ impl FontRow {
             ..Self::system(family)
         }
     }
-
-    pub fn choice(self) -> Choice<Self> {
-        let display = font_title(&self.family).to_owned();
-        let label = self.label.clone();
-        Choice::new(self, label).display(display)
-    }
 }
 
-pub(super) fn font_rows(
-    project: &Project,
-    families: &[SharedString],
-    workflow: bool,
-) -> Vec<FontRow> {
+fn font_rows(project: &Project, families: &[SharedString], workflow: bool) -> Vec<FontRow> {
     let embedded = embedded_rows(project, workflow);
     if workflow {
         embedded

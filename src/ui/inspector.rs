@@ -138,11 +138,11 @@ enum InspectorTab {
     Caption,
     Style,
     Layout,
-    Effects,
+    Animation,
 }
 
 impl InspectorTab {
-    const ALL: [Self; 4] = [Self::Caption, Self::Style, Self::Layout, Self::Effects];
+    const ALL: [Self; 4] = [Self::Caption, Self::Style, Self::Layout, Self::Animation];
 
     fn label(self, vector: bool) -> &'static str {
         match self {
@@ -151,7 +151,7 @@ impl InspectorTab {
             Self::Caption => "Caption",
             Self::Style => "Style",
             Self::Layout => "Layout",
-            Self::Effects => "Effects",
+            Self::Animation => "Animation",
         }
     }
 }
@@ -623,7 +623,7 @@ impl Editor {
     ) {
         if self.inspector.tab != tab {
             self.color_sample = None;
-            if matches!(tab, InspectorTab::Effects | InspectorTab::Layout) {
+            if matches!(tab, InspectorTab::Animation | InspectorTab::Layout) {
                 self.remember_formatting_position(window, cx);
                 self.deselect_subtitle_text(window, cx);
             }
@@ -1046,29 +1046,24 @@ impl Editor {
                                 },
                             )),
                         )
-                        .when(!matches!(property, Property::X | Property::Y), |actions| {
-                            actions.child(
-                                Button::new(("show-curve", property as usize))
-                                    .small()
-                                    .ghost()
-                                    .w(px(KEY_BUTTON_WIDTH))
-                                    .px(px(0.0))
-                                    .when(active, |button| button.selected(true))
-                                    .icon(icon("chart-line").text_color(rgb(if active {
-                                        p.accent_text()
-                                    } else {
-                                        p.muted
-                                    })))
-                                    .tooltip(format!(
-                                        "Show {} curve",
-                                        property.label().to_lowercase()
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.focus.focus(window);
-                                        this.choose_property(property, cx);
-                                    })),
-                            )
-                        }),
+                        .child(
+                            Button::new(("show-curve", property as usize))
+                                .small()
+                                .ghost()
+                                .w(px(KEY_BUTTON_WIDTH))
+                                .px(px(0.0))
+                                .when(active, |button| button.selected(true))
+                                .icon(icon("chart-line").text_color(rgb(if active {
+                                    p.accent_text()
+                                } else {
+                                    p.muted
+                                })))
+                                .tooltip(format!("Show {} curve", property.label().to_lowercase()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus.focus(window);
+                                    this.choose_property(property, cx);
+                                })),
+                        ),
                 )
             })
     }

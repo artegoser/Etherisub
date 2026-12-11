@@ -141,10 +141,10 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                     mask: None,
                 });
             }
-            if !content.is_empty() {
-                continue;
-            }
             for (tag, value) in tags_iter(tags) {
+                if !content.is_empty() && !matches!(tag, "pos" | "move" | "fad" | "fade") {
+                    continue;
+                }
                 match tag {
                     "pos" | "move" => {
                         let args: Vec<_> = arguments(value).filter_map(number).collect();
@@ -154,7 +154,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                             cue.set_value(Property::Y, start, args[1] / height, false);
                         }
                         if tag == "move" && matches!(args.len(), 4 | 6) {
-                            let (a, b) = if args.len() == 6 {
+                            let (a, b) = if args.len() == 6 && (args[4] != 0.0 || args[5] != 0.0) {
                                 (args[4] / 1000.0, args[5] / 1000.0)
                             } else {
                                 (0.0, end - start)
@@ -194,7 +194,23 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                             }
                         }
                     }
-                    "t" => animate(cue, value, &mut warnings),
+                    "t" => {
+                        for (property, track) in
+                            transform_tracks(cue, value, [width, height], &[], &mut warnings)
+                        {
+                            cue.tracks.insert(property, track);
+                        }
+                    }
+                    "fade" => {
+                        if let Some([a, b, c, t1, t2, t3, t4]) = markup::array(value) {
+                            let base = cue.sample(Property::Opacity, start);
+                            let track = cue.track_mut(Property::Opacity);
+                            for (at, alpha) in [(t1, a), (t2, b), (t3, b), (t4, c)] {
+                                let opacity = base * (1.0 - alpha.clamp(0.0, 255.0) / 255.0);
+                                track.set_key((at / 1000.0).max(0.0), Value::Scalar(opacity));
+                            }
+                        }
+                    }
                     "fad" => {
                         if let [Some(a), Some(b)] =
                             arguments(value).map(number).collect::<Vec<_>>().as_slice()
@@ -516,14 +532,22 @@ pub(super) fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
     Some(vec![(pair.0, Value::Scalar(pair.0.clamp(pair.1)))])
 }
 
-fn animate(cue: &mut Cue, value: &str, warnings: &mut Vec<&'static str>) {
-    let value = value
+pub(super) fn transform_tracks(
+    cue: &Cue,
+    value: &str,
+    canvas: [f64; 2],
+    inline: &[Change],
+    warnings: &mut Vec<&'static str>,
+) -> Vec<(Property, crate::model::Track)> {
+    let Some(value) = value
         .trim()
         .strip_prefix('(')
         .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(value);
+    else {
+        return Vec::new();
+    };
     let Some(index) = value.find('\\') else {
-        return;
+        return Vec::new();
     };
     let params: Vec<_> = value[..index]
         .trim_end_matches(',')
@@ -537,36 +561,82 @@ fn animate(cue: &mut Cue, value: &str, warnings: &mut Vec<&'static str>) {
         [power] => (0.0, duration, *power),
         _ => (0.0, duration, 1.0),
     };
+    let end = if end == 0.0 { duration } else { end };
     if start < 0.0 || end <= start {
-        return;
+        return Vec::new();
     }
+    let mut tracks = Vec::new();
     for (tag, arg) in tags_iter(&value[index..]) {
-        if let Some(properties) = values(tag, arg) {
-            for (property, value) in properties {
-                let from = cue.value(property, cue.start + start);
-                let track = cue.track_mut(property);
-                track.set_key(start, from);
-                let pieces = if power > 0.0 && power != 1.0 { 12 } else { 1 };
-                for i in 1..=pieces {
-                    let progress = f64::from(i) / f64::from(pieces);
-                    let weight = if pieces == 1 {
-                        progress
-                    } else {
-                        progress.powf(power)
-                    };
-                    track.set_key(
-                        start + (end - start) * progress,
-                        from.interpolate(value, weight),
-                    );
-                }
+        let properties = match markup::parse(tag, arg) {
+            Some(Change::RectangleClip { bounds, inverse })
+                if inverse == cue.layout.inverse_clip =>
+            {
+                Property::CLIP
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| (p, Value::Scalar(bounds[i] / canvas[i % 2])))
+                    .collect()
             }
-        } else {
-            note(
-                warnings,
-                "Some animation targets are editable in ASS source",
-            );
+            Some(Change::FontSizeFactor(factor)) => vec![(
+                Property::Size,
+                Value::Scalar(cue.sample(Property::Size, cue.start + start) * factor),
+            )],
+            _ => markup::parse_all(tag, arg)
+                .into_iter()
+                .filter_map(|c| match c {
+                    Change::Property { property, value } => Some((property, value)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        };
+        if properties.is_empty() {
+            note(warnings, "An unsupported ASS transform target was omitted");
+        }
+        for (property, value) in properties {
+            let previous = inline.iter().rev().find_map(|change| match change {
+                Change::Property { property: p, value } if *p == property => {
+                    Some(crate::model::Track {
+                        value: *value,
+                        keys: Vec::new(),
+                        offset: 0.0,
+                    })
+                }
+                Change::Animated { property: p, track } if *p == property => Some(track.clone()),
+                _ => None,
+            });
+            let mut track = previous
+                .or_else(|| cue.tracks.get(&property).cloned())
+                .unwrap_or_else(|| crate::model::Track {
+                    value: if property.is_color() {
+                        property.default_value()
+                    } else {
+                        Value::Scalar(cue.sample(property, cue.start + start))
+                    },
+                    offset: 0.0,
+                    keys: Vec::new(),
+                });
+            let from = track.sample(start);
+            let target = track.translate(value, true);
+            let first = track.set_key(start, from);
+            if matches!(power, 2.0 | 3.0) && end - start >= 0.00001 {
+                track.set_key(end, target);
+                let curve = &mut track.keys[first].curve;
+                curve.out = [1.0 / 3.0, 0.0];
+                curve.incoming = [2.0 / 3.0, if power == 2.0 { 1.0 / 3.0 } else { 0.0 }];
+                curve.tangents = None;
+                tracks.push((property, track));
+                continue;
+            }
+            let pieces = if power > 0.0 && power != 1.0 { 12 } else { 1 };
+            for i in 1..=pieces {
+                let t = f64::from(i) / f64::from(pieces);
+                let weight = if pieces == 1 { t } else { t.powf(power) };
+                track.set_key(start + (end - start) * t, from.interpolate(target, weight));
+            }
+            tracks.push((property, track));
         }
     }
+    tracks
 }
 
 pub fn encode(project: &Project, out: &mut impl Write, preview: bool) -> Result<Vec<&'static str>> {
@@ -1107,7 +1177,8 @@ fn encode_cue(
     fallback_styles: [&str; 2],
 ) -> Result<()> {
     let animated_path = cue.paths().any(|shape| !shape.keys.is_empty());
-    let animated = cue.paths().any(|shape| shape.keys.len() > 1)
+    let animated = cue.layout.formatting.iter().flat_map(|block| &block.changes)
+        .any(|change| matches!(change,Change::Animated{track,..} if !animation::inline_supported(track))) || cue.paths().any(|shape| shape.keys.len() > 1)
         || cue.tracks.iter().any(|(property, track)| {
             track.keys.len() > 1
                 && cue
@@ -1127,8 +1198,6 @@ fn encode_cue(
             .iter()
             .flat_map(|block| &block.changes)
     };
-    let has_position_override =
-        changes().any(|change| matches!(change, Change::Position(_) | Change::Motion { .. }));
     let has_origin_override = changes().any(|change| matches!(change, Change::Origin(_)));
     let has_clip_override =
         changes().any(|change| matches!(change, Change::RectangleClip { .. } | Change::Mask(_)));
@@ -1136,7 +1205,7 @@ fn encode_cue(
     let automatic = automatic_placement(cue);
     let omit = |tag: &str| automatic && position_tag(tag);
     let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
-    let timed = dynamic && changes().any(markup::needs_retiming);
+    let timed = dynamic && changes().any(|change| matches!(change, Change::Animated { .. }));
     let static_text = (!animated_path && !restores_cue_style && !timed)
         .then(|| ass_text(project, cue, omit, "", None, ""));
     if cue.text.contains(['{', '}'])
@@ -1267,7 +1336,7 @@ fn encode_cue(
         let y = value(Property::Y) * f64::from(project.height);
         let position = if let Some(movement) = &animation.position {
             movement.clone()
-        } else if automatic || has_position_override {
+        } else if automatic {
             String::new()
         } else {
             format!("\\pos({x:.6},{y:.6})")
@@ -1283,10 +1352,7 @@ fn encode_cue(
             format!("\\fn{font}")
         };
         let actor = cue.layout.actor.replace([',', '\n', '\r'], "");
-        let effect = cue.layout.motion.as_ref().map_or_else(
-            || cue.layout.effect.replace([',', '\n', '\r'], ""),
-            markup::effect,
-        );
+        let effect = cue.layout.effect.replace([',', '\n', '\r'], "");
         let style = fallback_styles[usize::from(cue.layout.border_style == 3)];
         let alignment = if has_alignment_override {
             String::new()
@@ -1390,8 +1456,14 @@ fn ass_body(
                 output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
                 output.push_str(r"{\p0}");
             } else {
-                if let Some(local) = sample {
-                    markup::write_sample(change, &mut code, local, cue.end - cue.start);
+                if let (Some(local), Change::Animated { property, track }) = (sample, change) {
+                    markup::write(
+                        &Change::Property {
+                            property: *property,
+                            value: track.translate(track.sample(local), false),
+                        },
+                        &mut code,
+                    );
                 } else {
                     markup::write(change, &mut code);
                 }
@@ -1528,72 +1600,6 @@ mod tests {
     use crate::model::formatting::FormatChange;
 
     #[test]
-    fn sampled_dialogues_keep_motion_fades_and_transitions_on_the_cue_clock() -> Result<()> {
-        let mut project = Project {
-            width: 640,
-            height: 360,
-            fps: 10.0,
-            ..Project::default()
-        };
-        project.add(1.0, 3.0, "Motion");
-        let cue = &mut project.cues[0];
-        cue.set_value(Property::Outline, 3.0, 4.0, true);
-        cue.layout.formatting.push(FormatChange {
-            character: 0,
-            changes: vec![
-                Change::Motion {
-                    start: [120.0, 180.0],
-                    end: [520.0, 180.0],
-                    interval: None,
-                },
-                Change::Fade {
-                    enter: 0.6,
-                    exit: 0.6,
-                },
-                Change::Transition {
-                    interval: Some([0.2, 1.4]),
-                    exponent: 2.0,
-                    target: vec![Change::Property {
-                        property: Property::Size,
-                        value: crate::model::Value::Scalar(72.0),
-                    }],
-                },
-            ],
-        });
-        let mut output = Vec::new();
-        encode(&project, &mut output, false)?;
-        let text = std::str::from_utf8(&output)?;
-        let middle = text
-            .lines()
-            .filter(|line| line.starts_with("Dialogue:"))
-            .nth(10)
-            .unwrap();
-        assert!(middle.contains(r"\pos(320,180)"), "{middle}");
-        assert!(
-            middle.contains(r"\fade(255,0,255,-1000,-400,400,1000)"),
-            "{middle}"
-        );
-        assert!(middle.contains(r"\t(-800,400,2,\fs72)"), "{middle}");
-        let (exported, _) = decode(text)?;
-        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
-            return Ok(());
-        };
-        for time in [1.3, 2.0, 2.4, 2.7] {
-            renderer.render(&crate::libass::snapshot(&project, time), time, (640, 360))?;
-            let expected = renderer.take_overlay().unwrap();
-            renderer.render(&exported, time, (640, 360))?;
-            let actual = renderer.take_overlay().unwrap();
-            assert_eq!(
-                (actual.x, actual.y, actual.width, actual.height),
-                (expected.x, expected.y, expected.width, expected.height),
-                "at {time}"
-            );
-            assert!(actual.bgra == expected.bgra, "pixels at {time}");
-        }
-        Ok(())
-    }
-
-    #[test]
     fn inline_graphic_keys_are_sampled_in_preview_and_ass() -> Result<()> {
         use crate::model::vector::{Kind, Shape};
         let mut project = Project {
@@ -1621,39 +1627,6 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 4);
         assert!(lines[2].contains("90 30"), "{}", lines[2]);
-        Ok(())
-    }
-
-    #[test]
-    fn native_motion_replaces_static_position_in_preview_and_export() -> Result<()> {
-        let mut project = Project {
-            width: 640,
-            height: 360,
-            ..Project::default()
-        };
-        project.add(1.0, 3.0, "Motion");
-        project.cues[0].layout.formatting.push(FormatChange {
-            character: 0,
-            changes: vec![Change::Motion {
-                start: [40.0, 90.0],
-                end: [400.0, 90.0],
-                interval: Some([0.0, 2.0]),
-            }],
-        });
-        assert_eq!(
-            project.cues[0].canvas_position(2.0, [640.0, 360.0]),
-            [220.0, 90.0]
-        );
-        let Ok(mut renderer) = crate::libass::Renderer::new(&[]) else {
-            return Ok(());
-        };
-        let x_at = |renderer: &mut crate::libass::Renderer, time| {
-            renderer
-                .render(&crate::libass::snapshot(&project, time), time, (640, 360))
-                .unwrap();
-            renderer.overlay().unwrap().x
-        };
-        assert!(x_at(&mut renderer, 2.5) > x_at(&mut renderer, 1.5) + 100);
         Ok(())
     }
 

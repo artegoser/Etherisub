@@ -160,6 +160,19 @@ impl Project {
         for block in &mut right.layout.formatting {
             block.character = block.character.saturating_sub(right_start);
         }
+        for (part, right_side) in [(&mut left, false), (&mut right, true)] {
+            for change in part
+                .layout
+                .formatting
+                .iter_mut()
+                .flat_map(|block| &mut block.changes)
+            {
+                if let Change::Animated { property, track } = change {
+                    let (a, b) = split_track(track, time - cue.start, *property)?;
+                    *track = if right_side { b } else { a };
+                }
+            }
+        }
         left.layout.soft_breaks.retain(|&at| at < left_end);
         right.layout.soft_breaks = right
             .layout
@@ -198,7 +211,6 @@ impl Project {
 fn append_styled_text(merged: &mut Cue, cue: &Cue) {
     let start = merged.text.chars().count() + 1;
     let offset = cue.start - merged.start;
-    let duration = cue.end - cue.start;
     merged.text.push('\n');
     merged.text.push_str(&cue.text);
     merged
@@ -229,7 +241,7 @@ fn append_styled_text(merged: &mut Cue, cue: &Cue) {
         let changes: Vec<_> = block
             .changes
             .iter()
-            .flat_map(|change| merge_text_change(change, &appearance, offset, duration))
+            .flat_map(|change| merge_text_change(change, &appearance, offset))
             .collect();
         if !changes.is_empty() {
             merged.layout.formatting.push(FormatChange {
@@ -303,12 +315,7 @@ fn line_appearance(cue: &Cue) -> Vec<Change> {
     changes
 }
 
-fn merge_text_change(
-    change: &Change,
-    appearance: &[Change],
-    offset: f64,
-    duration: f64,
-) -> Vec<Change> {
+fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec<Change> {
     use Change::*;
 
     let is_line_property = |property| {
@@ -331,29 +338,15 @@ fn merge_text_change(
             .cloned()
             .collect(),
         Font(font) if font.is_empty() => appearance.iter().take(1).cloned().collect(),
-        Transition {
-            interval,
-            exponent,
-            target,
-        } => {
-            let target: Vec<_> = target
-                .iter()
-                .flat_map(|change| merge_text_change(change, appearance, offset, duration))
-                .collect();
-            if target.is_empty() {
-                Vec::new()
-            } else {
-                let interval = Some(
-                    interval
-                        .unwrap_or([0.0, duration])
-                        .map(|time| time + offset),
-                );
-                vec![Transition {
-                    interval,
-                    exponent: *exponent,
-                    target,
-                }]
+        Animated { property, track } if is_line_property(*property) => {
+            let mut track = track.clone();
+            for key in &mut track.keys {
+                key.at += offset;
             }
+            vec![Animated {
+                property: *property,
+                track,
+            }]
         }
         Highlight {
             mode: super::formatting::Highlight::Offset,
@@ -494,13 +487,14 @@ mod tests {
             character: 1,
             changes: vec![
                 Change::ResetStyle(None),
-                Change::Transition {
-                    interval: None,
-                    exponent: 1.0,
-                    target: vec![Change::Property {
-                        property: Property::Size,
-                        value: Value::Scalar(72.0),
-                    }],
+                Change::Animated {
+                    property: Property::Size,
+                    track: {
+                        let mut track = cue.tracks[&Property::Size].clone();
+                        track.set_key(0.0, Value::Scalar(69.0));
+                        track.set_key(2.0, Value::Scalar(72.0));
+                        track
+                    },
                 },
             ],
         });
@@ -538,10 +532,7 @@ mod tests {
         assert!(reset.changes.contains(&Change::Font("Serif".into())));
         assert!(reset.changes.iter().any(|change| matches!(
             change,
-            Change::Transition {
-                interval: Some([2.0, 4.0]),
-                ..
-            }
+            Change::Animated {track,..} if track.keys[0].at == 2.0 && track.keys[1].at == 4.0
         )));
 
         let path = tempfile::Builder::new()

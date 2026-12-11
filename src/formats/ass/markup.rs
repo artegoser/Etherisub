@@ -1,62 +1,12 @@
 use std::fmt::Write as _;
 
-use super::{self as ass, arguments, number, tags_iter};
+use super::{self as ass, arguments, number};
 use crate::model::{
     Property, Value,
-    formatting::{Change, Highlight, MotionEffect},
+    formatting::{Change, Highlight},
 };
 
-pub(in crate::formats) fn motion(effect: &str) -> Option<MotionEffect> {
-    let mut fields = effect.split(';');
-    let name = fields.next()?.trim();
-    let mut number_at = || number(fields.next()?);
-    if name.eq_ignore_ascii_case("banner") {
-        Some(MotionEffect::Marquee {
-            step_time: number_at()? / 1000.0,
-            left_to_right: number_at().unwrap_or_default() != 0.0,
-            edge_fade: number_at().unwrap_or_default(),
-        })
-    } else if name.eq_ignore_ascii_case("scroll up") || name.eq_ignore_ascii_case("scroll down") {
-        Some(MotionEffect::Scroll {
-            region: [number_at()?, number_at()?],
-            step_time: number_at()? / 1000.0,
-            down: name.eq_ignore_ascii_case("scroll down"),
-            edge_fade: number_at().unwrap_or_default(),
-        })
-    } else {
-        None
-    }
-}
-
-pub(in crate::formats) fn effect(motion: &MotionEffect) -> String {
-    match motion {
-        MotionEffect::Marquee {
-            step_time,
-            left_to_right,
-            edge_fade,
-        } => {
-            format!(
-                "Banner;{};{};{edge_fade}",
-                (step_time * 1000.0).round(),
-                u8::from(*left_to_right)
-            )
-        }
-        MotionEffect::Scroll {
-            region: [top, bottom],
-            step_time,
-            down,
-            edge_fade,
-        } => {
-            let direction = if *down { "down" } else { "up" };
-            format!(
-                "Scroll {direction};{top};{bottom};{};{edge_fade}",
-                (step_time * 1000.0).round()
-            )
-        }
-    }
-}
-
-fn array<const N: usize>(value: &str) -> Option<[f64; N]> {
+pub(super) fn array<const N: usize>(value: &str) -> Option<[f64; N]> {
     arguments(value)
         .map(number)
         .collect::<Option<Vec<_>>>()?
@@ -64,7 +14,7 @@ fn array<const N: usize>(value: &str) -> Option<[f64; N]> {
         .ok()
 }
 
-pub(in crate::formats) fn parse(tag: &str, value: &str, depth: u8) -> Option<Change> {
+pub(super) fn parse(tag: &str, value: &str) -> Option<Change> {
     use Change::*;
     let value = value.trim();
     let result = match tag {
@@ -82,21 +32,7 @@ pub(in crate::formats) fn parse(tag: &str, value: &str, depth: u8) -> Option<Cha
         "an" | "a" => Alignment(ass::alignment(tag, value)?),
         "q" => Wrapping(value.parse().ok()?),
         "fs" if value.starts_with(['+', '-']) => FontSizeFactor(1.0 + number(value)? / 10.0),
-        "pos" => Position(array(value)?),
         "org" => Origin(array(value)?),
-        "move" => {
-            let args = arguments(value).map(number).collect::<Option<Vec<_>>>()?;
-            let (start, end, interval) = match args.as_slice() {
-                &[x, y, a, b] => ([x, y], [a, b], None),
-                &[x, y, a, b, t1, t2] => ([x, y], [a, b], Some([t1 / 1000.0, t2 / 1000.0])),
-                _ => return None,
-            };
-            Motion {
-                start,
-                end,
-                interval,
-            }
-        }
         "clip" | "iclip" => {
             let inverse = tag == "iclip";
             if let Some(bounds) = array(value) {
@@ -112,50 +48,6 @@ pub(in crate::formats) fn parse(tag: &str, value: &str, depth: u8) -> Option<Cha
                     inverse,
                     precision,
                 })
-            }
-        }
-        "fad" => {
-            let [enter, exit] = array(value)?;
-            Fade {
-                enter: enter / 1000.0,
-                exit: exit / 1000.0,
-            }
-        }
-        "fade" => {
-            let [a, b, c, t1, t2, t3, t4] = array(value)?;
-            OpacityEnvelope {
-                values: [a, b, c].map(|v| 1.0 - v / 255.0),
-                times: [t1, t2, t3, t4].map(|v| v / 1000.0),
-            }
-        }
-        "t" if depth < 8 => {
-            let (params, changes) = value
-                .strip_prefix('(')?
-                .strip_suffix(')')?
-                .split_once('\\')?;
-            let params: Vec<_> = params
-                .trim_end_matches(',')
-                .split(',')
-                .filter_map(number)
-                .collect();
-            let (interval, exponent) = match params.as_slice() {
-                &[a, b, exponent] => (Some([a / 1000.0, b / 1000.0]), exponent),
-                &[a, b] => (Some([a / 1000.0, b / 1000.0]), 1.0),
-                &[exponent] => (None, exponent),
-                [] => (None, 1.0),
-                _ => return None,
-            };
-            let changes = format!("\\{changes}");
-            let target: Vec<_> = tags_iter(&changes)
-                .flat_map(|(tag, value)| parse_all(tag, value, depth + 1))
-                .collect();
-            if target.is_empty() {
-                return None;
-            }
-            Transition {
-                interval,
-                exponent,
-                target,
             }
         }
         "k" | "kf" | "K" | "ko" | "kt" => Highlight {
@@ -182,7 +74,7 @@ fn property_for_tag(tag: &str) -> Option<Property> {
     ass::values(tag, "0").and_then(|values| values.first().map(|(property, _)| *property))
 }
 
-pub(in crate::formats) fn parse_all(tag: &str, value: &str, depth: u8) -> Vec<Change> {
+pub(in crate::formats) fn parse_all(tag: &str, value: &str) -> Vec<Change> {
     if matches!(tag, "shad" | "fsc") {
         let Some(value) = number(value) else {
             return Vec::new();
@@ -199,7 +91,7 @@ pub(in crate::formats) fn parse_all(tag: &str, value: &str, depth: u8) -> Vec<Ch
             })
             .to_vec();
     }
-    parse(tag, value, depth).into_iter().collect()
+    parse(tag, value).into_iter().collect()
 }
 
 fn property_tag(property: Property) -> Option<&'static str> {
@@ -232,62 +124,6 @@ fn property_tag(property: Property) -> Option<&'static str> {
         ShadowOpacity => "4a",
         _ => return None,
     })
-}
-
-pub(super) fn needs_retiming(change: &Change) -> bool {
-    matches!(
-        change,
-        Change::Motion { .. }
-            | Change::Fade { .. }
-            | Change::OpacityEnvelope { .. }
-            | Change::Transition { .. }
-    )
-}
-
-// Each sampled dialogue starts a new ASS clock. Keep animation times relative
-// to the original cue, including implicit intervals that span the whole cue.
-pub(super) fn write_sample(change: &Change, out: &mut String, local: f64, duration: f64) {
-    let relative = |time: f64| time - local;
-    match change {
-        Change::Motion { .. } => {
-            if let Some(position) = change.position_at(local, duration) {
-                write(&Change::Position(position), out);
-            }
-        }
-        Change::Fade { enter, exit } => write(
-            &Change::OpacityEnvelope {
-                values: [0.0, 1.0, 0.0],
-                times: [0.0, *enter, duration - exit, duration].map(relative),
-            },
-            out,
-        ),
-        Change::OpacityEnvelope { values, times } => write(
-            &Change::OpacityEnvelope {
-                values: *values,
-                times: times.map(relative),
-            },
-            out,
-        ),
-        Change::Transition {
-            interval,
-            exponent,
-            target,
-        } => {
-            let [from, to] = interval.unwrap_or([0.0, duration]).map(relative);
-            // ASS treats a zero end time as the duration of this dialogue.
-            let end = if millis(to) == 0.0 { -1.0 } else { millis(to) };
-            let _ = write!(out, r"\t({},{end},{exponent},", millis(from).min(end));
-            for change in target {
-                write_sample(change, out, local, duration);
-            }
-            out.push(')');
-        }
-        _ => write(change, out),
-    }
-}
-
-fn millis(seconds: f64) -> f64 {
-    (seconds * 1000.0).round()
 }
 
 pub(in crate::formats) fn write(change: &Change, out: &mut String) {
@@ -349,24 +185,7 @@ pub(in crate::formats) fn write(change: &Change, out: &mut String) {
         ),
         Alignment(value) => write!(out, r"\an{value}"),
         Wrapping(value) => write!(out, r"\q{value}"),
-        Position([x, y]) => write!(out, r"\pos({x},{y})"),
         Origin([x, y]) => write!(out, r"\org({x},{y})"),
-        Motion {
-            start: [x, y],
-            end: [a, b],
-            interval,
-        } => {
-            if let Some([t1, t2]) = interval {
-                write!(
-                    out,
-                    r"\move({x},{y},{a},{b},{},{})",
-                    millis(*t1),
-                    millis(*t2)
-                )
-            } else {
-                write!(out, r"\move({x},{y},{a},{b})")
-            }
-        }
         RectangleClip {
             bounds: [l, t, r, b],
             inverse,
@@ -376,28 +195,8 @@ pub(in crate::formats) fn write(change: &Change, out: &mut String) {
         }
         Mask(mask) => write!(out, "{}", super::drawing::mask_code(mask)),
         Graphic(_) => return,
-        Fade { enter, exit } => write!(out, r"\fad({},{})", millis(*enter), millis(*exit)),
-        OpacityEnvelope { values, times } => {
-            let [a, b, c] = values.map(|v| ((1.0 - v) * 255.0).round() as u8);
-            let [t1, t2, t3, t4] = times.map(millis);
-            write!(out, r"\fade({a},{b},{c},{t1},{t2},{t3},{t4})")
-        }
-        Transition {
-            interval,
-            exponent,
-            target,
-        } => {
-            out.push_str(r"\t(");
-            if let Some([t1, t2]) = interval {
-                let _ = write!(out, "{},{},", millis(*t1), millis(*t2));
-            }
-            if *exponent != 1.0 {
-                let _ = write!(out, "{exponent},");
-            }
-            for change in target {
-                write(change, out);
-            }
-            out.write_char(')')
+        Animated { property, track } => {
+            return super::animation::write_inline(*property, track, out);
         }
         Highlight { mode, duration } => {
             let tag = match mode {

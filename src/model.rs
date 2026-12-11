@@ -509,8 +509,6 @@ pub struct Layout {
     pub actor: String,
     #[serde(skip)]
     pub effect: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motion: Option<formatting::MotionEffect>,
     pub inverse_clip: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margins: Option<[f64; 3]>,
@@ -618,7 +616,6 @@ impl Default for Layout {
             border_style: 1,
             actor: String::new(),
             effect: String::new(),
-            motion: None,
             inverse_clip: false,
             margins: None,
             formatting: Vec::new(),
@@ -674,18 +671,10 @@ impl Cue {
     }
 
     pub(crate) fn canvas_position(&self, time: f64, canvas: [f64; 2]) -> [f64; 2] {
-        let local = self.local(time);
-        self.layout
-            .formatting
-            .iter()
-            .flat_map(|block| &block.changes)
-            .find_map(|change| change.position_at(local, self.end - self.start))
-            .unwrap_or_else(|| {
-                [
-                    self.sample(Property::X, time) * canvas[0],
-                    self.sample(Property::Y, time) * canvas[1],
-                ]
-            })
+        [
+            self.sample(Property::X, time) * canvas[0],
+            self.sample(Property::Y, time) * canvas[1],
+        ]
     }
 
     pub fn new(id: u64, start: f64, end: f64, text: impl Into<String>) -> Self {
@@ -1042,7 +1031,7 @@ fn is_default_canvas_height(height: &u32) -> bool {
 impl Default for Project {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             width: default_canvas_width(),
             height: default_canvas_height(),
             canvas_from_video: false,
@@ -1115,7 +1104,7 @@ impl Project {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1,
+            self.version == 2,
             "Unsupported project version {}",
             self.version
         );
@@ -1164,7 +1153,16 @@ impl Project {
                     cue.id
                 );
             }
-            for (&property, track) in cue.tracks.iter().chain(
+            let inline = cue
+                .layout
+                .formatting
+                .iter()
+                .flat_map(|block| &block.changes)
+                .filter_map(|change| match change {
+                    formatting::Change::Animated { property, track } => Some((property, track)),
+                    _ => None,
+                });
+            for (&property, track) in cue.tracks.iter().chain(inline).chain(
                 cue.original_placement
                     .iter()
                     .flat_map(|placement| placement.tracks.iter()),

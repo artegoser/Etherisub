@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Cue, Project, formatting::RenderSettings, track_tools::CueStyle};
 
 const MAGIC: &[u8; 4] = b"ETHS";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 /// The subtitle document uses the same editable cues and visual resources as
 /// the project. Its envelope contains only the data of the subtitle track.
@@ -102,7 +102,7 @@ mod tests {
         cue.remember_placement();
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
-        assert_eq!(&bytes[..6], b"ETHS\x01\x00");
+        assert_eq!(&bytes[..6], b"ETHS\x02\x00");
         let payload: Subtitles<Vec<Cue>> = ciborium::from_reader(&bytes[6..]).unwrap();
         assert_eq!(
             payload.cues[0].tracks[&Property::X].keys[0].value,
@@ -142,9 +142,9 @@ mod tests {
                 .to_string()
                 .contains("Trailing data")
         );
-        bytes[4] = 2;
-        assert!(read(&bytes).unwrap_err().to_string().contains("version 2"));
-        assert!(read(b"ETHS\x01\x00").is_err());
+        bytes[4] = 1;
+        assert!(read(&bytes).unwrap_err().to_string().contains("version 1"));
+        assert!(read(b"ETHS\x02\x00").is_err());
     }
 
     #[test]

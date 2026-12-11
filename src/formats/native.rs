@@ -114,16 +114,10 @@ fn convert_cues(
     warnings: &mut Vec<&'static str>,
 ) {
     let wrap = project.rendering.wrapping.unwrap_or(0);
+    let canvas = project.canvas_size().map(f64::from);
     for cue in &mut project.cues {
         if !cue.layout.effect.is_empty() {
-            cue.layout.motion = markup::motion(&cue.layout.effect);
-            if cue.layout.motion.is_none() {
-                note(
-                    warnings,
-                    "A source-only event effect has no native equivalent",
-                );
-            }
-            cue.layout.effect.clear();
+            convert_scroll(cue, canvas, warnings);
         }
         let automatic = ass::automatic_placement(cue);
         if let Some(event) = &cue.ass_event {
@@ -197,7 +191,6 @@ fn convert_cues(
                 .filter(|&property| event.track_changed(&cue.tracks, property))
                 .collect()
         });
-        let mut dedicated = BTreeSet::new();
         for block in std::mem::take(&mut cue.layout.ass_overrides) {
             let mut changes = Vec::new();
             let leading = block.character == 0 && source.is_some();
@@ -205,7 +198,20 @@ fn convert_cues(
                 if matches!(tag, "p" | "pbo") {
                     continue;
                 }
-                let operations = markup::parse_all(tag, value, 0);
+                if matches!(tag, "pos" | "move" | "fade" | "fad") {
+                    continue;
+                }
+                if tag == "t" {
+                    if !leading {
+                        let tracks = ass::transform_tracks(cue, value, canvas, &changes, warnings);
+                        for (property, track) in tracks {
+                            changes.retain(|c| !matches!(c, Change::Property{property:p,..} | Change::Animated{property:p,..} if *p==property));
+                            changes.push(Change::Animated { property, track });
+                        }
+                    }
+                    continue;
+                }
+                let operations = markup::parse_all(tag, value);
                 if operations.is_empty() {
                     note(
                         warnings,
@@ -218,9 +224,7 @@ fn convert_cues(
                     {
                         None
                     }
-                    Change::Position(_)
-                    | Change::Motion { .. }
-                    | Change::Origin(_)
+                    Change::Origin(_)
                     | Change::RectangleClip { .. }
                     | Change::Alignment(_)
                     | Change::Wrapping(_)
@@ -237,37 +241,6 @@ fn convert_cues(
                     {
                         None
                     }
-                    effect @ Change::Fade { .. } if leading => {
-                        if !edited.contains(&Property::Opacity)
-                            && cue
-                                .tracks
-                                .get(&Property::Opacity)
-                                .is_some_and(|track| track.keys.len() > 1)
-                        {
-                            cue.tracks.remove(&Property::Opacity);
-                        }
-                        Some(effect)
-                    }
-                    Change::Transition {
-                        interval,
-                        exponent,
-                        mut target,
-                    } if leading => {
-                        target.retain(|change| {
-                            if let Change::Property { property, .. } = change {
-                                if edited.contains(property) {
-                                    return false;
-                                }
-                                dedicated.insert(*property);
-                            }
-                            true
-                        });
-                        (!target.is_empty()).then_some(Change::Transition {
-                            interval,
-                            exponent,
-                            target,
-                        })
-                    }
                     Change::Mask(_) if Property::CLIP.iter().any(|p| edited.contains(p)) => None,
                     other => Some(other),
                 }));
@@ -282,14 +255,6 @@ fn convert_cues(
                 });
             }
         }
-        for property in dedicated {
-            let value = cue.value(property, cue.start);
-            if let Some(track) = cue.tracks.get_mut(&property) {
-                track.value = value;
-                track.offset = 0.0;
-                track.keys.clear();
-            }
-        }
         cue.layout.formatting.sort_by_key(|format| {
             (
                 format.character,
@@ -300,6 +265,63 @@ fn convert_cues(
             cue.replace_text_span(bytes, "");
         }
     }
+}
+
+fn convert_scroll(cue: &mut Cue, canvas: [f64; 2], warnings: &mut Vec<&'static str>) {
+    let effect = std::mem::take(&mut cue.layout.effect);
+    let mut fields = effect.split(';').map(str::trim);
+    let name = fields.next().unwrap_or_default().to_ascii_lowercase();
+    let mut number = || fields.next().and_then(ass::number);
+    let (property, from, sign, delay, length) = match name.as_str() {
+        "banner" => {
+            let delay = number();
+            let right = number().unwrap_or_default() != 0.0;
+            cue.layout.alignment = 3 * ((cue.layout.alignment - 1) / 3) + if right { 3 } else { 1 };
+            (
+                Property::X,
+                if right { 0.0 } else { 1.0 },
+                if right { 1.0 } else { -1.0 },
+                delay,
+                canvas[0],
+            )
+        }
+        "scroll up" | "scroll down" => {
+            let top = number().unwrap_or(0.0) / canvas[1];
+            let bottom = number().filter(|v| *v != 0.0).unwrap_or(canvas[1]) / canvas[1];
+            let down = name == "scroll down";
+            let column = (cue.layout.alignment - 1) % 3 + 1;
+            cue.layout.alignment = column + if down { 0 } else { 6 };
+            cue.set_value(Property::ClipTop, cue.start, top, false);
+            cue.set_value(Property::ClipBottom, cue.start, bottom, false);
+            (
+                Property::Y,
+                if down { top } else { bottom },
+                if down { 1.0 } else { -1.0 },
+                number(),
+                canvas[1],
+            )
+        }
+        _ => {
+            note(
+                warnings,
+                "A source-only event effect has no native equivalent",
+            );
+            return;
+        }
+    };
+    let duration = cue.end - cue.start;
+    let distance = duration * 1000.0 / delay.unwrap_or(1.0).max(1.0) / length;
+    cue.layout.automatic_placement = Some(false);
+    let track = cue.track_mut(property);
+    track.set_key(0.0, crate::model::Value::Scalar(from));
+    track.set_key(
+        duration,
+        crate::model::Value::Scalar(from + sign * distance),
+    );
+    note(
+        warnings,
+        "ASS scrolling was approximated with position keys and clipping",
+    );
 }
 
 fn event_field<'a>(event: &'a AssEvent, key: &str) -> &'a str {

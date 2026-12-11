@@ -625,7 +625,6 @@ impl Drop for Renderer {
 
 pub(crate) fn cue_changes_over_time(cue: &crate::model::Cue) -> bool {
     !cue.layout.effect.is_empty()
-        || cue.layout.motion.is_some()
         || cue.tracks.values().any(|track| track.keys.len() > 1)
         || cue.paths().any(|shape| shape.keys.len() > 1)
         || cue
@@ -633,16 +632,7 @@ pub(crate) fn cue_changes_over_time(cue: &crate::model::Cue) -> bool {
             .formatting
             .iter()
             .flat_map(|block| &block.changes)
-            .any(|change| {
-                matches!(
-                    change,
-                    Change::Motion { .. }
-                        | Change::Fade { .. }
-                        | Change::OpacityEnvelope { .. }
-                        | Change::Transition { .. }
-                        | Change::Highlight { .. }
-                )
-            })
+            .any(|change| matches!(change, Change::Animated { .. } | Change::Highlight { .. }))
         || cue.layout.ass_overrides.iter().any(|block| {
             [r"\move", r"\t", r"\fad", r"\k", r"\K"]
                 .iter()
@@ -688,6 +678,19 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
         .map(|cue| {
             let mut snapshot = cue.clone();
             snapshot.layout.automatic_placement = Some(formats::automatic_placement(cue));
+            for change in snapshot
+                .layout
+                .formatting
+                .iter_mut()
+                .flat_map(|block| &mut block.changes)
+            {
+                if let Change::Animated { property, track } = change {
+                    *change = Change::Property {
+                        property: *property,
+                        value: track.translate(track.sample(cue.local(time)), false),
+                    };
+                }
+            }
             for (&property, track) in &mut snapshot.tracks {
                 if cue
                     .ass_event

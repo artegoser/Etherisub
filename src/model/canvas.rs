@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::{
     Cue, DEFAULT_CANVAS, Project, Property, Track, Value,
-    formatting::{Change, MotionEffect},
+    formatting::Change,
     vector::{Geometry, Shape},
 };
 
@@ -188,27 +188,6 @@ impl CanvasScale {
         for block in &mut cue.layout.formatting {
             self.changes(&mut block.changes, text);
         }
-        match &mut cue.layout.motion {
-            Some(MotionEffect::Marquee {
-                step_time,
-                edge_fade,
-                ..
-            }) => {
-                *step_time /= self.pixels[0];
-                *edge_fade *= self.pixels[0];
-            }
-            Some(MotionEffect::Scroll {
-                region,
-                step_time,
-                edge_fade,
-                ..
-            }) => {
-                *region = region.map(|y| y * self.pixels[1]);
-                *step_time /= self.pixels[1];
-                *edge_fade *= self.pixels[1];
-            }
-            None => {}
-        }
     }
 
     fn geometry(&self, path: &mut Geometry, precision: &mut u8, horizontal: f64) {
@@ -258,10 +237,9 @@ impl CanvasScale {
                     );
                 }
                 Change::Property { property, value } => self.property(*property, value, text),
-                Change::Position(point) | Change::Origin(point) => *point = self.point(*point),
-                Change::Motion { start, end, .. } => {
-                    *start = self.point(*start);
-                    *end = self.point(*end);
+                Change::Origin(point) => *point = self.point(*point),
+                Change::Animated { property, track } => {
+                    scale_track(track, self.factor(*property, text))
                 }
                 Change::RectangleClip {
                     bounds: [left, top, right, bottom],
@@ -275,11 +253,7 @@ impl CanvasScale {
                     shape,
                     self.ratio_factor / self.factor(Property::ScaleX, text),
                 ),
-                Change::Transition { target, .. } => self.changes(target, text),
                 Change::FontSizeFactor(value) => *value *= self.ratio_factor,
-                Change::OpacityEnvelope { values, .. } => {
-                    *values = values.map(|value| value * self.ratio_factor);
-                }
                 _ => {}
             }
         }

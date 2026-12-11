@@ -118,7 +118,7 @@ fn apply(
     if cue.ass_event.is_none() && cue.layout.ass_overrides.is_empty() {
         let parse = |code: &str| {
             tags_iter(code)
-                .flat_map(|(tag, value)| markup::parse_all(tag, value, 0))
+                .flat_map(|(tag, value)| markup::parse_all(tag, value))
                 .collect::<Vec<_>>()
         };
         let replacement = parse(&code);

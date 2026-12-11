@@ -47,6 +47,12 @@ impl Editor {
             if existing.is_none() && !(cue.start..=cue.end).contains(&time) {
                 return;
             }
+            if existing.is_none()
+                && matches!(property, Property::X | Property::Y)
+                && crate::formats::automatic_placement(cue)
+            {
+                cue.layout.automatic_placement = Some(false);
+            }
             let local = cue.local(time);
             let value = if property.is_color() {
                 cue.value(property, time)

@@ -53,11 +53,7 @@ impl Editor {
                     .child(self.margin_controls(cue, cx))
                     .child(self.clipping_controls(cue, cx))
                     .children(self.formatting_section(cue, FormatSection::Layout, cx)),
-                InspectorTab::Effects => form()
-                    .child(self.quick_fade(cue, cx))
-                    .children(self.karaoke_controls(cue, cx))
-                    .child(self.motion_controls(cue, cx))
-                    .children(self.formatting_section(cue, FormatSection::Animation, cx)),
+                InspectorTab::Animation => self.animation_controls(cue, cx),
             })
         };
         let content = if let Some(fields) = fields {
@@ -115,6 +111,68 @@ impl Editor {
             .border_color(rgb(p.line))
             .child(header)
             .child(content)
+    }
+
+    fn animation_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        use crate::ui::selector::{Choice, Selector};
+        let id = cue.id;
+        let tracks: Vec<_> = cue
+            .tracks
+            .iter()
+            .filter_map(|(&property, track)| (!track.keys.is_empty()).then_some(property))
+            .collect();
+        let mut add = Selector::new(
+            "animate-property",
+            "Animate property",
+            cx.entity().downgrade(),
+            move |property, editor, window, cx| {
+                let Some(cue) = editor.cue().filter(|cue| cue.id == id) else {
+                    return;
+                };
+                let time = if cue.contains(editor.playback.time) {
+                    editor.playback.time
+                } else {
+                    cue.start
+                };
+                if editor.playback.clock.is_some() {
+                    editor.toggle_play(window, cx);
+                }
+                if time != editor.playback.time {
+                    editor.seek(time, window, cx);
+                }
+                if editor.key_at_frame(property, time).is_none() {
+                    editor.toggle_key_at(property, time, cx);
+                }
+                editor.choose_property(property, cx);
+                editor.focus.focus(window);
+            },
+        )
+        .icon("plus");
+        for (group, properties) in [
+            ("Transform", Property::TRANSFORM),
+            ("Typography", Property::TYPE),
+            ("Appearance", Property::EFFECTS),
+            ("Color", &Property::COLORS),
+            ("Clipping", Property::CLIP),
+        ] {
+            if properties == Property::TYPE && ass_drawing::is_drawing(cue) {
+                continue;
+            }
+            let choices = properties
+                .iter()
+                .filter(|p| !tracks.contains(p))
+                .map(|&p| Choice::new(p, p.label()))
+                .collect();
+            add = add.group(group, choices);
+        }
+        form()
+            .child(
+                section("Keyframes", palette(cx))
+                    .child(add)
+                    .child(self.properties(cue, &tracks, cx)),
+            )
+            .children(self.formatting_section(cue, FormatSection::Animation, cx))
+            .children(self.karaoke_controls(cue, cx))
     }
 
     fn inspector_header(

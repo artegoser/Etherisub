@@ -1,6 +1,6 @@
 //! Compile native tracks into a single ASS event only when its interpolation
 //! and the cue's formatting can be represented together.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use super::{automatic_placement, markup};
 use crate::model::{Cue, Keyframe, Project, Property, Track, Value, formatting::Change};
@@ -16,20 +16,44 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-8
 }
 
-fn linear(a: &Keyframe, b: &Keyframe) -> bool {
+// A straight line is independent of the timing handles. Quadratic and
+// cubic powers are exact when the Bezier time coordinate is linear.
+fn power(a: &Keyframe, b: &Keyframe) -> Option<u8> {
     let curve = a.curve;
     let [x1, x2] = [curve.out[0], curve.incoming[0]];
-    match (a.value, b.value) {
+    let [y1, y2] = match (a.value, b.value) {
         (Value::Scalar(start), Value::Scalar(end)) => {
-            let [y1, y2] = curve.control_values(start, end);
-            close(y1, start + x1 * (end - start)) && close(y2, start + x2 * (end - start))
+            let [u, v] = curve.control_values(start, end);
+            if start == end {
+                return (close(u, start) && close(v, end)).then_some(1);
+            }
+            [(u - start) / (end - start), (v - start) / (end - start)]
         }
-        _ => close(x1, curve.out[1]) && close(x2, curve.incoming[1]),
+        _ => [curve.out[1], curve.incoming[1]],
+    };
+    if close(x1, y1) && close(x2, y2) {
+        return Some(1);
+    }
+    if close(x1, 1.0 / 3.0) && close(x2, 2.0 / 3.0) && close(y1, 0.0) {
+        if close(y2, 1.0 / 3.0) {
+            return Some(2);
+        }
+        if close(y2, 0.0) {
+            return Some(3);
+        }
+    }
+    None
+}
+
+fn start_transform(out: &mut String, [a, b]: [u64; 2], power: u8) {
+    let _ = write!(out, r"\t({a},{b},");
+    if power != 1 {
+        let _ = write!(out, "{power},");
     }
 }
 
 fn interval(a: &Keyframe, b: &Keyframe) -> Option<[u64; 2]> {
-    let times = [a.at, b.at].map(|time| (time * 1000.0).round() as u64);
+    let times = [a.at, b.at].map(millis);
     (times[0] < times[1]).then_some(times)
 }
 
@@ -37,7 +61,7 @@ fn value(track: &Track, key: &Keyframe) -> Value {
     track.translate(key.value, false)
 }
 
-fn fade(track: &Track, duration: f64) -> Option<Change> {
+fn fade(track: &Track, duration: f64) -> Option<String> {
     let keys = track.keys.as_slice();
     let opacity = |key| value(track, key).scalar();
     let (a, b, c, d) = match keys {
@@ -52,36 +76,62 @@ fn fade(track: &Track, duration: f64) -> Option<Change> {
         && (a == b || (close(a.at, 0.0) && close(values[0], 0.0)))
         && (c == d || (close(d.at, duration) && close(values[2], 0.0)))
     {
-        return Some(Change::Fade {
-            enter: b.at - a.at,
-            exit: d.at - c.at,
-        });
+        return Some(format!(
+            r"\fad({},{})",
+            millis(b.at - a.at),
+            millis(d.at - c.at)
+        ));
     }
-    Some(Change::OpacityEnvelope {
-        values,
-        times: [a.at, b.at, c.at, d.at],
-    })
+    let [a1, a2, a3] = values.map(|v| ((1.0 - v) * 255.0).round() as u8);
+    let [t1, t2, t3, t4] = [a, b, c, d].map(|key| millis(key.at));
+    Some(format!(r"\fade({a1},{a2},{a3},{t1},{t2},{t3},{t4})"))
+}
+
+fn millis(time: f64) -> u64 {
+    (time * 1000.0).round() as u64
+}
+
+pub(super) fn inline_supported(track: &Track) -> bool {
+    track
+        .keys
+        .windows(2)
+        .all(|pair| power(&pair[0], &pair[1]).is_some() && interval(&pair[0], &pair[1]).is_some())
+}
+
+pub(super) fn write_inline(property: Property, track: &Track, out: &mut String) {
+    let write_value = |v, out: &mut String| {
+        markup::write(
+            &Change::Property {
+                property,
+                value: track.translate(v, false),
+            },
+            out,
+        )
+    };
+    write_value(track.sample(0.0), out);
+    for pair in track.keys.windows(2) {
+        if let Some(times) = interval(&pair[0], &pair[1]) {
+            start_transform(out, times, power(&pair[0], &pair[1]).unwrap_or(1));
+            write_value(pair[1].value, out);
+            out.push(')');
+        }
+    }
 }
 
 pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     use Property::*;
     if cue.ass_event.is_some()
         || !cue.layout.ass_overrides.is_empty()
-        || cue.layout.motion.is_some()
         || cue.paths().any(|shape| shape.keys.len() > 1)
         || cue
             .layout
             .formatting
             .iter()
             .flat_map(|block| &block.changes)
-            .any(|change| {
-                !matches!(
-                    change,
-                    Change::Encoding(_)
-                        | Change::Highlight { .. }
-                        | Change::Mask(_)
-                        | Change::Graphic(_)
-                )
+            .any(|change| match change {
+                Change::Animated { track, .. } => !inline_supported(track),
+                Change::ResetStyle(_) => true,
+                _ => false,
             })
     {
         return None;
@@ -90,20 +140,25 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     let mut result = Animation::default();
     let mut movement = None;
     let mut clip = None;
-    let mut targets = BTreeMap::<[u64; 2], Vec<Change>>::new();
+    let mut targets = BTreeMap::<([u64; 2], u8), Vec<Change>>::new();
     for (&property, track) in &cue.tracks {
         if track.keys.len() < 2 {
             continue;
         }
         if track.keys.iter().any(|key| {
-            key.at > duration + 1e-8
+            (key.at > duration + 1e-8
+                && matches!(
+                    property,
+                    X | Y | ClipLeft | ClipTop | ClipRight | ClipBottom
+                ))
                 || matches!(value(track,key), Value::Scalar(v) if property.clamp(v) != v)
         }) {
             return None;
         }
         for pair in track.keys.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
-            if !linear(a, b) {
+            let exponent = power(a, b)?;
+            if exponent != 1 && matches!(property, X | Y | Opacity) {
                 return None;
             }
             if a.value == b.value {
@@ -121,11 +176,11 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                 Width | OriginX | OriginY => return None,
                 ClipLeft | ClipTop | ClipRight | ClipBottom => {
                     if super::drawing::clip_inverse(cue).is_some()
-                        || clip.is_some_and(|prior| prior != times)
+                        || clip.is_some_and(|prior| prior != (times, exponent))
                     {
                         return None;
                     }
-                    clip = Some(times);
+                    clip = Some((times, exponent));
                 }
                 Outline
                     if cue.tracks.contains_key(&OutlineX) || cue.tracks.contains_key(&OutlineY) =>
@@ -147,30 +202,30 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                         }
                         target = Value::Scalar(target.scalar() * cue.sample(Opacity, cue.start));
                     }
-                    targets.entry(times).or_default().push(Change::Property {
-                        property,
-                        value: target,
-                    });
+                    targets
+                        .entry((times, exponent))
+                        .or_default()
+                        .push(Change::Property {
+                            property,
+                            value: target,
+                        });
                 }
             }
         }
         if property == Opacity {
-            markup::write(&fade(track, duration)?, &mut result.tags);
+            result.tags.push_str(&fade(track, duration)?);
             result.fade = true;
         }
     }
     if let Some([a, b]) = movement {
         let canvas = project.canvas_size().map(f64::from);
-        let mut code = String::new();
-        markup::write(
-            &Change::Motion {
-                start: cue.canvas_position(cue.start, canvas),
-                end: cue.canvas_position(cue.end, canvas),
-                interval: (a != 0 || b != (duration * 1000.0).round() as u64)
-                    .then_some([a as f64 / 1000.0, b as f64 / 1000.0]),
-            },
-            &mut code,
-        );
+        let [x, y] = cue.canvas_position(cue.start, canvas);
+        let [u, v] = cue.canvas_position(cue.end, canvas);
+        let code = if a == 0 && b == millis(duration) {
+            format!(r"\move({x},{y},{u},{v})")
+        } else {
+            format!(r"\move({x},{y},{u},{v},{a},{b})")
+        };
         result.position = Some(code);
     }
     if let Some(times) = clip {
@@ -189,15 +244,12 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                 inverse: cue.layout.inverse_clip,
             });
     }
-    for (times, target) in targets {
-        markup::write(
-            &Change::Transition {
-                interval: Some(times.map(|t| t as f64 / 1000.0)),
-                exponent: 1.0,
-                target,
-            },
-            &mut result.tags,
-        );
+    for ((times, power), target) in targets {
+        start_transform(&mut result.tags, times, power);
+        for change in target {
+            markup::write(&change, &mut result.tags);
+        }
+        result.tags.push(')');
     }
     Some(result)
 }
@@ -252,6 +304,79 @@ mod tests {
                 assert!(
                     close(actual, expected),
                     "{property:?} at {time}: {actual} vs {expected}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ass_import_keeps_cue_and_inline_keys_separate_through_native_storage() -> anyhow::Result<()>
+    {
+        let source = r"[Script Info]
+PlayResX: 640
+PlayResY: 360
+[Events]
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0,2010,2,\fs60)\fad(200,300)}é{\fs20\t(0,2000,\fs40)}BC
+";
+        let (raw, warnings) = decode(source)?;
+        let (project, warnings) = crate::formats::for_editing(raw, warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cue = &project.cues[0];
+        assert_eq!(cue.tracks[&Property::Size].keys.len(), 2);
+        assert_eq!(cue.tracks[&Property::Opacity].keys.len(), 4);
+        assert!((cue.sample(Property::Size, 2.005) - 37.5).abs() < 0.001);
+        assert!((cue.sample(Property::Opacity, 1.1) - 0.5).abs() < 0.001);
+        assert!((cue.canvas_position(2.0, [640.0, 360.0])[0] - 120.0).abs() < 0.001);
+        assert_eq!(cue.layout.formatting[0].character, 1);
+        let snapshot = crate::libass::snapshot(&project, 2.0);
+        assert!(matches!(snapshot.cues[0].layout.formatting[0].changes[0],
+            Change::Property{property:Property::Size,value:Value::Scalar(size)} if (size-30.0).abs()<0.001));
+        let path = tempfile::Builder::new()
+            .suffix(".ether")
+            .tempfile()?
+            .into_temp_path();
+        crate::formats::write(&project, &path)?;
+        let (reopened, _) = crate::formats::read(&path)?;
+        let mut output = Vec::new();
+        assert!(encode(&reopened, &mut output, false)?.is_empty());
+        let text = std::str::from_utf8(&output)?;
+        assert_eq!(text.matches("Dialogue:").count(), 1);
+        assert!(text.contains(r"\t(0,2010,2,\fs60)"), "{text}");
+        assert!(text.contains(r"é{\fs20\t(0,2000,\fs40)}BC"), "{text}");
+        assert!(text.contains(r"\fad(200,300)"));
+        Ok(())
+    }
+
+    #[test]
+    fn opacity_envelope_and_clip_compile_and_import_as_tracks() -> anyhow::Result<()> {
+        let mut project = Project {
+            width: 640,
+            height: 360,
+            ..Project::default()
+        };
+        project.add(0.0, 2.0, "Clip");
+        let cue = &mut project.cues[0];
+        for (t, v) in [(0.2, 0.2), (0.5, 0.8), (1.5, 0.8), (1.9, 0.4)] {
+            cue.track_mut(Property::Opacity)
+                .set_key(t, Value::Scalar(v));
+        }
+        cue.set_value(Property::ClipRight, 0.0, 0.25, true);
+        cue.set_value(Property::ClipRight, 2.0, 0.75, true);
+        let mut output = Vec::new();
+        assert!(encode(&project, &mut output, false)?.is_empty());
+        let text = std::str::from_utf8(&output)?;
+        assert!(text.contains(r"\fade(204,51,153,200,500,1500,1900)"));
+        assert!(text.contains(r"\t(0,2000,\clip(0,0,480,360))"));
+        let (raw, warnings) = decode(text)?;
+        let (restored, warnings) = crate::formats::for_editing(raw, warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for property in [Property::Opacity, Property::ClipRight] {
+            for at in [0.0, 0.35, 1.0, 1.7, 2.0] {
+                assert!(
+                    (restored.cues[0].sample(property, at) - project.cues[0].sample(property, at))
+                        .abs()
+                        < 0.00001
                 );
             }
         }
