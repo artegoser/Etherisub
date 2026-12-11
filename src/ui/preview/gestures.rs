@@ -391,8 +391,7 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
-        if can_use_controls && on_frame && self.begin_motion_drag(frame, event.position, window, cx)
-        {
+        if can_use_controls && on_frame && self.begin_motion_drag(frame, event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -570,7 +569,10 @@ impl Editor {
             return;
         }
         if let Some(Drag::Motion(drag)) = self.preview_drag {
-            if self.cue_mut().is_some_and(|cue| drag.update(cue, point)) {
+            if self
+                .cue_mut()
+                .is_some_and(|cue| drag.update(cue, point, window.modifiers().shift))
+            {
                 self.note_change(cx);
                 self.inspector
                     .sync(self.cue(), self.playback.time, false, window, cx);

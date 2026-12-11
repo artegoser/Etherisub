@@ -139,7 +139,7 @@ impl Editor {
             {
                 let at = target - start;
                 let index = match &mut list[j] {
-                    Change::Animated { track, .. } => Some(track.set_key(at, track.sample(at))),
+                    Change::Animated { track, .. } => Some(track.insert_sample(at)),
                     op => op.path_mut().and_then(|path| {
                         path.add_key(at);
                         path.key_at(at)

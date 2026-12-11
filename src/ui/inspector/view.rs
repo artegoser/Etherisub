@@ -260,8 +260,17 @@ impl Editor {
                                             [Property::X, Property::Y].into_iter().zip(missing)
                                         {
                                             if add {
-                                                let value = cue.sample(p, time);
-                                                cue.set_value(p, time, value, true);
+                                                let local = cue.local(time);
+                                                if cue
+                                                    .tracks
+                                                    .get(&p)
+                                                    .is_some_and(|t| !t.keys.is_empty())
+                                                {
+                                                    cue.track_mut(p).insert_sample(local);
+                                                } else {
+                                                    let value = cue.sample(p, time);
+                                                    cue.set_value(p, time, value, true);
+                                                }
                                             }
                                         }
                                         editor.note_change(cx);
@@ -271,7 +280,9 @@ impl Editor {
                                 }),
                                 cx,
                             )
-                            .tooltip("Key X and Y together, then drag the diamonds in the preview"),
+                            .tooltip(
+                                "Double-click the path to add a key · Shift-drag to mirror handles",
+                            ),
                         ),
                     )
                     .child(self.properties(cue, &tracks, cx))

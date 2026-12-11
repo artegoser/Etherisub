@@ -81,6 +81,23 @@ fn pixel_line_bounds(
     }
 }
 
+pub(super) fn edge_hit(
+    a: Point<Pixels>,
+    b: Point<Pixels>,
+    at: Point<Pixels>,
+) -> Option<(f64, f64)> {
+    let v = b - a;
+    let d = at - a;
+    let [x, y, dx, dy] = [v.x, v.y, d.x, d.y].map(|n| f64::from(f32::from(n)));
+    let len = x * x + y * y;
+    if len < 1e-8 {
+        return None;
+    }
+    let t = ((x * dx + y * dy) / len).clamp(0., 1.);
+    let distance = (dx - x * t).hypot(dy - y * t);
+    (distance <= 7.).then_some((distance, t))
+}
+
 pub fn line(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, color: u32, width: f32) {
     let mut path = PathBuilder::stroke(px(width));
     path.move_to(from);

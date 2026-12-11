@@ -291,7 +291,7 @@ fn animate_range(
             keys: vec![],
         }),
     };
-    let index = track.set_key(at, track.sample(at));
+    let index = track.insert_sample(at);
     let block = inline::apply(cue, bytes, Change::Animated { property, track })?;
     Some((Address::root(cue.id, block, 0), index))
 }

@@ -455,6 +455,33 @@ pub(crate) fn split_track(track: &Track, at: f64, property: Property) -> Result<
     Ok((left, right))
 }
 
+impl Track {
+    /// Insert a key without changing the interpolated motion on either side.
+    pub(crate) fn insert_sample(&mut self, time: f64) -> usize {
+        if let Some(i) = self.key_at(time) {
+            return i;
+        }
+        let index = self.keys.partition_point(|k| k.at < time);
+        if index == 0 || index == self.keys.len() {
+            return self.set_key(time, self.sample(time));
+        }
+        let left = &self.keys[index - 1];
+        let right = &self.keys[index];
+        let (before, value, after) =
+            split_curve(left, right, (time - left.at) / (right.at - left.at));
+        self.keys[index - 1].curve = before;
+        self.keys.insert(
+            index,
+            Keyframe {
+                at: time,
+                value,
+                curve: after,
+            },
+        );
+        index
+    }
+}
+
 fn split_curve(a: &Keyframe, b: &Keyframe, x: f64) -> (Bezier, Value, Bezier) {
     if a.curve.is_linear_default() {
         return (a.curve, a.value.interpolate(b.value, x), a.curve);

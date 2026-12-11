@@ -118,7 +118,11 @@ impl Editor {
                 None
             } else {
                 debug_log::event("keyframe.add", format_args!("{property:?} time={time:.6}"));
-                Some(track.set_key(local, track.translate(value, true)))
+                Some(if track.keys.is_empty() {
+                    track.set_key(local, track.translate(value, true))
+                } else {
+                    track.insert_sample(local)
+                })
             };
             if self.property != property {
                 self.graph_range = None;

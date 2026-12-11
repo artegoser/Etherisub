@@ -429,7 +429,7 @@ impl Controls {
                     let Change::Animated { track, .. } = change else {
                         return false;
                     };
-                    selected = Some(track.set_key(at, track.sample(at)));
+                    selected = Some(track.insert_sample(at));
                     true
                 });
                 if let Some(i) = selected {

@@ -28,7 +28,7 @@ pub(in crate::ui) struct MotionDrag {
 }
 
 impl MotionDrag {
-    pub(super) fn update(self, cue: &mut Cue, at: Point<Pixels>) -> bool {
+    pub(super) fn update(self, cue: &mut Cue, at: Point<Pixels>, mirror: bool) -> bool {
         if self.id != cue.id {
             return false;
         }
@@ -73,7 +73,20 @@ impl MotionDrag {
                         continue;
                     }
                     curve.anchor_handles(a, b);
-                    curve.tangents.as_mut().unwrap()[side] = target - [a, b][side];
+                    let delta = target - [a, b][side];
+                    curve.tangents.as_mut().unwrap()[side] = delta;
+                    if mirror
+                        && let Some(other) = if incoming {
+                            Some(j + 1)
+                        } else {
+                            j.checked_sub(1)
+                        }
+                        && let Some(next) = track.keys.get(other + 1).map(|k| k.value.scalar())
+                    {
+                        let key = &mut track.keys[other];
+                        key.curve.anchor_handles(key.value.scalar(), next);
+                        key.curve.tangents.as_mut().unwrap()[1 - side] = -delta;
+                    }
                 }
             }
             changed = true;
@@ -83,7 +96,7 @@ impl MotionDrag {
 }
 
 pub(super) struct MotionPath {
-    points: Vec<[f64; 2]>,
+    points: Vec<(f64, [f64; 2])>,
     anchors: Vec<(Target, [f64; 2])>,
     handles: Vec<(Target, [f64; 2], [f64; 2])>,
 }
@@ -113,10 +126,11 @@ impl MotionPath {
             _ => f64::INFINITY,
         };
         anchors.sort_by(|a, b| distance(a.0).total_cmp(&distance(b.0)));
-        let mut points = vec![sample(times[0])];
+        let mut points = vec![(times[0], sample(times[0]))];
         for pair in times.windows(2) {
             for i in 1..=24 {
-                points.push(sample(pair[0] + (pair[1] - pair[0]) * f64::from(i) / 24.));
+                let at = pair[0] + (pair[1] - pair[0]) * f64::from(i) / 24.;
+                points.push((at, sample(at)));
             }
         }
         // Spatial handles correspond to a cubic only when both axes use the same clock.
@@ -164,10 +178,23 @@ impl MotionPath {
         })
     }
 
+    fn time_at(&self, frame: Bounds<Pixels>, position: Point<Pixels>) -> Option<f64> {
+        self.points
+            .windows(2)
+            .filter_map(|pair| {
+                let [(a, p), (b, q)] = [pair[0], pair[1]];
+                let (distance, t) =
+                    crate::ui::drawing::edge_hit(screen(frame, p), screen(frame, q), position)?;
+                Some((distance, a + (b - a) * t))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, time)| time)
+    }
+
     pub(super) fn paint(&self, frame: Bounds<Pixels>, accent: u32, base: u32, window: &mut Window) {
         let mut path = gpui::PathBuilder::stroke(px(1.6));
-        path.move_to(screen(frame, self.points[0]));
-        for &v in &self.points[1..] {
+        path.move_to(screen(frame, self.points[0].1));
+        for &(_, v) in &self.points[1..] {
             path.line_to(screen(frame, v));
         }
         if let Ok(path) = path.build() {
@@ -207,13 +234,37 @@ impl Editor {
     pub(super) fn begin_motion_drag(
         &mut self,
         frame: Bounds<Pixels>,
-        at: Point<Pixels>,
+        event: &gpui::MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(path) = self.motion_path() else {
             return false;
         };
+        let at = event.position;
+        if event.click_count == 2
+            && let Some(local) = path.time_at(frame, at)
+            && let Some(cue) = self.cue()
+        {
+            let time = self
+                .document
+                .project
+                .snap(cue.start + local)
+                .clamp(cue.start, cue.end);
+            let property = self.property;
+            self.clear_key_selection();
+            if let Some(cue) = self.cue_mut() {
+                let t = cue.local(time);
+                for axis in AXES {
+                    cue.track_mut(axis).insert_sample(t);
+                }
+                self.key = cue.tracks[&property].key_at(t);
+                self.note_change(cx);
+                self.seek(time, window, cx);
+                self.focus.focus(window);
+            }
+            return true;
+        }
         let hit = |v| {
             let d = screen(frame, v) - at;
             d.x.abs() <= px(7.) && d.y.abs() <= px(7.)
@@ -239,6 +290,7 @@ impl Editor {
                 .unwrap_or(self.property);
             let index = cue.tracks.get(&property).and_then(|t| t.key_at(local));
             let preview_time = time.min((cue.end - 1. / self.document.project.fps).max(cue.start));
+            self.clear_key_selection();
             self.choose_property(property, cx);
             self.key = index;
             self.seek(preview_time, window, cx);
@@ -261,6 +313,31 @@ mod tests {
     use crate::ui::drawing::rect;
 
     #[test]
+    fn inserting_a_key_on_a_curved_path_preserves_the_path() {
+        let mut cue = Cue::new(1, 0., 2., "Path");
+        for p in AXES {
+            let track = cue.track_mut(p);
+            track.set_key(0., Value::Scalar(0.1));
+            track.set_key(2., Value::Scalar(0.9));
+        }
+        cue.track_mut(Property::X).keys[0].curve.tangents = Some([0.6, -0.05]);
+        let original = cue.clone();
+        let frame = rect(0., 0., 500., 500.);
+        let at = screen(frame, cue.canvas_position(1., [1., 1.]));
+        let time = MotionPath::new(&cue, 1.)
+            .unwrap()
+            .time_at(frame, at)
+            .unwrap();
+        assert!((time - 1.).abs() < 1e-5);
+        for p in AXES {
+            cue.track_mut(p).insert_sample(time);
+            for t in [0.25, 0.75, 1.25, 1.75] {
+                assert!((cue.sample(p, t) - original.sample(p, t)).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn dragging_a_spatial_handle_bends_the_track_without_moving_the_keys() {
         let mut cue = Cue::new(1, 0., 2., "Path");
         for p in AXES {
@@ -279,7 +356,7 @@ mod tests {
             start,
             value,
         };
-        assert!(drag.update(&mut cue, start + point(px(0.), px(20.))));
+        assert!(drag.update(&mut cue, start + point(px(0.), px(20.)), false));
         assert_eq!(cue.canvas_position(0., [1., 1.]), [0.2; 2]);
         assert_eq!(cue.canvas_position(2., [1., 1.]), [0.8; 2]);
         assert!((cue.sample(Property::Y, 1.) - 0.575).abs() < 1e-6);
