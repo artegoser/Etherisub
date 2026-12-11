@@ -70,7 +70,7 @@ impl Geometry {
         }
     }
 
-    fn matches_topology(&self, other: &Self) -> bool {
+    pub(crate) fn matches_topology(&self, other: &Self) -> bool {
         self.0.len() == other.0.len()
             && self
                 .0

@@ -224,6 +224,7 @@ impl Editor {
                 "h" => self.choose_preview_tool(vector_preview::Tool::Pan, window, cx),
                 "escape"
                     if self.key.is_some()
+                        || self.formatting_editor.inline_key.is_some()
                         || self.timeline_drag.is_some()
                         || !self.timeline_selection.clips.is_empty()
                         || !self.timeline_selection.keys.is_empty() =>
@@ -243,7 +244,7 @@ impl Editor {
                         self.finish_timeline_drag(MouseButton::Middle, window, cx);
                     }
                     self.timeline_selection = Default::default();
-                    self.key = None;
+                    self.clear_key_selection();
                     self.finish_history();
                     cx.notify();
                 }
@@ -256,9 +257,7 @@ impl Editor {
                 }
                 "up" => self.adjacent_cue(false, window, cx),
                 "down" => self.adjacent_cue(true, window, cx),
-                "delete" | "backspace" if self.graph_key(true).is_some() => {
-                    self.remove_selected_key(cx)
-                }
+                "delete" | "backspace" if self.delete_key_selection(cx) => {}
                 "delete" => self.delete_cue(window, cx),
                 _ => return,
             }

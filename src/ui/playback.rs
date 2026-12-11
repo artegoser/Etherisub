@@ -121,7 +121,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.key = None;
+        self.clear_key_selection();
         if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
@@ -461,7 +461,7 @@ impl Editor {
         if self.document.update_frame_grid(frames) {
             self.cue_list_rows.invalidate();
             self.selected_layer = self.cue().map(|cue| cue.layer).or(self.selected_layer);
-            self.key = None;
+            self.clear_key_selection();
             self.timeline_selection.keys.clear();
             if at_cue_start && let Some(start) = self.cue().map(|cue| cue.start) {
                 self.set_time(start, media::Seek::CueStart, window, cx);

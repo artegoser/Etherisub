@@ -50,6 +50,27 @@ pub enum Change {
 }
 
 impl Change {
+    pub(crate) fn remove_key(&mut self, index: usize) -> bool {
+        if let Self::Animated { property, track } = self {
+            if index >= track.keys.len() {
+                return false;
+            }
+            track.remove_key(index);
+            if track.keys.is_empty() {
+                *self = Self::Property {
+                    property: *property,
+                    value: track.sample(0.),
+                };
+            }
+            true
+        } else if let Some(path) = self.path_mut().filter(|path| index < path.keys.len()) {
+            path.remove_key(index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn path_mut(&mut self) -> Option<&mut super::vector::AnimatedPath> {
         match self {
             Self::Graphic(s) => Some(&mut s.geometry),

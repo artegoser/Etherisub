@@ -267,7 +267,7 @@ impl Editor {
         }
         self.focus.focus(window);
         self.view_transition = None;
-        self.key = None;
+        self.clear_key_selection();
         self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
         let at = axis.time(event.position.x);
         self.start_scrub(

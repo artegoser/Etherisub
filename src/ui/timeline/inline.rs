@@ -81,6 +81,8 @@ impl Editor {
             })
             .min_by_key(|(d, _)| *d)
             .map(|(_, i)| i);
+        self.focus.focus(window);
+        self.clear_key_selection();
         self.select_inspector_tab(lane.tab, window, cx);
         self.formatting_editor.selected = Some(address.clone());
         let target = self.document.project.snap(axis.time(x)).clamp(start, end);

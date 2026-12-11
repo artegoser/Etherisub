@@ -230,7 +230,7 @@ impl Editor {
         if self.cue().is_none() {
             self.deselect(cx);
         }
-        self.key = None;
+        self.clear_key_selection();
         self.graph_range = None;
         self.inspector
             .sync(self.cue(), self.playback.time, true, window, cx);

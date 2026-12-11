@@ -375,6 +375,7 @@ impl Editor {
         let Some(time) = self.cue().and_then(|cue| Some(cue.start + key.at(cue)?)) else {
             return;
         };
+        self.formatting_editor.inline_key = None;
         let keys = &mut self.timeline_selection.keys;
         if toggle {
             if !keys.remove(&key) {
@@ -512,6 +513,7 @@ impl Editor {
                 if !marquee.additive {
                     self.timeline_selection.keys.clear();
                 }
+                self.formatting_editor.inline_key = None;
                 self.timeline_selection.keys.extend(hits);
                 self.key = None;
             }

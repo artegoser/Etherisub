@@ -56,7 +56,7 @@ impl Editor {
         self.selected = None;
         self.selected_layer = None;
         self.playback.loop_cue = false;
-        self.key = None;
+        self.clear_key_selection();
         if !importing {
             self.unload_media(window);
             self.ass_preview

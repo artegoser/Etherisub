@@ -6,10 +6,59 @@ use crate::model::{Property, Value};
 use super::{Editor, TimelineDrag};
 
 impl Editor {
+    pub(super) fn clear_key_selection(&mut self) {
+        self.key = None;
+        self.formatting_editor.inline_key = None;
+        self.timeline_selection.keys.clear();
+    }
+
+    pub(super) fn select_inline_key(&mut self, address: super::formatting::Address, index: usize) {
+        self.clear_key_selection();
+        self.formatting_editor.inline_key = Some((address, index));
+    }
+
+    pub(super) fn delete_key_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some((address, index)) = self.formatting_editor.inline_key.take() {
+            if let Some((list, i)) = self.cue_mut().and_then(|cue| address.list(cue))
+                && let Some(change) = list.get_mut(i)
+                && change.remove_key(index)
+            {
+                self.note_change(cx);
+            }
+            return true;
+        }
+        if !self.timeline_selection.keys.is_empty() {
+            let keys = std::mem::take(&mut self.timeline_selection.keys);
+            self.key = None;
+            if let Some(cue) = self.cue_mut() {
+                for key in keys.into_iter().rev() {
+                    if key.at(cue).is_none() {
+                        continue;
+                    }
+                    if let Some(property) = key.property {
+                        if let Some(track) = cue.tracks.get_mut(&property) {
+                            track.remove_key(key.index);
+                        }
+                    } else if let Some(shape) = cue.shape.as_mut() {
+                        shape.remove_key(key.index);
+                    }
+                }
+                self.note_change(cx);
+            }
+            return true;
+        }
+        if self.graph_key(true).is_some() {
+            self.remove_selected_key(cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn choose_property(&mut self, property: Property, cx: &mut Context<Self>) {
         if self.property != property {
             self.graph_range = None;
         }
+        self.formatting_editor.inline_key = None;
         self.property = property;
         self.key = None;
         cx.notify();
@@ -185,6 +234,7 @@ impl Editor {
                     self.property
                 ),
             );
+            self.clear_key_selection();
             self.key = Some(index);
             self.seek(time, window, cx);
             self.reveal_time();

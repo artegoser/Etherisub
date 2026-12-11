@@ -906,7 +906,14 @@ impl Editor {
                     ]
                 })
                 .collect();
-            set_mask(cue, Geometry::polygon(&points));
+            let path = Geometry::polygon(&points);
+            let at = (self.playback.time - cue.start).max(0.);
+            if !set_mask(cue, path, at, self.auto_key) {
+                self.vector_gesture = None;
+                self.preview_tool = Tool::EditMask;
+                self.status("Use the same vertex count to redraw an animated mask", cx);
+                return;
+            }
             self.vector_gesture = None;
             self.preview_tool = Tool::Select;
             self.inspector

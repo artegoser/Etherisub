@@ -609,7 +609,30 @@ pub fn clip_inverse(cue: &Cue) -> Option<bool> {
         })
 }
 
-pub fn set_mask(cue: &mut Cue, path: Geometry) {
+pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64, auto_key: bool) -> bool {
+    if let Some(mask) = cue
+        .layout
+        .formatting
+        .iter_mut()
+        .flat_map(|b| &mut b.changes)
+        .find_map(|op| match op {
+            Change::Mask(mask) => Some(mask),
+            _ => None,
+        })
+        .or_else(|| {
+            cue.layout
+                .ass_overrides
+                .iter_mut()
+                .find_map(|tag| tag.mask.as_mut())
+        })
+    {
+        if !mask.keys.is_empty() && !mask.path.matches_topology(&path) {
+            return false;
+        }
+        let animate = auto_key && mask.path.matches_topology(&path);
+        mask.edit_path(at, path, animate);
+        return true;
+    }
     let inverse = clip_inverse(cue).unwrap_or(cue.layout.inverse_clip);
     change_clip(cue, None);
     cue.layout.inverse_clip = false;
@@ -638,6 +661,7 @@ pub fn set_mask(cue: &mut Cue, path: Geometry) {
             },
         );
     }
+    true
 }
 
 pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
@@ -780,6 +804,25 @@ mod tests {
         );
         assert_eq!(cue.shape.unwrap().path.points().next(), Some([1.5, 2.0]));
         assert!(cue.text.is_empty());
+    }
+
+    #[test]
+    fn redrawing_an_animated_mask_preserves_the_other_keys() {
+        let mut cue = Cue::new(1, 0.0, 2.0, "Text");
+        let triangle = |x| Geometry::polygon(&[[x, 0.], [10., 0.], [10., 10.]]);
+        assert!(set_mask(&mut cue, triangle(0.), 0., false));
+        assert!(set_mask(&mut cue, triangle(4.), 1., true));
+        let before = cue.clone();
+        let quad = Geometry::polygon(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]]);
+        assert!(!set_mask(&mut cue, quad, 1., true));
+        assert_eq!(cue, before);
+        let change = &mut cue.layout.formatting[0].changes[0];
+        assert!(change.remove_key(1));
+        assert!(!change.remove_key(1));
+        assert_eq!(
+            change.path_mut().unwrap().path_at(0.).as_ref(),
+            &triangle(0.)
+        );
     }
 
     #[test]

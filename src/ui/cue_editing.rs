@@ -64,7 +64,7 @@ impl Editor {
         self.cue_tools.clear_selection();
         self.selected_layer = None;
         self.playback.loop_cue = false;
-        self.key = None;
+        self.clear_key_selection();
         self.graph_range = None;
         cx.notify();
     }
@@ -94,7 +94,7 @@ impl Editor {
             self.inspector.clear_selection();
             self.selected = Some(id);
             self.set_font_picker_open(false, window, cx);
-            self.key = None;
+            self.clear_key_selection();
             self.graph_range = None;
         }
         self.selected_layer = self.cue().map(|cue| cue.layer);
@@ -136,7 +136,7 @@ impl Editor {
     pub(super) fn delete_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.selected.take() {
             self.document.project.cues.retain(|cue| cue.id != id);
-            self.key = None;
+            self.clear_key_selection();
             let next = self
                 .document
                 .project

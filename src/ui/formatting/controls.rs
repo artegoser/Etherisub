@@ -433,7 +433,7 @@ impl Controls {
                     true
                 });
                 if let Some(i) = selected {
-                    editor.formatting_editor.inline_key = Some((address.clone(), i));
+                    editor.select_inline_key(address.clone(), i);
                 }
             }),
             cx,
@@ -456,7 +456,7 @@ impl Controls {
                     return;
                 };
                 let time = cue.start + key.at;
-                editor.formatting_editor.inline_key = Some((address.clone(), index));
+                editor.select_inline_key(address.clone(), index);
                 editor.seek(time, window, cx);
                 cx.notify();
             },

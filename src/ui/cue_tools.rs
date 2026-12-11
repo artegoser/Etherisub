@@ -146,7 +146,9 @@ impl Editor {
     }
 
     pub(super) fn selected_cue_ids(&self) -> BTreeSet<u64> {
-        if self.cue_tools.selected.is_empty() {
+        if self.tab == Tab::Timeline && !self.timeline_selection.clips.is_empty() {
+            self.timeline_selection.clips.clone()
+        } else if self.tab != Tab::Cues || self.cue_tools.selected.is_empty() {
             self.selected.into_iter().collect()
         } else {
             self.cue_tools.selected.clone()

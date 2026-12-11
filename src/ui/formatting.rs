@@ -374,7 +374,7 @@ impl Editor {
                     return;
                 };
                 editor.formatting_editor.selected = Some(address.clone());
-                editor.formatting_editor.inline_key = Some((address, index));
+                editor.select_inline_key(address, index);
                 editor.select_inspector_tab(super::inspector::InspectorTab::Animation, window, cx);
                 editor.seek(time, window, cx);
                 editor.note_change(cx);
