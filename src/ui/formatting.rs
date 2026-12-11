@@ -104,8 +104,59 @@ impl Address {
     }
 }
 
+type DragUpdate = std::rc::Rc<dyn Fn(f64, &mut Editor, &mut Window, &mut Context<Editor>)>;
+
+pub(super) struct HorizontalDrag {
+    origin: Pixels,
+    scale: f64,
+    initial: f64,
+    cue: Option<u64>,
+    update: DragUpdate,
+}
+impl Editor {
+    pub(super) fn begin_adjustment(
+        &mut self,
+        origin: Pixels,
+        initial: f64,
+        scale: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        update: impl Fn(f64, &mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+    ) {
+        if self.playback.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
+        self.formatting_editor.drag = Some(HorizontalDrag {
+            origin,
+            scale,
+            initial,
+            cue: self.selected,
+            update: std::rc::Rc::new(update),
+        });
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+    pub(super) fn drag_adjustment(
+        &mut self,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(drag) = &self.formatting_editor.drag else {
+            return false;
+        };
+        if self.selected == drag.cue {
+            let value = drag.initial + f64::from(f32::from(x - drag.origin)) * drag.scale;
+            let update = drag.update.clone();
+            update(value, self, window, cx);
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FormattingEditor {
+    pub(super) drag: Option<HorizontalDrag>,
     pub(super) dragging_color: bool,
     anchor: Option<(u64, usize)>,
     selected: Option<Address>,

@@ -35,21 +35,26 @@ impl Editor {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
                 InspectorTab::Style => form()
                     .when(!vector, |form| {
-                        form.child(self.style_text_input(cue, cx)).child(
-                            section("Typography", p).child(self.properties(
-                                cue,
-                                if self.has_selected_text() {
-                                    &[Property::Spacing]
-                                } else {
-                                    Property::TYPE
-                                },
-                                cx,
-                            )),
-                        )
+                        form.when(!self.has_selected_text(), |form| {
+                            form.child(
+                                section("Shared styles", p).child(self.style_library(cue, cx)),
+                            )
+                        })
+                        .child(self.style_text_input(cue, cx))
+                        .child(section("Typography", p).child(self.properties(
+                            cue,
+                            if self.has_selected_text() {
+                                &[Property::Spacing]
+                            } else {
+                                Property::TYPE
+                            },
+                            cx,
+                        )))
                     })
                     .child(self.appearance_controls(cue, cx)),
                 InspectorTab::Layout => form()
                     .child(self.placement_controls(cue, cx))
+                    .child(self.order_control(cue, cx))
                     .child(self.margin_controls(cue, cx))
                     .child(self.clipping_controls(cue, cx))
                     .children(self.formatting_section(cue, FormatSection::Layout, cx)),

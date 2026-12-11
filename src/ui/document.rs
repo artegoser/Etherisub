@@ -158,6 +158,7 @@ impl Editor {
             && !self.audio_timeline.editing()
             && !self.inspector.scrubbing()
             && !self.inspector.dragging_color(cx)
+            && self.formatting_editor.drag.is_none()
             && !self.formatting_editor.dragging_color
             && self.inline_edit.is_none()
         {

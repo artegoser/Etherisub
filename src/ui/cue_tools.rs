@@ -209,17 +209,16 @@ impl Editor {
         }
     }
 
-    fn save_current_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.cue_tools.style_name.read(cx).value();
+    fn save_current_style(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected else {
             return;
         };
         if !self
             .document
             .project
-            .save_style(id, &name, self.playback.time)
+            .save_style(id, name, self.playback.time)
         {
-            self.report("Select a text cue and enter a style name", cx);
+            self.report("Choose a name without commas or line breaks", cx);
             return;
         }
         self.note_change(cx);
@@ -240,6 +239,232 @@ impl Editor {
             self.inspector
                 .sync(self.cue(), self.playback.time, true, window, cx);
         }
+    }
+
+    pub(super) fn style_library(&self, cue: &crate::model::Cue, cx: &mut Context<Self>) -> Div {
+        use crate::model::{Property, track_tools::CueStyle};
+        let p = palette(cx);
+        let project = &self.document.project;
+        let mut counts = std::collections::BTreeMap::new();
+        for cue in &project.cues {
+            if let Some(name) = &cue.style {
+                *counts.entry(name).or_insert(0_usize) += 1;
+            }
+        }
+        let current = cue.style.clone();
+        let list = div()
+            .id("shared-styles")
+            .max_h(px(132.0))
+            .overflow_y_scroll()
+            .children(project.styles.iter().enumerate().map(|(i, (name, style))| {
+                let active = Some(name) == current.as_ref();
+                let count = counts.get(name).copied().unwrap_or_default();
+                let name = name.clone();
+                let [r, g, b] = style
+                    .value(Property::FillColor)
+                    .unwrap_or(Property::FillColor.default_value())
+                    .rgb();
+                let ink = u32::from_be_bytes([0, r, g, b]);
+                let size = style
+                    .value(Property::Size)
+                    .unwrap_or(Property::Size.default_value())
+                    .scalar();
+                let label = format!(
+                    "{} · {size:.1} px · {count} {}",
+                    style.font,
+                    if count == 1 { "cue" } else { "cues" }
+                );
+                div()
+                    .id(("shared-style", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(6.0))
+                    .h(px(44.0))
+                    .cursor_pointer()
+                    .when(active, |row| row.bg(rgb(p.selection())))
+                    .hover(move |row| row.bg(rgb(p.selected_hover())))
+                    .child(
+                        div()
+                            .w(px(42.0))
+                            .h(px(30.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .bg(rgb(
+                                if u32::from(r) + u32::from(g) * 2 + u32::from(b) > 550 {
+                                    0x15181c
+                                } else {
+                                    0xf6f7fa
+                                },
+                            ))
+                            .text_size(px(17.0))
+                            .text_color(rgb(ink))
+                            .when(!style.font.is_empty(), |d| {
+                                d.font_family(style.font.clone())
+                            })
+                            .when(style.emphasis[0], |d| d.font_weight(FontWeight::BOLD))
+                            .when(style.emphasis[1], |d| d.italic())
+                            .child("Aa"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(name.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.muted))
+                                    .truncate()
+                                    .child(label),
+                            ),
+                    )
+                    .when(active, |row| {
+                        row.child(super::icon("check").small().text_color(rgb(p.accent)))
+                    })
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.apply_shared_style(Some(&name), window, cx)
+                    }))
+            }));
+        let mut panel = div().flex().flex_col().gap(px(6.0));
+        if !project.styles.is_empty() {
+            panel = panel.child(list);
+        }
+        if let Some(name) = current
+            && let Some(style) = project.styles.get(&name)
+        {
+            let changed = &CueStyle::from_cue(cue, self.playback.time) != style;
+            let rename = name.clone();
+            let update = name.clone();
+            let reset = name.clone();
+            let n = counts.get(&name).copied().unwrap_or_default();
+            panel = panel.child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(p.accent_text()))
+                            .child(name.clone()),
+                    )
+                    .when(changed, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(p.muted))
+                                .child("Local changes"),
+                        )
+                    }),
+            );
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .flex_wrap()
+                    .child(
+                        button(
+                            "update-shared",
+                            format!("Update style ({n})"),
+                            false,
+                            cx.listener(move |editor, _, window, cx| {
+                                editor.save_current_style(&update, window, cx)
+                            }),
+                            cx,
+                        )
+                        .disabled(!changed),
+                    )
+                    .child(
+                        button(
+                            "reset-shared",
+                            "Reset",
+                            false,
+                            cx.listener(move |editor, _, window, cx| {
+                                editor.apply_shared_style(Some(&reset), window, cx)
+                            }),
+                            cx,
+                        )
+                        .disabled(!changed)
+                        .tooltip("Restore style and keep animated tracks"),
+                    )
+                    .child(button(
+                        "detach-style",
+                        "Unlink",
+                        false,
+                        cx.listener(move |editor, _, window, cx| {
+                            editor.apply_shared_style(None, window, cx)
+                        }),
+                        cx,
+                    ))
+                    .child(icon_button(
+                        "delete-shared",
+                        "trash",
+                        IconLabel::Hint("Delete style and keep cue appearance"),
+                        false,
+                        cx.listener(move |editor, _, _, cx| {
+                            if editor.document.project.remove_style(&name) {
+                                editor.note_change(cx);
+                            }
+                        }),
+                        cx,
+                    )),
+            );
+            panel = panel.child(self.style_name_row(Some(rename), cx));
+        } else {
+            panel = panel.child(self.style_name_row(None, cx));
+        }
+        panel
+    }
+
+    fn style_name_row(&self, current: Option<String>, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.cue_tools.style_name).small()),
+            )
+            .child(button(
+                "create-style",
+                "Create",
+                false,
+                cx.listener(|editor, _, window, cx| {
+                    let name = editor.cue_tools.style_name.read(cx).value();
+                    if editor.document.project.styles.contains_key(name.trim()) {
+                        editor.report("That name is taken. Select the style to update it.", cx);
+                        return;
+                    }
+                    editor.save_current_style(&name, window, cx);
+                }),
+                cx,
+            ))
+            .when_some(current, |row, old| {
+                row.child(button(
+                    "rename-style",
+                    "Rename",
+                    false,
+                    cx.listener(move |editor, _, window, cx| {
+                        let name = editor.cue_tools.style_name.read(cx).value();
+                        if editor.document.project.rename_style(&old, &name) {
+                            editor.note_change(cx);
+                            editor.focus.focus(window);
+                        } else {
+                            editor.report("Enter an unused style name without commas.", cx);
+                        }
+                    }),
+                    cx,
+                ))
+            })
     }
 
     pub(super) fn cue_tools_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -394,24 +619,7 @@ impl Editor {
                         .items_center()
                         .gap(px(4.0))
                         .flex_wrap()
-                        .child(styles)
-                        .child(
-                            div()
-                                .w(px(120.0))
-                                .child(Input::new(&self.cue_tools.style_name).small()),
-                        )
-                        .child(
-                            button(
-                                "save-cue-style",
-                                "Save / update style",
-                                false,
-                                cx.listener(|this, _, window, cx| {
-                                    this.save_current_style(window, cx)
-                                }),
-                                cx,
-                            )
-                            .disabled(self.cue().is_none_or(|cue| cue.shape.is_some())),
-                        ),
+                        .child(styles),
                 );
         }
         bar

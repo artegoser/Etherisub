@@ -16,6 +16,40 @@ use super::{
 };
 
 impl Editor {
+    pub(super) fn order_control(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
+        let id = cue.id;
+        value_field::row()
+            .items_end()
+            .child(value_field::ValueField::number(
+                format!("composite-{id}"),
+                "Draw order",
+                f64::from(cue.render_layer()),
+                "",
+                0,
+                cx,
+                move |n, editor, _, cx| {
+                    let Some(cue) = editor.cue_mut().filter(|c| c.id == id) else {
+                        return false;
+                    };
+                    cue.compositing_order = (cue.layer != n as i32).then_some(n as i32);
+                    editor.note_change(cx);
+                    true
+                },
+            ))
+            .child(button(
+                "use-layer-order",
+                "Follow layer",
+                cue.compositing_order.is_none(),
+                cx.listener(move |editor, _, _, cx| {
+                    if let Some(cue) = editor.cue_mut().filter(|c| c.id == id) {
+                        cue.compositing_order = None;
+                        editor.note_change(cx);
+                    }
+                }),
+                cx,
+            ))
+    }
+
     pub(super) fn margin_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let canvas = f64::from(self.document.project.width);
         let margin = (1.0 - cue.sample(Property::Width, self.playback.time)) * canvas * 0.5;

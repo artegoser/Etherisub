@@ -127,7 +127,160 @@ fn move_boundary(cue: &mut Cue, index: usize, time: f64) -> bool {
     true
 }
 
+fn set_word_end(cue: &mut Cue, index: usize, time: f64) -> bool {
+    let words = words(cue);
+    let Some(word) = words.get(index) else {
+        return false;
+    };
+    if time <= word.start || time > cue.end - cue.start {
+        return false;
+    }
+    if let Some(next) = words.get(index + 1) {
+        if next.start == word.end {
+            return move_boundary(cue, index + 1, time);
+        }
+        if time > next.start {
+            return false;
+        }
+    }
+    let address = word.address.clone();
+    if let Some((list, index)) = address.list(cue)
+        && let Change::Highlight { end, .. } = &mut list[index]
+    {
+        *end = time;
+        return true;
+    }
+    false
+}
+
 impl Editor {
+    fn word_timeline(
+        &self,
+        cue: &Cue,
+        words: &[Word<'_>],
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = palette(cx);
+        let id = cue.id;
+        let duration = cue.end - cue.start;
+        let start = cue.start;
+        let fraction = |t: f64| relative((t / duration).clamp(0.0, 1.0) as f32);
+        let width = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
+        let measure = width.clone();
+        let handle = |index: usize, at: f64, end: bool, cx: &Context<Self>| {
+            let width = width.clone();
+            div()
+                .id((if end { "word-end" } else { "word-start" }, index))
+                .absolute()
+                .top_0()
+                .h_full()
+                .left(fraction(at))
+                .ml(px(-5.0))
+                .w(px(10.0))
+                .flex()
+                .justify_center()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .child(div().w(px(2.0)).h_full().bg(rgb(p.accent)))
+                .hover(move |d| d.bg(rgb(p.selection())))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                        let pixels = width.get();
+                        if pixels <= 0.0 {
+                            return;
+                        }
+                        editor.formatting_editor.karaoke = Some((id, index));
+                        editor.begin_adjustment(
+                            event.position.x,
+                            at,
+                            duration / pixels,
+                            window,
+                            cx,
+                            move |local, editor, window, cx| {
+                                let t = editor
+                                    .document
+                                    .project
+                                    .snap(start + local.clamp(0.0, duration))
+                                    .clamp(start, start + duration);
+                                if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
+                                    && (if end {
+                                        set_word_end(cue, index, t - start)
+                                    } else {
+                                        move_boundary(cue, index, t - start)
+                                    })
+                                {
+                                    editor.note_change(cx);
+                                    editor.seek(t, window, cx);
+                                }
+                            },
+                        );
+                    }),
+                )
+        };
+        let current = &words[selected];
+        div()
+            .id("karaoke-lane")
+            .relative()
+            .h(px(38.0))
+            .flex_none()
+            .mx(px(5.0))
+            .bg(rgb(p.field))
+            .child(
+                canvas(
+                    move |bounds, _, _| measure.set(f64::from(f32::from(bounds.size.width))),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(words.iter().enumerate().map(|(index, word)| {
+                let t = (start + word.start).clamp(cue.start, cue.end);
+                div()
+                    .id(("timed-word", index))
+                    .absolute()
+                    .left(fraction(word.start))
+                    .right(fraction(duration - word.end))
+                    .top(px(3.0))
+                    .bottom(px(3.0))
+                    .overflow_hidden()
+                    .bg(rgb(if selected == index {
+                        p.selection()
+                    } else {
+                        p.panel
+                    }))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .truncate()
+                            .child(word.text.to_owned()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, _, window, cx| {
+                            editor.formatting_editor.karaoke = Some((id, index));
+                            editor.seek(t, window, cx);
+                        }),
+                    )
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .h_full()
+                    .left(fraction(cue.local(self.playback.time)))
+                    .w(px(1.0))
+                    .bg(rgb(p.playhead)),
+            )
+            .child(handle(selected, current.start, false, cx))
+            .child(handle(selected, current.end, true, cx))
+    }
+
     pub(in crate::ui) fn karaoke_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Option<Div> {
         if cue.shape.is_some() || cue.text.trim().is_empty() {
             return None;
@@ -219,6 +372,11 @@ impl Editor {
             }));
         Some(
             section
+                .child(self.word_timeline(cue, &words, selected, cx))
+                .child(value_field::label(
+                    "Drag the selected word’s edges to retime it.",
+                    cx,
+                ))
                 .child(word_list)
                 .child(
                     div()
@@ -344,7 +502,19 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Cue, move_boundary, start_karaoke, words};
+    use super::{Change, Cue, move_boundary, set_word_end, start_karaoke, words};
+
+    #[test]
+    fn dragging_word_edges_keeps_neighbors_contiguous_and_preserves_gaps() {
+        let mut cue = Cue::new(1, 10.0, 13.0, "One two three");
+        assert!(start_karaoke(&mut cue));
+        assert!(set_word_end(&mut cue, 0, 1.375));
+        assert_eq!(words(&cue)[1].start, 1.375);
+        assert!(!set_word_end(&mut cue, 0, 2.5));
+        assert!(set_word_end(&mut cue, 2, 2.75));
+        assert_eq!(words(&cue)[2].end, 2.75);
+        assert!(!set_word_end(&mut cue, 2, 3.01));
+    }
 
     #[test]
     fn word_timing_keeps_other_boundaries_and_styles() {

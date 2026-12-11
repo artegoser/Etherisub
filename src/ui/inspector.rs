@@ -908,11 +908,104 @@ impl Editor {
     }
 
     fn properties(&self, cue: &Cue, properties: &[Property], cx: &mut Context<Self>) -> Div {
-        div().children(
-            properties
-                .iter()
-                .map(|&property| self.property_row(cue, property, cx)),
-        )
+        div().children(properties.iter().map(|&property| {
+            let row = div().child(self.property_row(cue, property, cx));
+            let value = self
+                .inspector
+                .value_at(cue, property, self.playback.time)
+                .scalar();
+            let (lo, hi) = match property {
+                Property::Opacity
+                | Property::FillOpacity
+                | Property::ShadowOpacity
+                | Property::SecondaryOpacity
+                | Property::StrokeOpacity => (0.0, 1.0),
+                Property::ScaleX | Property::ScaleY => (0.0, 2.0),
+                Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
+                Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
+                Property::Spacing | Property::ShadowX | Property::ShadowY => (-30.0, 30.0),
+                _ => return row,
+            };
+            let p = palette(cx);
+            let lo = if value < lo { property.limits().0 } else { lo };
+            let hi = if value > hi { property.limits().1 } else { hi };
+            let fraction = relative(((value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32);
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+            let measure = bounds.clone();
+            row.child(
+                div()
+                    .id(("property-slider", property as usize))
+                    .relative()
+                    .h(px(16.0))
+                    .mx(px(5.0))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(
+                        canvas(move |b, _, _| measure.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(6.0))
+                            .w_full()
+                            .h(px(3.0))
+                            .bg(rgb(p.line)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(6.0))
+                            .w(fraction)
+                            .h(px(3.0))
+                            .bg(rgb(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(fraction)
+                            .ml(px(-5.0))
+                            .top(px(2.0))
+                            .size(px(11.0))
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                            let b = bounds.get();
+                            let width = f64::from(f32::from(b.size.width));
+                            if width <= 0.0 {
+                                return;
+                            }
+                            editor.begin_adjustment(
+                                b.origin.x,
+                                lo,
+                                (hi - lo) / width,
+                                window,
+                                cx,
+                                move |v, editor, window, cx| {
+                                    let v = v.clamp(lo, hi);
+                                    editor.set_inspector_value(property, v, cx);
+                                    if let Some(cue) = editor.cue() {
+                                        let field = Field::Value(property);
+                                        editor.inspector.number(field).sync(
+                                            editor.inspector.number_at(
+                                                field,
+                                                cue,
+                                                editor.playback.time,
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            );
+                            editor.drag_adjustment(event.position.x, window, cx);
+                        }),
+                    ),
+            )
+        }))
     }
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {

@@ -63,6 +63,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.formatting_editor.drag.take().is_some() {
+            self.finish_history();
+        }
         self.wheel_scroll.cancel();
         self.finish_property_scrub(cx);
         self.cue_range = None;
@@ -98,6 +101,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drag_adjustment(event.position.x, window, cx) {
+            return;
+        }
         self.move_preview(event.position, window, cx);
         self.move_timeline(event, window, cx);
         self.move_audio_drag(event, window, cx);
@@ -118,6 +124,9 @@ impl Editor {
         self.finish_preview_pan(button, cx);
         self.release_timeline_drag(event, window, cx);
         if button == MouseButton::Left {
+            if self.formatting_editor.drag.take().is_some() {
+                self.finish_history();
+            }
             self.finish_property_scrub(cx);
             self.finish_cue_range(event.position.x, window, cx);
             if self

@@ -34,6 +34,7 @@ pub(super) struct ValueField {
     label: SharedString,
     value: String,
     unit: &'static str,
+    numeric: Option<(f64, usize)>,
     editor: WeakEntity<Editor>,
     commit: Commit,
 }
@@ -51,6 +52,7 @@ impl ValueField {
             label: label.into(),
             value: value.into(),
             unit: "",
+            numeric: None,
             editor: cx.entity().downgrade(),
             commit: Rc::new(commit),
         }
@@ -81,12 +83,15 @@ impl ValueField {
             },
         );
         field.unit = unit;
+        field.numeric = Some((value, decimals));
         field
     }
 }
 
 impl RenderOnce for ValueField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id.clone();
+        let commit = self.commit.clone();
         let state = window.use_keyed_state(self.id, cx, |window, cx| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(self.value.clone()));
             let editor = self.editor.clone();
@@ -145,9 +150,45 @@ impl RenderOnce for ValueField {
             .gap(px(4.0))
             .child(
                 div()
+                    .id(id)
                     .text_size(px(12.0))
                     .text_color(rgb(p.muted))
-                    .child(self.label),
+                    .child(self.label)
+                    .when_some(self.numeric, |label, (value, decimals)| {
+                        let editor = self.editor;
+                        let step = match self.unit {
+                            "s" => 0.01,
+                            "%" => 0.25,
+                            "px" if decimals > 0 => 0.25,
+                            _ if decimals > 0 => 0.01,
+                            _ => 1.0,
+                        };
+                        label
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .hover(move |label| label.text_color(rgb(p.accent_text())))
+                            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                let commit = commit.clone();
+                                if let Some(editor) = editor.upgrade() {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.begin_adjustment(
+                                            event.position.x,
+                                            value,
+                                            step,
+                                            window,
+                                            cx,
+                                            move |next, editor, window, cx| {
+                                                commit(
+                                                    &format!("{next:.decimals$}"),
+                                                    editor,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
+                            })
+                    }),
             )
             .child(
                 Input::new(&input)
