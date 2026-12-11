@@ -344,13 +344,10 @@ impl Pipeline {
         subtitle_timing: SubtitleTiming,
         (backend, codec): (Backend, ff::Codec),
     ) -> Result<Self> {
-        let threads = std::thread::available_parallelism().map_or(2, |count| count.get().min(4));
+        let mut threading = crate::media::video_threading();
         let mut decoder = codec::context::Context::from_parameters(source.parameters())?;
-        decoder.set_threading(codec::threading::Config {
-            kind: codec::threading::Type::Frame,
-            count: threads,
-            ..Default::default()
-        });
+        threading.kind = codec::threading::Type::Frame;
+        decoder.set_threading(threading);
         let decoder = decoder.decoder().video()?;
         let input_height = decoder.height().max(1);
         let height = settings.height.unwrap_or(input_height).clamp(2, 4320) & !1;
@@ -393,11 +390,8 @@ impl Pipeline {
         let quality = usize::from(settings.quality) * ff::ffi::FF_QP2LAMBDA as usize;
         let encoder = if backend == Backend::Cpu {
             encoder.set_format(backend.input_format());
-            encoder.set_threading(codec::threading::Config {
-                kind: codec::threading::Type::Slice,
-                count: threads,
-                ..Default::default()
-            });
+            threading.kind = codec::threading::Type::Slice;
+            encoder.set_threading(threading);
             encoder.set_flags(flags | codec::Flags::QSCALE);
             encoder.set_quality(quality);
             encoder

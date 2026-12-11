@@ -264,13 +264,15 @@ fn key_move(
 fn clip_move(
     project: &Project,
     ids: &BTreeSet<u64>,
-    anchor: u64,
     axis: Axis,
     pointer_row: usize,
     drag: GroupDrag,
     raw: f64,
     snap: bool,
 ) -> (Option<Project>, bool, Option<f64>) {
+    let DragTarget::Clips(anchor) = drag.target else {
+        return (None, false, None);
+    };
     let layers = project.layer_ids();
     let layer_index = |layer| layers.iter().position(|&id| id == layer).unwrap_or(0);
     let moving: Vec<_> = project
@@ -427,7 +429,7 @@ impl Editor {
         self.timeline_drag = Some(TimelineDrag::Group(drag));
         let raw = axis.time(position.x.clamp(axis.start_x(), axis.end_x())) - drag.mouse_time;
         let (scene, blocked, snap) = match drag.target {
-            DragTarget::Clips(anchor) => {
+            DragTarget::Clips(_) => {
                 let row = axis.cue_lane_at(position.y).unwrap_or_else(|| {
                     if position.y < axis.bounds.top() {
                         0
@@ -438,7 +440,6 @@ impl Editor {
                 clip_move(
                     &self.document.project,
                     &self.timeline_selection.clips,
-                    anchor,
                     axis,
                     row,
                     drag,
@@ -589,11 +590,11 @@ mod tests {
         };
         let ids = BTreeSet::from([first, second]);
 
-        let (moved, blocked, _) = clip_move(&project, &ids, first, axis, 0, group, 1.0, false);
+        let (moved, blocked, _) = clip_move(&project, &ids, axis, 0, group, 1.0, false);
         assert!(!blocked);
         let moved = moved.unwrap();
         assert_eq!((moved.cues[0].start, moved.cues[1].start), (2.0, 3.0));
-        let (moved, blocked, _) = clip_move(&project, &ids, first, axis, 0, group, 2.0, false);
+        let (moved, blocked, _) = clip_move(&project, &ids, axis, 0, group, 2.0, false);
         assert!(blocked && moved.is_none());
         assert_eq!((project.cues[0].start, project.cues[1].start), (1.0, 2.0));
     }
@@ -616,7 +617,7 @@ mod tests {
         };
         let ids = BTreeSet::from([first, second]);
 
-        let (moved, blocked, snap) = clip_move(&project, &ids, first, axis, 0, group, 1.02, true);
+        let (moved, blocked, snap) = clip_move(&project, &ids, axis, 0, group, 1.02, true);
         assert_eq!((blocked, snap), (false, Some(4.0)));
         let moved = moved.unwrap();
         assert_eq!((moved.cues[0].start, moved.cues[1].end), (2.0, 4.0));

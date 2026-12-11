@@ -58,8 +58,8 @@ impl YuvColor {
 
     fn swscale_matrix(self) -> i32 {
         match self.matrix {
-            Matrix::Bt601 => ffi::SWS_CS_ITU601 as i32,
-            Matrix::Bt709 => ffi::SWS_CS_ITU709 as i32,
+            Matrix::Bt601 => ffi::SWS_CS_ITU601,
+            Matrix::Bt709 => ffi::SWS_CS_ITU709,
         }
     }
 

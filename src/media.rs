@@ -636,6 +636,13 @@ struct VideoReader<'a> {
     next_pts: f64,
 }
 
+pub(crate) fn video_threading() -> ff::codec::threading::Config {
+    ff::codec::threading::Config {
+        count: thread::available_parallelism().map_or(2, |count| count.get().min(4)),
+        ..Default::default()
+    }
+}
+
 impl<'a> VideoReader<'a> {
     fn open(input: &'a mut Input, prefer_hardware: bool) -> Result<Self> {
         let stream = input
@@ -645,11 +652,7 @@ impl<'a> VideoReader<'a> {
             .context("No video stream")?;
         let (index, time_base) = (stream.index(), f64::from(stream.time_base()));
         let mut context = ff::codec::context::Context::from_parameters(stream.parameters())?;
-        let threading = ff::codec::threading::Config {
-            count: thread::available_parallelism().map_or(2, |count| count.get().min(4)),
-            ..Default::default()
-        };
-        context.set_threading(threading);
+        context.set_threading(video_threading());
         let hardware = prefer_hardware
             .then(|| attach_hardware(&mut context))
             .flatten();

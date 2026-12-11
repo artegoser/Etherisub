@@ -140,7 +140,7 @@ impl Store {
                 Some((modified, directory))
             })
             .collect();
-        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
         candidates.into_iter().find_map(|(_, directory)| {
             let lock = File::options()
                 .read(true)
@@ -346,7 +346,7 @@ impl Editor {
         self.recovery.restoring = true;
         let task = self.recovery.task(move |store| {
             if let Err(error) = store.save(&pending.draft) {
-                return Err((pending, error));
+                return Err((Box::new(pending), error));
             }
             let mut draft = Draft {
                 project: pending.draft.project.clone(),
@@ -393,7 +393,7 @@ impl Editor {
                         }
                     }
                     Err((pending, error)) => {
-                        editor.recovery.pending = Some(pending);
+                        editor.recovery.pending = Some(*pending);
                         editor.report(
                             format!("Could not preserve the recovered draft: {error:#}"),
                             cx,

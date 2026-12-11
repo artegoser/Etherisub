@@ -307,14 +307,10 @@ impl Drawing {
             let local = cue.local(time);
             let mut points = points.iter().copied();
             let map = |original| points.next().unwrap_or(original);
-            match &mut cue.layout.formatting[block].changes[change] {
-                change @ (Change::Mask(_) | Change::Graphic(_)) => {
-                    let shape = change.path_mut().unwrap();
-                    let mut path = shape.path_at(local).into_owned();
-                    path.map_points(map);
-                    shape.edit_path(local, path, auto_key);
-                }
-                _ => {}
+            if let Some(shape) = cue.layout.formatting[block].changes[change].path_mut() {
+                let mut path = shape.path_at(local).into_owned();
+                path.map_points(map);
+                shape.edit_path(local, path, auto_key);
             }
             return;
         }

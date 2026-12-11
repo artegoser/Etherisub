@@ -1521,10 +1521,9 @@ fn encode_cue(
         if pending
             .as_ref()
             .is_none_or(|(_, previous)| *previous != body)
+            && let Some((from, previous)) = pending.replace((at, body))
         {
-            if let Some((from, previous)) = pending.replace((at, body)) {
-                write_event(from, at, &previous)?;
-            }
+            write_event(from, at, &previous)?;
         }
         at = next;
     }

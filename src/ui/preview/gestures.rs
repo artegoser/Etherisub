@@ -61,7 +61,7 @@ pub(super) fn shape_rotation_grip(
 pub(in crate::ui) enum Drag {
     Motion(super::motion::MotionDrag),
     Layout(super::layout_handles::LayoutDrag),
-    Move(MoveDrag),
+    Move(Box<MoveDrag>),
     Rotate(RotateDrag),
 }
 
@@ -537,7 +537,7 @@ impl Editor {
                     .iter()
                     .any(|property| cue.tracks.contains_key(property))))
         .then(|| cue.clone());
-        self.preview_drag = Some(Drag::Move(MoveDrag {
+        self.preview_drag = Some(Drag::Move(Box::new(MoveDrag {
             start,
             frame,
             last_delta: Point::default(),
@@ -561,7 +561,7 @@ impl Editor {
             edge,
             wrap_center: cue.wrap_center(self.property_edit_time(Property::Width)),
             clipped_shape,
-        }));
+        })));
     }
 
     pub(in crate::ui) fn move_preview(

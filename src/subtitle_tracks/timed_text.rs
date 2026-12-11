@@ -136,15 +136,21 @@ pub(super) fn extract(
         let text = if let Some(utf16) = text.strip_prefix(&[0xFE, 0xFF]) {
             String::from_utf16_lossy(
                 &utf16
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_be_bytes)
                     .collect::<Vec<_>>(),
             )
         } else if let Some(utf16) = text.strip_prefix(&[0xFF, 0xFE]) {
             String::from_utf16_lossy(
                 &utf16
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
                     .collect::<Vec<_>>(),
             )
         } else {

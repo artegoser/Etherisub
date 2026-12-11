@@ -413,7 +413,8 @@ impl Editor {
             .disabled(!can_replace)
             .when(!can_replace, |button| button.opacity(0.38))
         };
-        let options: [(_, _, _, bool, fn(&mut Options) -> &mut bool); 3] = [
+        type Toggle = fn(&mut Options) -> &mut bool;
+        let options: [(_, _, _, bool, Toggle); 3] = [
             (
                 "match-case",
                 "letter-case",

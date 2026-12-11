@@ -1078,8 +1078,10 @@ mod tests {
 
     #[test]
     fn trim_snaps_to_an_imported_edge_before_the_frame_delta_changes() {
-        let mut project = Project::default();
-        project.fps = 293.0 / 12.0;
+        let mut project = Project {
+            fps: 293.0 / 12.0,
+            ..Default::default()
+        };
         let start = 1225.8839590443686;
         let end = 1226.3276450511944;
         let id = project.add(start, end, "Shape");

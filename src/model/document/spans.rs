@@ -185,7 +185,7 @@ mod tests {
         let blocks = resolve(vec![span.clone()], &cue).unwrap();
         assert_eq!(blocks[1].character, 3);
         assert_eq!(blocks[1].changes, [Change::Inherit(Attribute::Italic)]);
-        assert_eq!(store(blocks, 5), [span.clone()]);
+        assert_eq!(store(blocks, 5), std::slice::from_ref(&span));
         assert!(resolve(vec![span.clone(), span], &cue).is_err());
     }
 }

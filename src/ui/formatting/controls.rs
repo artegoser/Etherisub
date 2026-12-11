@@ -44,8 +44,7 @@ impl Controls {
         &self,
         name: &'static str,
         value: f64,
-        unit: &'static str,
-        decimals: usize,
+        (unit, decimals): (&'static str, usize),
         range: (f64, f64),
         cx: &Context<Editor>,
         write: impl Fn(&mut Change, f64) -> bool + 'static,
@@ -130,14 +129,21 @@ impl Controls {
         let dimension = (-100_000.0, 100_000.0);
         macro_rules! field {
             ($name:literal,$value:expr,$unit:literal,$decimals:literal,$range:expr,$pat:pat => $value_at:expr) => {
-                self.number($name, $value, $unit, $decimals, $range, cx, |change, n| {
-                    if let $pat = change {
-                        $value_at = n;
-                        true
-                    } else {
-                        false
-                    }
-                })
+                self.number(
+                    $name,
+                    $value,
+                    ($unit, $decimals),
+                    $range,
+                    cx,
+                    |change, n| {
+                        if let $pat = change {
+                            $value_at = n;
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
             };
         }
         match change {
@@ -167,8 +173,7 @@ impl Controls {
                     self.number(
                         name,
                         point[axis],
-                        "px",
-                        2,
+                        ("px", 2),
                         dimension,
                         cx,
                         move |change, n| match change {
@@ -244,8 +249,7 @@ impl Controls {
         self.number(
             name,
             bounds[index],
-            "px",
-            1,
+            ("px", 1),
             (-100000.0, 100000.0),
             cx,
             move |change, n| {
@@ -322,8 +326,7 @@ impl Controls {
                     self.number(
                         label,
                         coords[axis],
-                        "px",
-                        2,
+                        ("px", 2),
                         (-100_000.0, 100_000.0),
                         cx,
                         move |change, n| {
@@ -500,8 +503,7 @@ impl Controls {
             .child(self.number(
                 "Time in cue",
                 key.at,
-                "s",
-                3,
+                ("s", 3),
                 (0.0, self.duration.max(key.at)),
                 cx,
                 move |change, time| {
@@ -549,8 +551,7 @@ impl Controls {
             form.child(self.number(
                 "Value",
                 value.scalar() * scale,
-                if property.is_percent() { "%" } else { "" },
-                2,
+                (if property.is_percent() { "%" } else { "" }, 2),
                 (lo * scale, hi * scale),
                 cx,
                 move |change, v| {
