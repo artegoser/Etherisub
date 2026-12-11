@@ -30,7 +30,11 @@ impl Editor {
         };
         let header = self.inspector_header(selected, project_settings, cx);
         let fields = if project_settings {
-            Some(form().child(self.subtitle_settings_panel(cx)))
+            Some(
+                form()
+                    .child(self.subtitle_settings_panel(cx))
+                    .child(section("Shared styles", p).child(self.style_library(None, cx))),
+            )
         } else {
             selected.map(|cue| match tab {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
@@ -38,7 +42,8 @@ impl Editor {
                     .when(!vector, |form| {
                         form.when(!self.has_selected_text(), |form| {
                             form.child(
-                                section("Shared styles", p).child(self.style_library(cue, cx)),
+                                section("Shared styles", p)
+                                    .child(self.style_library(Some(cue), cx)),
                             )
                         })
                         .child(self.style_text_input(cue, cx))
@@ -482,6 +487,42 @@ impl Editor {
                     }),
             )
             .child(self.subtitle_text_input(cue.id, false, cx))
+            .when_some(selection.cloned(), |row, bytes| {
+                use crate::ui::selector::{Choice, Selector};
+                let id = cue.id;
+                row.child(
+                    Selector::new(
+                        "selection-style",
+                        "Style selected text",
+                        cx.entity().downgrade(),
+                        move |name: String, editor, _, cx| {
+                            if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
+                                let change = if name.is_empty() {
+                                    crate::model::formatting::Change::Inherit(
+                                        crate::model::document::Attribute::Style,
+                                    )
+                                } else {
+                                    crate::model::formatting::Change::ResetStyle(Some(name))
+                                };
+                                crate::model::inline::apply(cue, bytes.clone(), change);
+                                editor.note_change(cx);
+                            }
+                        },
+                    )
+                    .group(
+                        "Shared styles",
+                        std::iter::once(Choice::new(String::new(), "Use cue style"))
+                            .chain(
+                                self.document
+                                    .project
+                                    .styles
+                                    .keys()
+                                    .map(|name| Choice::new(name.clone(), name.clone())),
+                            )
+                            .collect(),
+                    ),
+                )
+            })
     }
 
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {

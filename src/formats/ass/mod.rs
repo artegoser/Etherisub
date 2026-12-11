@@ -833,7 +833,8 @@ fn write_native_style(
     style.apply(&mut cue);
     let color = |property, opacity| {
         let [r, g, b] = cue.color(property, 0.0);
-        let alpha = ((1.0 - cue.sample(opacity, 0.0)) * 255.0).round() as u8;
+        let alpha = ((1.0 - cue.sample(opacity, 0.0) * cue.sample(Property::Opacity, 0.0)) * 255.0)
+            .round() as u8;
         format!("&H{alpha:02X}{b:02X}{g:02X}{r:02X}")
     };
     writeln!(
@@ -1313,7 +1314,12 @@ fn encode_cue(
         .filter(|s| !cue.layout.inverse_clip && s.matches_appearance(cue));
     let automatic = automatic_placement(cue);
     let omit = |tag: &str| automatic && position_tag(tag);
-    let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
+    let restores_cue_style = changes().any(|change| {
+        matches!(
+            change,
+            Change::ResetStyle(None) | Change::Inherit(crate::model::document::Attribute::Style)
+        )
+    });
     let timed = dynamic
         && changes()
             .any(|change| matches!(change, Change::Animated { .. } | Change::Highlight { .. }));

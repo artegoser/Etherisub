@@ -42,6 +42,7 @@ pub(super) struct CueTools {
     scope: TimingScope,
     offset: Entity<InputState>,
     style_name: Entity<InputState>,
+    managed_style: Option<String>,
 }
 
 impl CueTools {
@@ -57,6 +58,7 @@ impl CueTools {
             batch_open: false,
             scope: TimingScope::default(),
             offset: cx.new(|cx| InputState::new(window, cx).placeholder("Offset in ms")),
+            managed_style: None,
             style_name: cx.new(|cx| InputState::new(window, cx).placeholder("Style name")),
         }
     }
@@ -76,6 +78,7 @@ impl CueTools {
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Editor>) {
         self.clear_selection();
         self.visible.clear();
+        self.managed_style = None;
         self.speaker = None;
         self.layer = None;
         self.issues_only = false;
@@ -243,7 +246,11 @@ impl Editor {
         }
     }
 
-    pub(super) fn style_library(&self, cue: &crate::model::Cue, cx: &mut Context<Self>) -> Div {
+    pub(super) fn style_library(
+        &self,
+        cue: Option<&crate::model::Cue>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         use crate::model::{Property, track_tools::CueStyle};
         let p = palette(cx);
         let project = &self.document.project;
@@ -253,7 +260,17 @@ impl Editor {
                 *counts.entry(name).or_insert(0_usize) += 1;
             }
         }
-        let current = cue.style.clone();
+        let managing = cue.is_none();
+        let current = if managing {
+            self.cue_tools
+                .managed_style
+                .as_ref()
+                .filter(|n| project.styles.contains_key(*n))
+                .or_else(|| project.styles.keys().next())
+                .cloned()
+        } else {
+            cue.and_then(|c| c.style.clone())
+        };
         let list = div()
             .id("shared-styles")
             .max_h(px(132.0))
@@ -330,7 +347,12 @@ impl Editor {
                         row.child(super::icon("check").small().text_color(rgb(p.accent)))
                     })
                     .on_click(cx.listener(move |editor, _, window, cx| {
-                        editor.apply_shared_style(Some(&name), window, cx)
+                        if managing {
+                            editor.cue_tools.managed_style = Some(name.clone());
+                            cx.notify();
+                        } else {
+                            editor.apply_shared_style(Some(&name), window, cx)
+                        }
                     }))
             }));
         let mut panel = div().flex().flex_col().gap(px(6.0));
@@ -340,7 +362,10 @@ impl Editor {
         if let Some(name) = current
             && let Some(style) = project.styles.get(&name)
         {
-            let changed = &CueStyle::from_cue(cue, self.playback.time) != style;
+            let changed =
+                cue.is_some_and(|cue| &CueStyle::from_cue(cue, self.playback.time) != style);
+            let duplicate = name.clone();
+            let copy = name.clone();
             let rename = name.clone();
             let update = name.clone();
             let reset = name.clone();
@@ -371,40 +396,76 @@ impl Editor {
                     .items_center()
                     .gap(px(4.0))
                     .flex_wrap()
-                    .child(
-                        button(
-                            "update-shared",
-                            format!("Update style ({n})"),
+                    .when(!managing, |row| {
+                        row.child(
+                            button(
+                                "update-shared",
+                                format!("Update style ({n})"),
+                                false,
+                                cx.listener(move |editor, _, window, cx| {
+                                    editor.save_current_style(&update, window, cx)
+                                }),
+                                cx,
+                            )
+                            .disabled(!changed),
+                        )
+                        .child(
+                            button(
+                                "reset-shared",
+                                "Reset",
+                                false,
+                                cx.listener(move |editor, _, window, cx| {
+                                    editor.apply_shared_style(Some(&reset), window, cx)
+                                }),
+                                cx,
+                            )
+                            .disabled(!changed)
+                            .tooltip("Restore style and keep animated tracks"),
+                        )
+                        .child(button(
+                            "detach-style",
+                            "Unlink",
                             false,
                             cx.listener(move |editor, _, window, cx| {
-                                editor.save_current_style(&update, window, cx)
+                                editor.apply_shared_style(None, window, cx)
                             }),
                             cx,
-                        )
-                        .disabled(!changed),
-                    )
-                    .child(
-                        button(
-                            "reset-shared",
-                            "Reset",
+                        ))
+                    })
+                    .when(managing, |row| {
+                        row.child(button(
+                            "duplicate-style",
+                            "Duplicate",
                             false,
-                            cx.listener(move |editor, _, window, cx| {
-                                editor.apply_shared_style(Some(&reset), window, cx)
+                            cx.listener(move |editor, _, _, cx| {
+                                let p = &mut editor.document.project;
+                                if let Some(style) = p.styles.get(&duplicate).cloned()
+                                    && let Some(new) = p.insert_style_copy(&duplicate, style)
+                                {
+                                    editor.cue_tools.managed_style = Some(new);
+                                    editor.note_change(cx);
+                                }
                             }),
                             cx,
+                        ))
+                        .child(
+                            button(
+                                "copy-style",
+                                "Copy",
+                                false,
+                                cx.listener(move |editor, _, _, cx| {
+                                    if let Some(style) = editor.document.project.styles.get(&copy)
+                                        && let Ok(json) = serde_json::to_string(&(&copy, style))
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(json));
+                                        editor.status("Style copied", cx);
+                                    }
+                                }),
+                                cx,
+                            )
+                            .tooltip("Copy style to another project"),
                         )
-                        .disabled(!changed)
-                        .tooltip("Restore style and keep animated tracks"),
-                    )
-                    .child(button(
-                        "detach-style",
-                        "Unlink",
-                        false,
-                        cx.listener(move |editor, _, window, cx| {
-                            editor.apply_shared_style(None, window, cx)
-                        }),
-                        cx,
-                    ))
+                    })
                     .child(icon_button(
                         "delete-shared",
                         "trash",
@@ -418,14 +479,39 @@ impl Editor {
                         cx,
                     )),
             );
-            panel = panel.child(self.style_name_row(Some(rename), cx));
-        } else {
-            panel = panel.child(self.style_name_row(None, cx));
+            panel = panel.child(self.style_name_row(Some(rename), managing, cx));
+        } else if !managing {
+            panel = panel.child(self.style_name_row(None, false, cx));
+        }
+        if managing {
+            panel = panel.child(button(
+                "paste-style",
+                "Paste style",
+                false,
+                cx.listener(|editor, _, _, cx| {
+                    let item = cx.read_from_clipboard().and_then(|item| item.text());
+                    if let Some((name, style)) =
+                        item.and_then(|text| serde_json::from_str::<(String, CueStyle)>(&text).ok())
+                        && let Some(new) = editor.document.project.insert_style_copy(&name, style)
+                    {
+                        editor.cue_tools.managed_style = Some(new);
+                        editor.note_change(cx);
+                    } else {
+                        editor.report("Copy a shared style first", cx);
+                    }
+                }),
+                cx,
+            ));
         }
         panel
     }
 
-    fn style_name_row(&self, current: Option<String>, cx: &mut Context<Self>) -> Div {
+    fn style_name_row(
+        &self,
+        current: Option<String>,
+        managing: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .items_center()
@@ -436,20 +522,22 @@ impl Editor {
                     .min_w_0()
                     .child(Input::new(&self.cue_tools.style_name).small()),
             )
-            .child(button(
-                "create-style",
-                "Create",
-                false,
-                cx.listener(|editor, _, window, cx| {
-                    let name = editor.cue_tools.style_name.read(cx).value();
-                    if editor.document.project.styles.contains_key(name.trim()) {
-                        editor.report("That name is taken. Select the style to update it.", cx);
-                        return;
-                    }
-                    editor.save_current_style(&name, window, cx);
-                }),
-                cx,
-            ))
+            .when(!managing, |row| {
+                row.child(button(
+                    "create-style",
+                    "Create",
+                    false,
+                    cx.listener(|editor, _, window, cx| {
+                        let name = editor.cue_tools.style_name.read(cx).value();
+                        if editor.document.project.styles.contains_key(name.trim()) {
+                            editor.report("That name is taken. Select the style to update it.", cx);
+                            return;
+                        }
+                        editor.save_current_style(&name, window, cx);
+                    }),
+                    cx,
+                ))
+            })
             .when_some(current, |row, old| {
                 row.child(button(
                     "rename-style",
@@ -458,6 +546,7 @@ impl Editor {
                     cx.listener(move |editor, _, window, cx| {
                         let name = editor.cue_tools.style_name.read(cx).value();
                         if editor.document.project.rename_style(&old, &name) {
+                            editor.cue_tools.managed_style = Some(name.trim().to_owned());
                             editor.note_change(cx);
                             editor.focus.focus(window);
                         } else {

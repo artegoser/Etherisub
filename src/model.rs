@@ -514,6 +514,7 @@ pub struct Cue {
     pub strike: bool,
     pub layout: Layout,
     pub style: Option<String>,
+    pub(crate) style_overrides: BTreeSet<Property>,
     pub tracks: std::collections::BTreeMap<Property, Track>,
     pub ass_event: Option<Arc<AssEvent>>,
     pub(crate) original_placement: Option<Placement>,
@@ -632,6 +633,7 @@ impl Cue {
             strike: false,
             layout: Layout::default(),
             style: None,
+            style_overrides: BTreeSet::new(),
             tracks: Default::default(),
             ass_event: None,
             original_placement: None,
@@ -857,6 +859,9 @@ impl Cue {
         } else {
             Value::Scalar(self.sample(property, time))
         };
+        if self.style.is_some() && property.inline() && !auto_key {
+            self.style_overrides.insert(property);
+        }
         let track = self.track_mut(property);
         let key_value = track.translate(value, true);
         if auto_key {

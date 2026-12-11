@@ -247,7 +247,8 @@ impl StoredCue {
             }
         });
         if let Some(style) = style {
-            cue.tracks.retain(|p, t| !style.inherited(*p, t));
+            cue.tracks
+                .retain(|p, t| cue.style_overrides.contains(p) || !style.inherited(*p, t));
         }
         let base = style.map_or([false; 4], |s| s.emphasis);
         let [bold, italic, underline, strike] = std::array::from_fn(|i| {
@@ -300,6 +301,10 @@ impl StoredCue {
         cue.italic = self.italic.unwrap_or(cue.italic);
         cue.underline = self.underline.unwrap_or(cue.underline);
         cue.strike = self.strike.unwrap_or(cue.strike);
+        if cue.style.is_some() {
+            cue.style_overrides
+                .extend(self.tracks.keys().copied().filter(|p| p.inline()));
+        }
         cue.tracks.extend(self.tracks);
         cue.layout.formatting = spans::resolve(self.spans, &cue)?;
         match self.reset_placement {

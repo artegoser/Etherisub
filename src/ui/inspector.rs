@@ -687,6 +687,11 @@ impl Editor {
         if self.selected != Some(drag.target.1) {
             return false;
         }
+        let delta = if window.modifiers().shift {
+            delta * 0.1
+        } else {
+            delta
+        };
         let Some(((field, _), value)) = drag.advance(delta) else {
             return false;
         };
@@ -918,6 +923,18 @@ impl Editor {
                 | Property::ShadowOpacity
                 | Property::SecondaryOpacity
                 | Property::StrokeOpacity => (0.0, 1.0),
+                Property::Size => (1., 160.),
+                Property::OutlineX | Property::OutlineY => (0., 20.),
+                Property::ShearX | Property::ShearY => (-2., 2.),
+                Property::X
+                | Property::Y
+                | Property::OriginX
+                | Property::OriginY
+                | Property::ClipLeft
+                | Property::ClipTop
+                | Property::ClipRight
+                | Property::ClipBottom => (0., 1.),
+                Property::Width => (0.01, 1.),
                 Property::ScaleX | Property::ScaleY => (0.0, 2.0),
                 Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
                 Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
@@ -976,10 +993,15 @@ impl Editor {
                             if width <= 0.0 {
                                 return;
                             }
+                            let (origin, initial, scale) = if event.modifiers.shift {
+                                (event.position.x, value, 0.1)
+                            } else {
+                                (b.origin.x, lo, 1.)
+                            };
                             editor.begin_adjustment(
-                                b.origin.x,
-                                lo,
-                                (hi - lo) / width,
+                                origin,
+                                initial,
+                                scale * (hi - lo) / width,
                                 window,
                                 cx,
                                 move |v, editor, window, cx| {
@@ -1064,6 +1086,43 @@ impl Editor {
                     .text_size(px(12.0))
                     .text_color(rgb(if active { p.accent_text() } else { p.text }))
                     .child(property.label()),
+            )
+            .when(
+                !selection
+                    && cue
+                        .style
+                        .as_ref()
+                        .and_then(|n| self.document.project.styles.get(n))
+                        .is_some_and(|style| {
+                            style.value(property).is_some()
+                                && cue.tracks.get(&property).is_some_and(|t| {
+                                    t.keys.is_empty()
+                                        && (cue.style_overrides.contains(&property)
+                                            || !style.inherited(property, t))
+                                })
+                        }),
+                |row| {
+                    row.child(
+                        Button::new(("reset-style-value", property as usize))
+                            .small()
+                            .ghost()
+                            .label("Reset")
+                            .tooltip("Restore this property from each selected cue’s style")
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                let ids = editor.selected_cue_ids();
+                                if editor.document.project.reset_style_property(&ids, property) {
+                                    editor.note_change(cx);
+                                    editor.inspector.sync(
+                                        editor.cue(),
+                                        editor.playback.time,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                },
             )
             .child(div().w(px(VALUE_WIDTH)).flex_none().child(input))
             .when(!selection, |row| {

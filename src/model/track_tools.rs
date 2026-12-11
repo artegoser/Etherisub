@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{Cue, Project, Property, Track, Value, cue_tools};
 
 const STYLE_PROPERTIES: &[Property] = &[
+    Property::Opacity,
     Property::Size,
     Property::Spacing,
     Property::ScaleX,
@@ -74,7 +75,7 @@ impl CueStyle {
             && self
                 .values
                 .iter()
-                .all(|(p, v)| STYLE_PROPERTIES.contains(p) && p.valid(*v))
+                .all(|(p, v)| STYLE_PROPERTIES.contains(p) && p.in_bounds(*v))
     }
 
     pub(crate) fn from_cue(cue: &Cue, time: f64) -> Self {
@@ -135,7 +136,8 @@ impl CueStyle {
             cue.layout.margins = self.margins;
         }
         for axis in [Property::OutlineX, Property::OutlineY] {
-            if !self.values.contains_key(&axis)
+            if !cue.style_overrides.contains(&axis)
+                && !self.values.contains_key(&axis)
                 && cue
                     .tracks
                     .get(&axis)
@@ -145,13 +147,16 @@ impl CueStyle {
             }
         }
         for (&p, &value) in &self.values {
-            if cue.tracks.get(&p).is_none_or(|t| previous.inherited(p, t)) {
+            if !cue.style_overrides.contains(&p)
+                && cue.tracks.get(&p).is_none_or(|t| previous.inherited(p, t))
+            {
                 cue.track_mut(p).value = value;
             }
         }
     }
 
     pub(crate) fn apply(&self, cue: &mut Cue) {
+        cue.style_overrides.clear();
         cue.font.clone_from(&self.font);
         [cue.bold, cue.italic, cue.underline, cue.strike] = self.emphasis;
         cue.layout.border_style = self.border_style;
@@ -219,6 +224,7 @@ impl Project {
         }
         let style = CueStyle::from_cue(cue, time);
         cue.style = Some(name.to_owned());
+        cue.style_overrides.clear();
         let previous = self.styles.get(name);
         for cue in self
             .cues
@@ -255,9 +261,55 @@ impl Project {
                 style.apply(cue);
             }
             cue.style = name.map(str::to_owned);
+            cue.style_overrides.clear();
             changed = true;
         }
         changed
+    }
+
+    pub fn reset_style_property(&mut self, ids: &BTreeSet<u64>, property: Property) -> bool {
+        let mut changed = false;
+        for cue in &mut self.cues {
+            if !ids.contains(&cue.id)
+                || cue
+                    .tracks
+                    .get(&property)
+                    .is_some_and(|t| !t.keys.is_empty())
+            {
+                continue;
+            }
+            let Some(style) = cue.style.as_ref().and_then(|n| self.styles.get(n)) else {
+                continue;
+            };
+            if !STYLE_PROPERTIES.contains(&property) {
+                continue;
+            }
+            changed |= cue.style_overrides.remove(&property);
+            if let Some(&value) = style.values.get(&property) {
+                let t = cue.track_mut(property);
+                changed |= t.value != value || t.offset != 0.;
+                t.value = value;
+                t.offset = 0.;
+            } else {
+                changed |= cue.tracks.remove(&property).is_some();
+            }
+        }
+        changed
+    }
+
+    pub fn insert_style_copy(&mut self, name: &str, style: CueStyle) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains([',', '\n', '\r', '{', '}', '\\']) || !style.valid() {
+            return None;
+        }
+        let mut candidate = name.to_owned();
+        let mut suffix = 2;
+        while self.styles.contains_key(&candidate) {
+            candidate = format!("{name} {suffix}");
+            suffix += 1;
+        }
+        self.styles.insert(candidate.clone(), style);
+        Some(candidate)
     }
 
     pub fn rename_style(&mut self, old: &str, new: &str) -> bool {
@@ -269,33 +321,46 @@ impl Project {
             return false;
         };
         self.styles.insert(new.to_owned(), style);
-        self.replace_style_references(old, Some(new));
+        self.replace_style_references(old, Some(new), &[]);
         true
     }
 
     pub fn remove_style(&mut self, name: &str) -> bool {
-        if self.styles.remove(name).is_none() {
+        let Some(style) = self.styles.remove(name) else {
             return false;
-        }
-        self.replace_style_references(name, None);
+        };
+        let mut sample = Cue::new(1, 0., 1., "");
+        style.apply(&mut sample);
+        self.replace_style_references(name, None, &cue_tools::line_appearance(&sample, 0.));
         true
     }
 
-    fn replace_style_references(&mut self, old: &str, new: Option<&str>) {
+    fn replace_style_references(
+        &mut self,
+        old: &str,
+        new: Option<&str>,
+        appearance: &[super::formatting::Change],
+    ) {
+        use super::formatting::Change;
         for cue in &mut self.cues {
             if cue.style.as_deref() == Some(old) {
                 cue.style = new.map(str::to_owned);
+                if new.is_none() {
+                    cue.style_overrides.clear();
+                }
             }
-            for op in cue
-                .layout
-                .formatting
-                .iter_mut()
-                .flat_map(|block| &mut block.changes)
-            {
-                if let super::formatting::Change::ResetStyle(name) = op
-                    && name.as_deref() == Some(old)
-                {
-                    *name = new.map(str::to_owned);
+            for block in &mut cue.layout.formatting {
+                for index in (0..block.changes.len()).rev() {
+                    if let Change::ResetStyle(name) = &mut block.changes[index]
+                        && name.as_deref() == Some(old)
+                    {
+                        *name = new.map(str::to_owned);
+                        if new.is_none() {
+                            block
+                                .changes
+                                .splice(index + 1..index + 1, appearance.iter().cloned());
+                        }
+                    }
                 }
             }
         }
@@ -429,6 +494,55 @@ mod tests {
         assert!(restored.cues[1].style.is_none());
         assert_eq!(restored.cues[1].font, "Other");
         Ok(())
+    }
+
+    #[test]
+    fn matching_explicit_values_survive_style_updates_until_reset() -> Result<()> {
+        let mut p = Project::default();
+        let a = p.add(0., 2., "ab");
+        let b = p.add(2., 4., "cd");
+        p.save_style(a, "Body", 0.);
+        let ids = BTreeSet::from([b]);
+        p.assign_style(&ids, Some("Body"));
+        let size = p.cues[1].sample(Property::Size, 2.);
+        p.cues[1].set_value(Property::Size, 2., size, false);
+        let mut p: Project = serde_json::from_value(serde_json::to_value(p)?)?;
+        p.cues[0].set_value(Property::Size, 0., size + 20., false);
+        p.save_style(a, "Body", 0.);
+        assert_eq!(p.cues[1].sample(Property::Size, 2.), size);
+        assert!(p.reset_style_property(&ids, Property::Size));
+        assert_eq!(p.cues[1].sample(Property::Size, 2.), size + 20.);
+        Ok(())
+    }
+
+    #[test]
+    fn inline_style_removal_preserves_its_appearance_and_copies_are_independent() {
+        use super::super::formatting::{Change, FormatChange};
+        let mut p = Project::default();
+        let a = p.add(0., 2., "ab");
+        p.cues[0].font = "Serif".into();
+        p.cues[0].set_value(Property::Opacity, 0., 0.5, false);
+        assert!(p.save_style(a, "Title", 0.));
+        assert_eq!(
+            p.insert_style_copy("Title", p.styles["Title"].clone())
+                .as_deref(),
+            Some("Title 2")
+        );
+        p.cues[0].layout.formatting.push(FormatChange {
+            character: 1,
+            changes: vec![Change::ResetStyle(Some("Title".into()))],
+        });
+        assert!(p.remove_style("Title"));
+        assert!(
+            p.cues[0].layout.formatting[0]
+                .changes
+                .contains(&Change::Font("Serif".into()))
+        );
+        assert_eq!(
+            p.styles["Title 2"].value(Property::Opacity),
+            Some(Value::Scalar(0.5))
+        );
+        p.validate().unwrap();
     }
 
     #[test]

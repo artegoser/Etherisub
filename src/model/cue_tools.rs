@@ -257,7 +257,7 @@ fn append_styled_text(merged: &mut Cue, cue: &Cue) {
     }
 }
 
-fn line_appearance(cue: &Cue, offset: f64) -> Vec<Change> {
+pub(super) fn line_appearance(cue: &Cue, offset: f64) -> Vec<Change> {
     use Property::*;
 
     let mut changes = vec![
