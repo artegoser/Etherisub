@@ -1031,7 +1031,7 @@ fn is_default_canvas_height(height: &u32) -> bool {
 impl Default for Project {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 1,
             width: default_canvas_width(),
             height: default_canvas_height(),
             canvas_from_video: false,
@@ -1104,7 +1104,7 @@ impl Project {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 2,
+            self.version == 1,
             "Unsupported project version {}",
             self.version
         );

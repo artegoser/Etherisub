@@ -844,16 +844,16 @@ mod tests {
         assert!(read(&path).is_err());
         write(&project, &path)?;
         let mut bytes = fs::read(&path)?;
-        assert!(bytes.starts_with(b"ETHP\x02\x00"));
+        assert!(bytes.starts_with(b"ETHP\x01\x00"));
         assert_eq!(read(&path)?.0, project);
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
-        bytes[4] = 1;
+        bytes[4] = 2;
         assert!(
             decode_bytes(Format::Project, &bytes)
                 .unwrap_err()
                 .to_string()
-                .contains("format version 1")
+                .contains("format version 2")
         );
         Ok(())
     }

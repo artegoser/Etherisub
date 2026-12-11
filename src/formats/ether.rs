@@ -9,7 +9,7 @@ use serde_bytes::ByteBuf;
 use crate::model::{DEFAULT_CANVAS, Project};
 
 const MAGIC: &[u8; 4] = b"ETHP";
-const VERSION: u16 = 2;
+const VERSION: u16 = 1;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,9 +119,9 @@ mod tests {
         let mut bytes = Vec::new();
         write(&project, &mut bytes)?;
 
-        assert_eq!(&bytes[..6], b"ETHP\x02\x00");
+        assert_eq!(&bytes[..6], b"ETHP\x01\x00");
         let file: ProjectFile = ciborium::from_reader(&bytes[6..])?;
-        assert_eq!(&file.subtitles[..6], b"ETHS\x02\x00");
+        assert_eq!(&file.subtitles[..6], b"ETHS\x01\x00");
         let mut track = super::super::eths::read(&file.subtitles)?;
         assert!(track.media.is_none() && track.playhead.is_none());
         assert_eq!(track.fps, Project::default().fps);

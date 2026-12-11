@@ -75,7 +75,7 @@ def write_project(path):
         cue["id"] = index
 
     path.write_text(json.dumps({
-        "version": 2, "width": 1920, "height": 804, "fps": 24.0,
+        "version": 1, "width": 1920, "height": 804, "fps": 24.0,
         "media": "Spring.mkv", "playhead": playhead, "cues": cues,
         "layers": {"2": "Titles", "1": "Motion graphics", "0": "Captions"},
         "speakers": ["Narrator", "Ambience"],
