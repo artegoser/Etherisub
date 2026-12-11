@@ -50,6 +50,18 @@ pub enum Change {
     },
 }
 
+impl Change {
+    pub(crate) fn sample_inline(&self, local: f64) -> Option<Self> {
+        let Self::Animated { property, track } = self else {
+            return None;
+        };
+        Some(Self::Property {
+            property: *property,
+            value: track.translate(track.sample(local), false),
+        })
+    }
+}
+
 impl super::Cue {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &Shape> {
         self.shape.iter().chain(

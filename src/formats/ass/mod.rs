@@ -593,17 +593,29 @@ pub(super) fn transform_tracks(
             note(warnings, "An unsupported ASS transform target was omitted");
         }
         for (property, value) in properties {
-            let previous = inline.iter().rev().find_map(|change| match change {
-                Change::Property { property: p, value } if *p == property => {
-                    Some(crate::model::Track {
-                        value: *value,
-                        keys: Vec::new(),
-                        offset: 0.0,
-                    })
-                }
-                Change::Animated { property: p, track } if *p == property => Some(track.clone()),
-                _ => None,
-            });
+            let previous = inline
+                .iter()
+                .rev()
+                .chain(
+                    cue.layout
+                        .formatting
+                        .iter()
+                        .rev()
+                        .flat_map(|block| block.changes.iter().rev()),
+                )
+                .find_map(|change| match change {
+                    Change::Property { property: p, value } if *p == property => {
+                        Some(crate::model::Track {
+                            value: *value,
+                            keys: Vec::new(),
+                            offset: 0.0,
+                        })
+                    }
+                    Change::Animated { property: p, track } if *p == property => {
+                        Some(track.clone())
+                    }
+                    _ => None,
+                });
             let mut track = previous
                 .or_else(|| cue.tracks.get(&property).cloned())
                 .unwrap_or_else(|| crate::model::Track {
@@ -1456,17 +1468,8 @@ fn ass_body(
                 output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
                 output.push_str(r"{\p0}");
             } else {
-                if let (Some(local), Change::Animated { property, track }) = (sample, change) {
-                    markup::write(
-                        &Change::Property {
-                            property: *property,
-                            value: track.translate(track.sample(local), false),
-                        },
-                        &mut code,
-                    );
-                } else {
-                    markup::write(change, &mut code);
-                }
+                let sampled = sample.and_then(|local| change.sample_inline(local));
+                markup::write(sampled.as_ref().unwrap_or(change), &mut code);
                 if matches!(change, Change::ResetStyle(None)) {
                     code.push_str(appearance);
                 } else if let Change::ResetStyle(Some(name)) = change

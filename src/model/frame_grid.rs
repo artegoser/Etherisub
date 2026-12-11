@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::Cue;
+use super::{Cue, formatting::Change};
 
 const EPSILON: f64 = 0.000_001;
 
@@ -88,7 +88,16 @@ impl FrameGrid {
         let mut changed = cue.start != new_start || cue.end != new_end;
         cue.start = new_start;
         cue.end = new_end;
-        for track in cue.tracks.values_mut().chain(
+        let inline = cue
+            .layout
+            .formatting
+            .iter_mut()
+            .flat_map(|block| &mut block.changes)
+            .filter_map(|change| match change {
+                Change::Animated { track, .. } => Some(track),
+                _ => None,
+            });
+        for track in cue.tracks.values_mut().chain(inline).chain(
             cue.original_placement
                 .iter_mut()
                 .flat_map(|placement| placement.tracks.values_mut()),

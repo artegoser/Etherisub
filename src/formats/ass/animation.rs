@@ -329,6 +329,8 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
         assert!((cue.sample(Property::Opacity, 1.1) - 0.5).abs() < 0.001);
         assert!((cue.canvas_position(2.0, [640.0, 360.0])[0] - 120.0).abs() < 0.001);
         assert_eq!(cue.layout.formatting[0].character, 1);
+        let size = crate::formats::ass::inline::value_at(cue, "é".len(), Property::Size, 2.0);
+        assert!((size.scalar() - 30.0).abs() < 0.001);
         let snapshot = crate::libass::snapshot(&project, 2.0);
         assert!(matches!(snapshot.cues[0].layout.formatting[0].changes[0],
             Change::Property{property:Property::Size,value:Value::Scalar(size)} if (size-30.0).abs()<0.001));

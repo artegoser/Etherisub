@@ -39,7 +39,7 @@ impl Emphasis {
             return weight_at(cue, character) >= 600;
         }
         let base = self.base(cue);
-        tags_iter(&formatting_at(cue, character)).fold(base, |active, (name, value)| {
+        tags_iter(&formatting_at(cue, character, cue.start)).fold(base, |active, (name, value)| {
             if name == self.name().0 {
                 value.trim().parse::<i32>().map_or(base, |value| value != 0)
             } else if name == "r" {
@@ -77,17 +77,20 @@ impl Emphasis {
 
 fn weight_at(cue: &Cue, character: usize) -> u16 {
     let base = if cue.bold { 700 } else { 400 };
-    tags_iter(&formatting_at(cue, character)).fold(base, |weight, (tag, value)| match tag {
-        "b" => match value.trim().parse::<u16>() {
-            Ok(0) => 400,
-            Ok(1) => 700,
-            Ok(value) => value,
-            Err(_) if value.trim().is_empty() => base,
-            Err(_) => weight,
+    tags_iter(&formatting_at(cue, character, cue.start)).fold(
+        base,
+        |weight, (tag, value)| match tag {
+            "b" => match value.trim().parse::<u16>() {
+                Ok(0) => 400,
+                Ok(1) => 700,
+                Ok(value) => value,
+                Err(_) if value.trim().is_empty() => base,
+                Err(_) => weight,
+            },
+            "r" => base,
+            _ => weight,
         },
-        "r" => base,
-        _ => weight,
-    })
+    )
 }
 
 pub fn font_weight_at(cue: &Cue, byte: usize) -> u16 {
@@ -251,7 +254,7 @@ fn raw_tags_at(cue: &Cue, character: usize) -> impl Iterator<Item = (&str, &str)
         .flat_map(|tag| tags_iter(&tag.code))
 }
 
-fn formatting_at(cue: &Cue, character: usize) -> String {
+fn formatting_at(cue: &Cue, character: usize, time: f64) -> String {
     let mut code = String::new();
     for block in cue
         .layout
@@ -260,7 +263,8 @@ fn formatting_at(cue: &Cue, character: usize) -> String {
         .take_while(|block| block.character <= character)
     {
         for change in &block.changes {
-            markup::write(change, &mut code);
+            let sampled = change.sample_inline(cue.local(time));
+            markup::write(sampled.as_ref().unwrap_or(change), &mut code);
         }
     }
     for block in cue
@@ -343,7 +347,7 @@ pub fn value_at(cue: &Cue, byte: usize, property: Property, time: f64) -> Value 
         return Value::Scalar(effective_opacity(cue, byte, property, time));
     }
     let base = cue.value(property, time);
-    tags_iter(&formatting_at(cue, cue.text[..byte].chars().count())).fold(
+    tags_iter(&formatting_at(cue, cue.text[..byte].chars().count(), time)).fold(
         base,
         |active, (tag, raw)| {
             if tag == "r" {
@@ -455,7 +459,7 @@ pub fn set_value(
 
 fn effective_opacity(cue: &Cue, byte: usize, channel: Property, time: f64) -> f64 {
     let base = cue.sample(Property::Opacity, time) * cue.sample(channel, time);
-    tags_iter(&formatting_at(cue, cue.text[..byte].chars().count())).fold(
+    tags_iter(&formatting_at(cue, cue.text[..byte].chars().count(), time)).fold(
         base,
         |active, (tag, raw)| {
             if tag == "r" {
@@ -478,7 +482,7 @@ fn effective_outline(cue: &Cue, byte: usize, channel: Property, time: f64) -> f6
     } else {
         cue.sample(Property::Outline, time)
     };
-    tags_iter(&formatting_at(cue, cue.text[..byte].chars().count())).fold(
+    tags_iter(&formatting_at(cue, cue.text[..byte].chars().count(), time)).fold(
         base,
         |active, (tag, raw)| {
             if tag == "r" {

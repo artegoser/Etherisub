@@ -684,11 +684,8 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
                 .iter_mut()
                 .flat_map(|block| &mut block.changes)
             {
-                if let Change::Animated { property, track } = change {
-                    *change = Change::Property {
-                        property: *property,
-                        value: track.translate(track.sample(cue.local(time)), false),
-                    };
+                if let Some(sample) = change.sample_inline(cue.local(time)) {
+                    *change = sample;
                 }
             }
             for (&property, track) in &mut snapshot.tracks {
