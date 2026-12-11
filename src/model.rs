@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::formats::ass::source::{AssDocument, AssEvent, AssOverride};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -513,118 +514,20 @@ pub(crate) struct Placement {
     tracks: std::collections::BTreeMap<Property, Track>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
-    #[serde(with = "document::alignment")]
     pub alignment: u8,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_placement: Option<bool>,
-    #[serde(with = "document::wrapping")]
     pub wrap: u8,
     pub wrap_from_project: bool,
-    #[serde(with = "document::border")]
     pub border_style: u8,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub actor: String,
-    #[serde(skip)]
     pub effect: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inverse_clip: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margins: Option<[f64; 3]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formatting: Vec<formatting::FormatChange>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub soft_breaks: BTreeSet<usize>,
-    #[serde(skip)]
     pub ass_overrides: Vec<AssOverride>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AssOverride {
-    pub character: usize,
-    pub code: String,
-    pub mask: Option<vector::Mask>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AssEvent {
-    pub line: String,
-    pub format: Vec<String>,
-    pub values: Vec<String>,
-    pub baseline: Box<Cue>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum AssField {
-    Font,
-    Bold,
-    Italic,
-    Underline,
-    Strike,
-    Alignment,
-    Wrap,
-    BorderStyle,
-    InverseClip,
-}
-
-impl AssField {
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Font,
-        Self::Bold,
-        Self::Italic,
-        Self::Underline,
-        Self::Strike,
-        Self::Alignment,
-        Self::Wrap,
-        Self::BorderStyle,
-        Self::InverseClip,
-    ];
-}
-
-impl AssEvent {
-    pub(crate) fn track_changed(
-        &self,
-        tracks: &std::collections::BTreeMap<Property, Track>,
-        property: Property,
-    ) -> bool {
-        tracks.get(&property) != self.baseline.tracks.get(&property)
-    }
-
-    pub(crate) fn field_changed(&self, cue: &Cue, field: AssField) -> bool {
-        use AssField::*;
-        let base = &self.baseline;
-        match field {
-            Font => cue.font != base.font,
-            Bold => cue.bold != base.bold,
-            Italic => cue.italic != base.italic,
-            Underline => cue.underline != base.underline,
-            Strike => cue.strike != base.strike,
-            Alignment => cue.layout.alignment != base.layout.alignment,
-            Wrap => {
-                cue.layout.wrap != base.layout.wrap
-                    || cue.layout.wrap_from_project != base.layout.wrap_from_project
-            }
-            BorderStyle => cue.layout.border_style != base.layout.border_style,
-            InverseClip => cue.layout.inverse_clip != base.layout.inverse_clip,
-        }
-    }
-
-    pub(crate) fn uses_native_track(&self, property: Property, track: &Track) -> bool {
-        self.baseline.tracks.get(&property) == Some(track)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AssLine {
-    Source(String),
-    Dialogue(u64),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssDocument {
-    pub lines: Vec<AssLine>,
 }
 
 impl Default for Layout {
@@ -1132,7 +1035,7 @@ impl Project {
         );
         for (name, style) in &self.styles {
             ensure!(
-                !name.trim().is_empty() && style.values.iter().all(|(p, v)| p.valid(*v)),
+                !name.trim().is_empty() && !name.contains([',', '\n', '\r']) && style.valid(),
                 "Invalid style {name}"
             );
         }

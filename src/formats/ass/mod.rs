@@ -3,6 +3,7 @@ pub(crate) mod drawing;
 pub(super) mod fonts;
 pub(crate) mod inline;
 pub(super) mod markup;
+pub(crate) mod source;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -11,8 +12,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 
 use super::note;
+use crate::formats::ass::source::{AssDocument, AssEvent, AssField, AssLine, AssOverride};
 use crate::model::{
-    AssDocument, AssEvent, AssField, AssLine, AssOverride, Cue, Project, Property, Value,
+    Cue, Project, Property, Value,
     formatting::{Change, ColorMatrix},
     timecode,
 };

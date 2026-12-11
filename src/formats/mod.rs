@@ -10,7 +10,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::model::{AssLine, Project, parse_time, timecode};
+use crate::formats::ass::source::AssLine;
+use crate::model::{Project, parse_time, timecode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {

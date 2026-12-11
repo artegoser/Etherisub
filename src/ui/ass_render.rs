@@ -985,11 +985,13 @@ mod tests {
                         value: Value::Scalar(1.0),
                     }],
                 });
-            cue.layout.ass_overrides.push(crate::model::AssOverride {
-                character: 4,
-                code: r"\1a&H00&".into(),
-                mask: None,
-            });
+            cue.layout
+                .ass_overrides
+                .push(crate::formats::ass::source::AssOverride {
+                    character: 4,
+                    code: r"\1a&H00&".into(),
+                    mask: None,
+                });
         }
         project.separate_layer_overlaps();
         let mut worker = Worker::new(&[]);

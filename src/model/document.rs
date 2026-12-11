@@ -52,6 +52,15 @@ macro_rules! named_choices {
             impl From<Choice> for u8 {
                 fn from(value:Choice)->u8 { match value { $(Choice::$name=>$number,)+ } }
             }
+            pub(crate) mod optional {
+                use super::*;
+                pub(crate) fn serialize<S:Serializer>(value:&Option<u8>,s:S)->Result<S::Ok,S::Error>{
+                    value.map(Choice::try_from).transpose().map_err(serde::ser::Error::custom)?.serialize(s)
+                }
+                pub(crate) fn deserialize<'de,D:Deserializer<'de>>(d:D)->Result<Option<u8>,D::Error>{
+                    Ok(Option::<Choice>::deserialize(d)?.map(Into::into))
+                }
+            }
             pub(crate) fn serialize<S:Serializer>(value:&u8,s:S)->Result<S::Ok,S::Error>{
                 Choice::try_from(*value).map_err(serde::ser::Error::custom)?.serialize(s)
             }
@@ -100,10 +109,83 @@ pub(crate) struct StoredCue {
     strike: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reset_placement: Option<ResetPlacement>,
-    #[serde(default)]
-    layout: Layout,
+    #[serde(default, skip_serializing_if = "StoredLayout::is_empty")]
+    layout: StoredLayout,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spans: Vec<spans::Span>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) tracks: BTreeMap<Property, Track>,
+}
+
+mod spans;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Margins {
+    Automatic,
+    Fixed([f64; 3]),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StoredLayout {
+    #[serde(with = "alignment::optional", skip_serializing_if = "Option::is_none")]
+    alignment: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    automatic_placement: Option<bool>,
+    #[serde(with = "wrapping::optional", skip_serializing_if = "Option::is_none")]
+    wrap: Option<u8>,
+    #[serde(with = "border::optional", skip_serializing_if = "Option::is_none")]
+    border_style: Option<u8>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    actor: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    inverse_clip: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    margins: Option<Margins>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    soft_breaks: BTreeSet<usize>,
+}
+
+impl StoredLayout {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn store(layout: Layout, style: Option<&CueStyle>) -> Self {
+        let defaults = Layout::default();
+        Self {
+            alignment: (layout.alignment != style.map_or(defaults.alignment, |s| s.alignment))
+                .then_some(layout.alignment),
+            border_style: (layout.border_style
+                != style.map_or(defaults.border_style, |s| s.border_style))
+            .then_some(layout.border_style),
+            automatic_placement: layout.automatic_placement,
+            wrap: (!layout.wrap_from_project).then_some(layout.wrap),
+            margins: (layout.margins != style.and_then(|s| s.margins))
+                .then(|| layout.margins.map_or(Margins::Automatic, Margins::Fixed)),
+            actor: layout.actor,
+            inverse_clip: layout.inverse_clip,
+            soft_breaks: layout.soft_breaks,
+        }
+    }
+
+    fn apply(self, layout: &mut Layout) {
+        layout.alignment = self.alignment.unwrap_or(layout.alignment);
+        layout.border_style = self.border_style.unwrap_or(layout.border_style);
+        layout.automatic_placement = self.automatic_placement;
+        layout.wrap_from_project = self.wrap.is_none();
+        layout.wrap = self.wrap.unwrap_or(layout.wrap);
+        if let Some(margins) = self.margins {
+            layout.margins = match margins {
+                Margins::Automatic => None,
+                Margins::Fixed(m) => Some(m),
+            };
+        }
+        layout.actor = self.actor;
+        layout.inverse_clip = self.inverse_clip;
+        layout.soft_breaks = self.soft_breaks;
+    }
 }
 
 impl StoredCue {
@@ -129,6 +211,10 @@ impl StoredCue {
             let value = [cue.bold, cue.italic, cue.underline, cue.strike][i];
             (value != base[i]).then_some(value)
         });
+        let spans = spans::store(
+            std::mem::take(&mut cue.layout.formatting),
+            cue.text.chars().count(),
+        );
         let font = (cue.font != style.map_or("", |s| s.font.as_str())).then_some(cue.font);
         Self {
             id: cue.id,
@@ -145,7 +231,8 @@ impl StoredCue {
             underline,
             strike,
             reset_placement,
-            layout: cue.layout,
+            layout: StoredLayout::store(cue.layout, style),
+            spans,
             tracks: cue.tracks,
         }
     }
@@ -162,7 +249,7 @@ impl StoredCue {
         cue.layer = self.layer;
         cue.compositing_order = self.compositing_order;
         cue.shape = self.shape;
-        cue.layout = self.layout;
+        self.layout.apply(&mut cue.layout);
         if let Some(font) = self.font {
             cue.font = font;
         }
@@ -171,6 +258,7 @@ impl StoredCue {
         cue.underline = self.underline.unwrap_or(cue.underline);
         cue.strike = self.strike.unwrap_or(cue.strike);
         cue.tracks.extend(self.tracks);
+        cue.layout.formatting = spans::resolve(self.spans, &cue)?;
         match self.reset_placement {
             Some(ResetPlacement::Current) => cue.remember_placement(),
             Some(ResetPlacement::Saved(reset)) => cue.original_placement = Some(reset),

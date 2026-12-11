@@ -2,8 +2,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::tags_iter;
+use crate::formats::ass::source::AssOverride;
 use crate::model::{
-    AssOverride, Cue,
+    Cue,
     formatting::{Change, FormatChange},
 };
 
@@ -706,7 +707,6 @@ pub fn display_text(cue: &Cue) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AssOverride;
 
     #[test]
     fn parses_every_drawing_command_and_rewrites_only_coordinates() {

@@ -272,6 +272,7 @@ pub struct RenderSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_matrix: Option<ColorMatrix>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(with = "super::document::wrapping::optional")]
     pub wrapping: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale_outline_and_shadow: Option<bool>,

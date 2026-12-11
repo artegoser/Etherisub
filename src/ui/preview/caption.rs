@@ -46,7 +46,7 @@ impl CaptionInk {
 pub(in crate::ui) struct InlineEdit {
     pub id: u64,
     initial: String,
-    overrides: Vec<crate::model::AssOverride>,
+    overrides: Vec<crate::formats::ass::source::AssOverride>,
     formatting: Vec<crate::model::formatting::FormatChange>,
     soft_breaks: std::collections::BTreeSet<usize>,
     created: bool,

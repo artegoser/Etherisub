@@ -2,8 +2,9 @@ use std::ops::Range;
 
 use super::markup;
 use super::{tags_iter, values};
+use crate::formats::ass::source::AssOverride;
 use crate::model::{
-    AssOverride, Cue, Property, Value,
+    Cue, Property, Value,
     formatting::{Change, FormatChange},
 };
 

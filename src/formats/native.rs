@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use super::ass::{self, drawing, fonts, markup};
 use super::note;
+use crate::formats::ass::source::{AssEvent, AssField, AssLine};
 use crate::model::{
-    AssEvent, AssField, AssLine, Cue, Project, Property,
+    Cue, Project, Property,
     formatting::{Change, ColorMatrix, FontResource, FormatChange},
     track_tools::CueStyle,
     vector::Shape,

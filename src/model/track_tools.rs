@@ -44,7 +44,25 @@ pub struct CueStyle {
 
 impl CueStyle {
     pub(crate) fn value(&self, property: Property) -> Option<Value> {
-        self.values.get(&property).copied()
+        self.values
+            .get(&property)
+            .or_else(|| match property {
+                Property::OutlineX | Property::OutlineY => self.values.get(&Property::Outline),
+                _ => None,
+            })
+            .copied()
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        matches!(self.border_style, 1 | 3 | 4)
+            && (1..=9).contains(&self.alignment)
+            && self
+                .margins
+                .is_none_or(|m| m.into_iter().all(f64::is_finite))
+            && self
+                .values
+                .iter()
+                .all(|(p, v)| STYLE_PROPERTIES.contains(p) && p.valid(*v))
     }
 
     pub(crate) fn from_cue(cue: &Cue, time: f64) -> Self {
@@ -56,6 +74,10 @@ impl CueStyle {
             margins: cue.layout.margins,
             values: STYLE_PROPERTIES
                 .iter()
+                .filter(|&&property| {
+                    !matches!(property, Property::OutlineX | Property::OutlineY)
+                        || cue.tracks.contains_key(&property)
+                })
                 .map(|&property| {
                     let value = if property.is_color() {
                         cue.value(property, time)
@@ -69,7 +91,9 @@ impl CueStyle {
     }
 
     pub(crate) fn inherited(&self, property: Property, track: &Track) -> bool {
-        track.keys.is_empty() && track.offset == 0.0 && self.value(property) == Some(track.value)
+        track.keys.is_empty()
+            && track.offset == 0.0
+            && self.values.get(&property) == Some(&track.value)
     }
 
     fn update_linked(&self, previous: &Self, cue: &mut Cue) {
@@ -98,6 +122,16 @@ impl CueStyle {
         if cue.layout.margins == previous.margins {
             cue.layout.margins = self.margins;
         }
+        for axis in [Property::OutlineX, Property::OutlineY] {
+            if !self.values.contains_key(&axis)
+                && cue
+                    .tracks
+                    .get(&axis)
+                    .is_some_and(|t| previous.inherited(axis, t))
+            {
+                cue.tracks.remove(&axis);
+            }
+        }
         for (&p, &value) in &self.values {
             if cue.tracks.get(&p).is_none_or(|t| previous.inherited(p, t)) {
                 cue.track_mut(p).value = value;
@@ -111,6 +145,13 @@ impl CueStyle {
         cue.layout.border_style = self.border_style;
         cue.layout.alignment = self.alignment;
         cue.layout.margins = self.margins;
+        for axis in [Property::OutlineX, Property::OutlineY] {
+            if !self.values.contains_key(&axis)
+                && cue.tracks.get(&axis).is_some_and(|t| t.keys.is_empty())
+            {
+                cue.tracks.remove(&axis);
+            }
+        }
         for (&property, &value) in &self.values {
             if cue
                 .tracks
@@ -358,8 +399,12 @@ mod tests {
         p.cues[1].set_value(Property::Size, 1.0, 40.0, false);
         let wire = serde_json::to_value(&p)?;
         assert!(wire["cues"][1].get("font").is_none());
+        assert!(wire["cues"][1].get("layout").is_none());
+        assert!(wire["styles"]["Title"]["values"].get("outline_x").is_none());
         assert_eq!(wire["cues"][1]["tracks"].as_object().unwrap().len(), 1);
         let mut restored: Project = serde_json::from_value(wire)?;
+        restored.cues[1].set_value(Property::Outline, 1., 8., false);
+        assert_eq!(restored.cues[1].sample(Property::OutlineX, 1.), 8.);
         restored.cues[0].font = "Other".into();
         restored.cues[0].set_value(Property::Size, 0.0, 80.0, false);
         restored.save_style(a, "Title", 0.0);

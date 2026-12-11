@@ -2,8 +2,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{IMAGE_TYPE_CHARACTER, Image, Overlay, Renderer};
 use crate::formats::ass::drawing as ass_drawing;
+use crate::formats::ass::source::AssOverride;
 use crate::model::{
-    AssOverride, Project, Property, Value,
+    Project, Property, Value,
     formatting::{Change, FormatChange},
 };
 

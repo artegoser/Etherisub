@@ -7,8 +7,9 @@ use anyhow::{Context, Result, ensure};
 use libloading::Library;
 
 use crate::formats;
+use crate::formats::ass::source::{AssDocument, AssLine};
 use crate::model::{
-    AssDocument, AssLine, Project, Value,
+    Project, Value,
     formatting::{Change, ColorMatrix, FontResource},
 };
 
