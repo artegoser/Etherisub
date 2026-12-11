@@ -1,6 +1,7 @@
 mod caption;
 mod controls;
 mod gestures;
+mod motion;
 mod rendering;
 
 use caption::{Caption, Shaped, shape};
@@ -224,6 +225,7 @@ impl Editor {
             frame_bounds.set(frame);
         }
         let sampling_color = self.color_sample.is_some();
+        let motion = selected.and_then(|_| self.motion_path());
         let guides = match &self.preview_drag {
             Some(Drag::Move(drag)) => drag.snap_guides(),
             _ => None,
@@ -413,6 +415,9 @@ impl Editor {
                                 for caption in &text {
                                     caption.paint(window, cx);
                                 }
+                            }
+                            if let Some(path) = &motion {
+                                path.paint(frame, p.accent_text(), p.base, window);
                             }
                             if let Some(draft) = draft.as_ref() {
                                 draft.paint(frame, p.accent_text(), window);

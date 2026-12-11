@@ -163,7 +163,7 @@ pub struct Inspector {
     colors: [Entity<ColorInput>; 4],
     _subscriptions: Vec<Subscription>,
     expanded: [bool; 4],
-    tab: InspectorTab,
+    pub(super) tab: InspectorTab,
     text_selection: Option<(u64, Range<usize>)>,
     scroll: [ScrollHandle; InspectorTab::ALL.len()],
     thumb: ScrollThumb,

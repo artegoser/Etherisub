@@ -59,6 +59,7 @@ pub(super) fn shape_rotation_grip(
 }
 
 pub(in crate::ui) enum Drag {
+    Motion(super::motion::MotionDrag),
     Move(MoveDrag),
     Rotate(RotateDrag),
 }
@@ -390,6 +391,11 @@ impl Editor {
             cx.stop_propagation();
             return;
         }
+        if can_use_controls && on_frame && self.begin_motion_drag(frame, event.position, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let picked = if on_frame && self.preview_tool == Tool::Select {
             self.ass_preview
                 .borrow()
@@ -561,6 +567,14 @@ impl Editor {
                 pan.center.y - delta.y / pan.frame.height,
             ));
             cx.notify();
+            return;
+        }
+        if let Some(Drag::Motion(drag)) = self.preview_drag {
+            if self.cue_mut().is_some_and(|cue| drag.update(cue, point)) {
+                self.note_change(cx);
+                self.inspector
+                    .sync(self.cue(), self.playback.time, false, window, cx);
+            }
             return;
         }
         if self.move_vector(point, window.modifiers(), cx) {

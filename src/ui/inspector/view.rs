@@ -7,7 +7,8 @@ use crate::model::{Cue, Property};
 use crate::ui::formatting::Section as FormatSection;
 use crate::ui::theme::palette;
 use crate::ui::{
-    Editor, IconLabel, MONO, button, button_label, icon, icon_button, text_input, vector_preview,
+    Editor, IconLabel, MONO, button, button_label, icon, icon_button, text_input, value_field,
+    vector_preview,
 };
 
 use super::{
@@ -222,7 +223,52 @@ impl Editor {
         form()
             .child(
                 section("Keyframes", palette(cx))
-                    .child(add)
+                    .child(
+                        value_field::row().child(add).child(
+                            icon_button(
+                                "position-key",
+                                "keyframe",
+                                IconLabel::Text("Key position"),
+                                false,
+                                cx.listener(move |editor, _, window, cx| {
+                                    let Some(cue) = editor.cue().filter(|c| c.id == id) else {
+                                        return;
+                                    };
+                                    let time = if cue.contains(editor.playback.time) {
+                                        editor.playback.time
+                                    } else {
+                                        cue.start
+                                    };
+                                    if editor.playback.clock.is_some() {
+                                        editor.toggle_play(window, cx);
+                                    }
+                                    if time != editor.playback.time {
+                                        editor.seek(time, window, cx);
+                                    }
+                                    let missing = [Property::X, Property::Y]
+                                        .map(|p| editor.key_at_frame(p, time).is_none());
+                                    if let Some(cue) = editor.cue_mut()
+                                        && missing.contains(&true)
+                                    {
+                                        cue.layout.automatic_placement = Some(false);
+                                        for (p, add) in
+                                            [Property::X, Property::Y].into_iter().zip(missing)
+                                        {
+                                            if add {
+                                                let value = cue.sample(p, time);
+                                                cue.set_value(p, time, value, true);
+                                            }
+                                        }
+                                        editor.note_change(cx);
+                                    }
+                                    editor.choose_property(Property::X, cx);
+                                    editor.focus.focus(window);
+                                }),
+                                cx,
+                            )
+                            .tooltip("Key X and Y together, then drag the diamonds in the preview"),
+                        ),
+                    )
                     .child(self.properties(cue, &tracks, cx))
                     .children(easing),
             )
