@@ -426,4 +426,57 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
             r"\t(0,1000,\fs35\1c&H0000FF&)\t(1000,2000,\fs25)"
         );
     }
+
+    fn native(body: &str) -> anyhow::Result<Project> {
+        let (raw, warnings) = decode(&format!(
+            "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{body}"
+        ))?;
+        let (project, warnings) = crate::formats::for_editing(raw, warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        project.validate()?;
+        Ok(project)
+    }
+
+    #[test]
+    fn inline_clip_is_compiled_as_a_single_rectangle() -> anyhow::Result<()> {
+        let project = native(r"A{\t(0,1000,\clip(10,20,600,300))}B")?;
+        let ass = crate::formats::ass_source(&project)?.text;
+        assert!(ass.contains(r"\t(0,1000,\clip(10,20,600,300))"), "{ass}");
+        assert!(!ass.contains(",)"));
+        Ok(())
+    }
+
+    #[test]
+    fn fade_multiplies_alpha_in_either_order() -> anyhow::Result<()> {
+        let a = native(r"{\fad(200,200)\alpha&H80&}Text")?;
+        let b = native(r"{\alpha&H80&\fad(200,200)}Text")?;
+        assert_eq!(a, b);
+        assert_eq!(a.cues[0].sample(Property::Opacity, 0.0), 0.0);
+        assert!(close(
+            a.cues[0].sample(Property::Opacity, 1.0),
+            127.0 / 255.0
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_frames_share_static_spans_and_keep_word_time() -> anyhow::Result<()> {
+        let mut project = native(r"{\pos(10,20)}AB")?;
+        project.fps = 10.0;
+        let x = project.cues[0].track_mut(Property::X);
+        x.set_key(0.5, Value::Scalar(0.2));
+        x.set_key(0.7, Value::Scalar(0.7));
+        x.keys[0].curve.tangents = Some([0.0, 0.0]);
+        let text = crate::formats::ass_source(&project)?.text;
+        assert_eq!(text.matches("Dialogue:").count(), 3);
+        assert!(text.contains("00:00:00.70,00:00:02.00"));
+        project.cues[0].layout.formatting = native(r"{\kf100}A{\kf100}B")?
+            .cues
+            .remove(0)
+            .layout
+            .formatting;
+        let text = crate::formats::ass_source(&project)?.text;
+        assert!(text.contains(r"{\kt-50\kf100}A{\kf100}B"));
+        Ok(())
+    }
 }

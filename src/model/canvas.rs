@@ -168,13 +168,13 @@ impl CanvasScale {
             cue.track_mut(Property::ScaleX);
         }
         for (&property, track) in &mut cue.tracks {
-            scale_track(track, self.factor(property, text));
+            track.scale(self.factor(property, text));
         }
         if self.ratio_factor != 1.0
             && let Some(placement) = &mut cue.original_placement
         {
             for track in placement.tracks.values_mut() {
-                scale_track(track, self.ratio_factor);
+                track.scale(self.ratio_factor);
             }
         }
         if let Some([left, right, vertical]) = &mut cue.layout.margins {
@@ -238,9 +238,7 @@ impl CanvasScale {
                 }
                 Change::Property { property, value } => self.property(*property, value, text),
                 Change::Origin(point) => *point = self.point(*point),
-                Change::Animated { property, track } => {
-                    scale_track(track, self.factor(*property, text))
-                }
+                Change::Animated { property, track } => track.scale(self.factor(*property, text)),
                 Change::RectangleClip {
                     bounds: [left, top, right, bottom],
                     ..
@@ -260,21 +258,23 @@ impl CanvasScale {
     }
 }
 
-fn scale_track(track: &mut Track, factor: f64) {
-    if factor == 1.0 {
-        return;
-    }
-    let scale = |value: &mut Value| {
-        if let Value::Scalar(value) = value {
-            *value *= factor;
+impl Track {
+    pub(super) fn scale(&mut self, factor: f64) {
+        if factor == 1.0 {
+            return;
         }
-    };
-    scale(&mut track.value);
-    track.offset *= factor;
-    for key in &mut track.keys {
-        scale(&mut key.value);
-        if let Some(tangents) = &mut key.curve.tangents {
-            *tangents = tangents.map(|value| value * factor);
+        let scale = |value: &mut Value| {
+            if let Value::Scalar(value) = value {
+                *value *= factor;
+            }
+        };
+        scale(&mut self.value);
+        self.offset *= factor;
+        for key in &mut self.keys {
+            scale(&mut key.value);
+            if let Some(tangents) = &mut key.curve.tangents {
+                *tangents = tangents.map(|value| value * factor);
+            }
         }
     }
 }

@@ -50,14 +50,14 @@ pub(super) fn parse(tag: &str, value: &str) -> Option<Change> {
                 })
             }
         }
-        "k" | "kf" | "K" | "ko" | "kt" => Highlight {
+        "k" | "kf" | "K" | "ko" => Highlight {
             mode: match tag {
                 "kf" | "K" => self::Highlight::Sweep,
                 "ko" => self::Highlight::Outline,
-                "kt" => self::Highlight::Offset,
                 _ => self::Highlight::Instant,
             },
-            duration: number(value)? / 100.0,
+            start: 0.0,
+            end: number(value)?.max(0.0) / 100.0,
         },
         _ => {
             if value.is_empty() {
@@ -198,14 +198,17 @@ pub(in crate::formats) fn write(change: &Change, out: &mut String) {
         Animated { property, track } => {
             return super::animation::write_inline(*property, track, out);
         }
-        Highlight { mode, duration } => {
+        Highlight { mode, start, end } => {
             let tag = match mode {
                 self::Highlight::Instant => "k",
                 self::Highlight::Sweep => "kf",
                 self::Highlight::Outline => "ko",
-                self::Highlight::Offset => "kt",
             };
-            write!(out, r"\{tag}{}", (duration * 100.0).round())
+            write!(
+                out,
+                r"\{tag}{}",
+                (end * 100.0).round() - (start * 100.0).round()
+            )
         }
     };
 }

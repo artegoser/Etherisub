@@ -219,6 +219,13 @@ impl Property {
         value.clamp(min, max)
     }
 
+    pub(crate) fn inline(self) -> bool {
+        !matches!(
+            self,
+            Self::X | Self::Y | Self::Width | Self::OriginX | Self::OriginY
+        ) && !Self::CLIP.contains(&self)
+    }
+
     fn valid(self, value: Value) -> bool {
         match value {
             Value::Scalar(value) => !self.is_color() && value.is_finite(),
@@ -1118,6 +1125,20 @@ impl Project {
                 .is_none_or(|time| time.is_finite() && time >= 0.0),
             "Invalid saved playhead position"
         );
+        ensure!(
+            self.rendering.wrapping.is_none_or(|v| v <= 3)
+                && self
+                    .rendering
+                    .reference_size
+                    .is_none_or(|size| !size.contains(&0)),
+            "Invalid rendering settings"
+        );
+        for (name, style) in &self.styles {
+            ensure!(
+                !name.trim().is_empty() && style.values.iter().all(|(p, v)| p.valid(*v)),
+                "Invalid style {name}"
+            );
+        }
         let mut ids = std::collections::HashSet::new();
         for cue in &self.cues {
             ensure!(
@@ -1140,6 +1161,35 @@ impl Project {
                         .iter()
                         .all(|block| { block.mask.as_ref().is_none_or(vector::Mask::valid) }),
                 "Invalid vector geometry for cue {}",
+                cue.id
+            );
+            let layout = &cue.layout;
+            let count = cue.text.chars().count();
+            ensure!(
+                (1..=9).contains(&layout.alignment)
+                    && layout.wrap <= 3
+                    && matches!(layout.border_style, 1 | 3 | 4)
+                    && layout
+                        .margins
+                        .is_none_or(|m| m.into_iter().all(f64::is_finite)),
+                "Invalid layout for cue {}",
+                cue.id
+            );
+            ensure!(
+                layout.formatting.is_sorted_by_key(|b| b.character)
+                    && layout
+                        .formatting
+                        .iter()
+                        .all(|b| b.character <= count
+                            && b.changes.iter().all(formatting::Change::valid))
+                    && cue
+                        .text
+                        .chars()
+                        .enumerate()
+                        .filter(|(i, ch)| *ch == '\n' && layout.soft_breaks.contains(i))
+                        .count()
+                        == layout.soft_breaks.len(),
+                "Invalid text ranges or graphics for cue {}",
                 cue.id
             );
             if let Some(placement) = &cue.original_placement {

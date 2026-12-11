@@ -716,7 +716,7 @@ mod tests {
         assert!(!ass::inline::Emphasis::Bold.active(&styled.cues[0], 2));
         let exported = ass_source(&styled).unwrap().text;
         assert!(exported.contains("YCbCr Matrix: TV.709"));
-        assert!(exported.contains(r"{\b1}A{\b0}\n{\fs22\kf12}B"));
+        assert!(exported.contains(r"{\b1}A{\b0}\n{\fs22\kt25\kf12}B"));
     }
 
     #[test]

@@ -46,11 +46,30 @@ pub enum Change {
     },
     Highlight {
         mode: Highlight,
-        duration: f64,
+        start: f64,
+        end: f64,
     },
 }
 
 impl Change {
+    pub(super) fn valid(&self) -> bool {
+        match self {
+            Self::Property { property, value } => property.inline() && property.valid(*value),
+            Self::Animated { property, .. } | Self::ResetProperty(property) => property.inline(),
+            Self::Alignment(mode) => (1..=9).contains(mode),
+            Self::Wrapping(mode) => *mode <= 3,
+            Self::Origin(point) => point.iter().all(|v| v.is_finite()),
+            Self::RectangleClip { bounds, .. } => bounds.iter().all(|v| v.is_finite()),
+            Self::Mask(mask) => mask.valid(),
+            Self::Graphic(shape) => shape.valid(),
+            Self::Highlight { start, end, .. } => {
+                start.is_finite() && end.is_finite() && end >= start
+            }
+            Self::FontSizeFactor(scale) => scale.is_finite(),
+            _ => true,
+        }
+    }
+
     pub(crate) fn sample_inline(&self, local: f64) -> Option<Self> {
         let Self::Animated { property, track } = self else {
             return None;
@@ -83,7 +102,6 @@ pub enum Highlight {
     Instant,
     Sweep,
     Outline,
-    Offset,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

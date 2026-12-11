@@ -123,6 +123,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             };
         }
         let mut positioned = false;
+        let mut fade = None;
         let mut content = String::new();
         let mut remainder = row.get("Text").copied().unwrap_or("");
         while let Some((before, after)) = remainder.split_once('{') {
@@ -201,34 +202,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                             cue.tracks.insert(property, track);
                         }
                     }
-                    "fade" => {
-                        if let Some([a, b, c, t1, t2, t3, t4]) = markup::array(value) {
-                            let base = cue.sample(Property::Opacity, start);
-                            let track = cue.track_mut(Property::Opacity);
-                            for (at, alpha) in [(t1, a), (t2, b), (t3, b), (t4, c)] {
-                                let opacity = base * (1.0 - alpha.clamp(0.0, 255.0) / 255.0);
-                                track.set_key((at / 1000.0).max(0.0), Value::Scalar(opacity));
-                            }
-                        }
-                    }
-                    "fad" => {
-                        if let [Some(a), Some(b)] =
-                            arguments(value).map(number).collect::<Vec<_>>().as_slice()
-                        {
-                            let duration = end - start;
-                            let fade_in = (a / 1000.0).clamp(0.0, duration);
-                            let fade_out = (duration - b / 1000.0).clamp(fade_in, duration);
-                            let opaque = cue.sample(Property::Opacity, start);
-                            let track = cue.track_mut(Property::Opacity);
-                            if fade_in > 0.0 {
-                                track.set_key(0.0, Value::Scalar(0.0));
-                                track.set_key(fade_in, Value::Scalar(opaque));
-                            }
-                            if fade_out < duration {
-                                track.set_key(fade_out, Value::Scalar(opaque));
-                                track.set_key(duration, Value::Scalar(0.0));
-                            }
-                        }
+                    "fade" | "fad" => {
+                        fade.get_or_insert((tag, value));
                     }
                     "fn" => cue.font = value.to_owned(),
                     "b" => cue.bold = value != "0",
@@ -265,6 +240,41 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         }
                     }
                 }
+            }
+        }
+        // Fades multiply the final alpha, independently of override order.
+        if let Some((tag, value)) = fade {
+            match tag {
+                "fade" => {
+                    if let Some([a, b, c, t1, t2, t3, t4]) = markup::array(value) {
+                        let base = cue.sample(Property::Opacity, start);
+                        let track = cue.track_mut(Property::Opacity);
+                        for (at, alpha) in [(t1, a), (t2, b), (t3, b), (t4, c)] {
+                            let opacity = base * (1.0 - alpha.clamp(0.0, 255.0) / 255.0);
+                            track.set_key((at / 1000.0).max(0.0), Value::Scalar(opacity));
+                        }
+                    }
+                }
+                "fad" => {
+                    if let [Some(a), Some(b)] =
+                        arguments(value).map(number).collect::<Vec<_>>().as_slice()
+                    {
+                        let duration = end - start;
+                        let fade_in = (a / 1000.0).clamp(0.0, duration);
+                        let fade_out = (duration - b / 1000.0).clamp(fade_in, duration);
+                        let opaque = cue.sample(Property::Opacity, start);
+                        let track = cue.track_mut(Property::Opacity);
+                        if fade_in > 0.0 {
+                            track.set_key(0.0, Value::Scalar(0.0));
+                            track.set_key(fade_in, Value::Scalar(opaque));
+                        }
+                        if fade_out < duration {
+                            track.set_key(fade_out, Value::Scalar(opaque));
+                            track.set_key(duration, Value::Scalar(0.0));
+                        }
+                    }
+                }
+                _ => unreachable!(),
             }
         }
         content.push_str(remainder);
@@ -639,11 +649,19 @@ pub(super) fn transform_tracks(
                 tracks.push((property, track));
                 continue;
             }
-            let pieces = if power > 0.0 && power != 1.0 { 12 } else { 1 };
-            for i in 1..=pieces {
-                let t = f64::from(i) / f64::from(pieces);
-                let weight = if pieces == 1 { t } else { t.powf(power) };
-                track.set_key(start + (end - start) * t, from.interpolate(target, weight));
+            // Subdivide only where the chord visibly diverges from the power curve.
+            // ASS transform times have millisecond resolution.
+            let mut intervals = vec![(0.0_f64, 1.0_f64)];
+            let exponent = if power > 0.0 { power } else { 1.0 };
+            while let Some((a, b)) = intervals.pop() {
+                let mid = (a + b) * 0.5;
+                let weight = b.powf(exponent);
+                let error = (mid.powf(exponent) - (a.powf(exponent) + weight) * 0.5).abs();
+                if (b - a) * (end - start) > 0.001 && error > 1.0 / 1024.0 {
+                    intervals.extend([(mid, b), (a, mid)]);
+                } else {
+                    track.set_key(start + (end - start) * b, from.interpolate(target, weight));
+                }
             }
             tracks.push((property, track));
         }
@@ -1217,7 +1235,9 @@ fn encode_cue(
     let automatic = automatic_placement(cue);
     let omit = |tag: &str| automatic && position_tag(tag);
     let restores_cue_style = changes().any(|change| matches!(change, Change::ResetStyle(None)));
-    let timed = dynamic && changes().any(|change| matches!(change, Change::Animated { .. }));
+    let timed = dynamic
+        && changes()
+            .any(|change| matches!(change, Change::Animated { .. } | Change::Highlight { .. }));
     let static_text = (!animated_path && !restores_cue_style && !timed)
         .then(|| ass_text(project, cue, omit, "", None, ""));
     if cue.text.contains(['{', '}'])
@@ -1231,6 +1251,12 @@ fn encode_cue(
         );
     }
     let mut at = start;
+    let mut pending: Option<(u64, String)> = None;
+    let mut write_event = |from: u64, to: u64, body: &str| {
+        let from = timecode(from as f64 / 100.0, '.', 2);
+        let to = timecode(to as f64 / 100.0, '.', 2);
+        writeln!(out, "Dialogue: {},{from},{to},{body}", cue.render_layer())
+    };
     if dynamic {
         note(
             warnings,
@@ -1355,8 +1381,6 @@ fn encode_cue(
         };
         let size = value(Property::Size);
         let border = value(Property::Outline);
-        let from = timecode(at as f64 / 100.0, '.', 2);
-        let to = timecode(next as f64 / 100.0, '.', 2);
         let font = cue.font.replace(['\n', '\r', '\\', '{', '}'], "");
         let font = if font.is_empty() {
             String::new()
@@ -1396,13 +1420,22 @@ fn encode_cue(
             },
             std::borrow::Cow::Borrowed,
         );
-        writeln!(
-            out,
-            "Dialogue: {},{from},{to},{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{{alignment}{position}{wrap}{appearance}{}}}{text}",
-            cue.render_layer(),
-            &animation.tags,
-        )?;
+        let body = format!(
+            "{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},{{{alignment}{position}{wrap}{appearance}{}}}{text}",
+            animation.tags
+        );
+        if pending
+            .as_ref()
+            .is_none_or(|(_, previous)| *previous != body)
+        {
+            if let Some((from, previous)) = pending.replace((at, body)) {
+                write_event(from, at, &previous)?;
+            }
+        }
         at = next;
+    }
+    if let Some((from, body)) = pending {
+        write_event(from, end, &body)?;
     }
     Ok(())
 }
@@ -1459,7 +1492,9 @@ fn ass_body(
             tag.code.clone()
         }
     };
-    let native = |output: &mut String, block: &crate::model::formatting::FormatChange| {
+    let mut karaoke_cursor = 0_i64;
+    let elapsed = (sample.unwrap_or_default() * 100.0).round() as i64;
+    let mut native = |output: &mut String, block: &crate::model::formatting::FormatChange| {
         let mut code = String::new();
         for change in &block.changes {
             if let Change::Graphic(shape) = change {
@@ -1468,6 +1503,14 @@ fn ass_body(
                 output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
                 output.push_str(r"{\p0}");
             } else {
+                if let Change::Highlight { start, end, .. } = change {
+                    use std::fmt::Write as _;
+                    let at = ((*start * 100.0).round() as i64).saturating_sub(elapsed);
+                    if at != karaoke_cursor {
+                        let _ = write!(code, r"\kt{at}");
+                    }
+                    karaoke_cursor = ((*end * 100.0).round() as i64).saturating_sub(elapsed);
+                }
                 let sampled = sample.and_then(|local| change.sample_inline(local));
                 markup::write(sampled.as_ref().unwrap_or(change), &mut code);
                 if matches!(change, Change::ResetStyle(None)) {

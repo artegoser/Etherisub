@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result, ensure};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::formatting::{Change, FormatChange, Highlight};
+use super::formatting::{Change, FormatChange};
 use super::{Bezier, Cue, Keyframe, Project, Property, Track, Value};
 
 pub const READING_TARGET: f64 = 17.0;
@@ -157,6 +157,14 @@ impl Project {
         left.layout
             .formatting
             .retain(|block| block.character <= left_end);
+        right.layout.formatting.retain_mut(|block| {
+            if block.character < right_start {
+                block
+                    .changes
+                    .retain(|c| !matches!(c, Change::Highlight { .. } | Change::Graphic(_)));
+            }
+            !block.changes.is_empty()
+        });
         for block in &mut right.layout.formatting {
             block.character = block.character.saturating_sub(right_start);
         }
@@ -167,6 +175,12 @@ impl Project {
                 .iter_mut()
                 .flat_map(|block| &mut block.changes)
             {
+                if let Change::Highlight { start, end, .. } = change
+                    && right_side
+                {
+                    *start = (*start - (time - cue.start)).max(0.0);
+                    *end = (*end - (time - cue.start)).max(*start);
+                }
                 if let Change::Animated { property, track } = change {
                     let (a, b) = split_track(track, time - cue.start, *property)?;
                     *track = if right_side { b } else { a };
@@ -218,21 +232,9 @@ fn append_styled_text(merged: &mut Cue, cue: &Cue) {
         .soft_breaks
         .extend(cue.layout.soft_breaks.iter().map(|at| start + at));
 
-    let appearance = line_appearance(cue);
+    let appearance = line_appearance(cue, offset);
     let mut leading = vec![Change::ResetStyle(None)];
     leading.extend(appearance.iter().cloned());
-    if cue
-        .layout
-        .formatting
-        .iter()
-        .flat_map(|block| &block.changes)
-        .any(|change| matches!(change, Change::Highlight { .. }))
-    {
-        leading.push(Change::Highlight {
-            mode: Highlight::Offset,
-            duration: offset,
-        });
-    }
     merged.layout.formatting.push(FormatChange {
         character: start,
         changes: leading,
@@ -252,7 +254,7 @@ fn append_styled_text(merged: &mut Cue, cue: &Cue) {
     }
 }
 
-fn line_appearance(cue: &Cue) -> Vec<Change> {
+fn line_appearance(cue: &Cue, offset: f64) -> Vec<Change> {
     use Property::*;
 
     let mut changes = vec![
@@ -268,7 +270,15 @@ fn line_appearance(cue: &Cue) -> Vec<Change> {
     ];
     // The alpha tags are per channel. Compose the cue-wide multiplier into
     // each channel before writing the merged line's base style.
-    let opacity = cue.sample(Opacity, cue.start);
+    let animated_opacity = cue
+        .tracks
+        .get(&Opacity)
+        .filter(|track| !track.keys.is_empty());
+    let opacity = if animated_opacity.is_some() {
+        1.0
+    } else {
+        cue.sample(Opacity, cue.start)
+    };
     changes.extend(
         [
             Size,
@@ -298,6 +308,23 @@ fn line_appearance(cue: &Cue) -> Vec<Change> {
         ]
         .into_iter()
         .map(|property| {
+            if let Some(track) = cue
+                .tracks
+                .get(&property)
+                .filter(|track| !track.keys.is_empty())
+            {
+                let mut track = track.clone();
+                for key in &mut track.keys {
+                    key.at += offset;
+                }
+                if matches!(
+                    property,
+                    FillOpacity | SecondaryOpacity | StrokeOpacity | ShadowOpacity
+                ) {
+                    track.scale(opacity);
+                }
+                return Change::Animated { property, track };
+            }
             let value = if property.is_color() {
                 cue.value(property, cue.start)
             } else {
@@ -312,6 +339,26 @@ fn line_appearance(cue: &Cue) -> Vec<Change> {
             Change::Property { property, value }
         }),
     );
+    if let Some(track) = animated_opacity {
+        for change in &mut changes {
+            if let Change::Property { property, value } = change
+                && matches!(
+                    *property,
+                    FillOpacity | SecondaryOpacity | StrokeOpacity | ShadowOpacity
+                )
+            {
+                let mut track = track.clone();
+                track.scale(value.scalar());
+                for key in &mut track.keys {
+                    key.at += offset;
+                }
+                *change = Change::Animated {
+                    property: *property,
+                    track,
+                };
+            }
+        }
+    }
     changes
 }
 
@@ -348,25 +395,14 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
                 track,
             }]
         }
-        Highlight {
-            mode: super::formatting::Highlight::Offset,
-            duration,
-        } => {
-            vec![Highlight {
-                mode: super::formatting::Highlight::Offset,
-                duration: duration + offset,
-            }]
-        }
+        Highlight { mode, start, end } => vec![Highlight {
+            mode: *mode,
+            start: start + offset,
+            end: end + offset,
+        }],
         Property { property, .. } if is_line_property(*property) => vec![change.clone()],
-        Font(_)
-        | FontWeight(_)
-        | Italic(_)
-        | Underline(_)
-        | Strikethrough(_)
-        | FontSizeFactor(_)
-        | Encoding(_)
-        | ResetStyle(Some(_))
-        | Highlight { .. } => vec![change.clone()],
+        Font(_) | FontWeight(_) | Italic(_) | Underline(_) | Strikethrough(_)
+        | FontSizeFactor(_) | Encoding(_) | ResetStyle(Some(_)) => vec![change.clone()],
         _ => Vec::new(),
     }
 }
@@ -560,6 +596,20 @@ mod tests {
             assert!(pixels.iter().any(|p| p[2] > 180 && p[1] < 40));
             assert!(pixels.iter().any(|p| p[1] > 180 && p[2] < 40));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn merging_retains_key_times_and_values_in_the_second_line() -> Result<()> {
+        let mut project = Project::default();
+        let a = project.add(1.0, 2.0, "First");
+        let b = project.add(3.0, 5.0, "Second");
+        let size = project.cues[1].track_mut(Property::Size);
+        size.set_key(0.0, Value::Scalar(42.0));
+        size.set_key(2.0, Value::Scalar(64.0));
+        project.merge_cues(&BTreeSet::from([a, b]))?;
+        project.validate()?;
+        assert!(project.cues[0].layout.formatting[0].changes.iter().any(|change| matches!(change,Change::Animated{property:Property::Size,track} if track.keys[0].at==2.0 && track.keys[1].at==4.0)));
         Ok(())
     }
 

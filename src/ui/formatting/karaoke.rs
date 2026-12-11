@@ -16,7 +16,6 @@ use crate::ui::{
 
 struct Word<'a> {
     address: Address,
-    offset: Option<Address>,
     text: &'a str,
     mode: Highlight,
     start: f64,
@@ -25,21 +24,14 @@ struct Word<'a> {
 
 fn words(cue: &Cue) -> Vec<Word<'_>> {
     let bytes: Vec<_> = cue.text.char_indices().map(|(byte, _)| byte).collect();
-    let mut start = 0.0;
-    let mut offset = None;
     let mut result: Vec<Word<'_>> = Vec::new();
     let mut previous_byte = 0;
     for (block, markup) in cue.layout.formatting.iter().enumerate() {
         for (index, change) in markup.changes.iter().enumerate() {
-            let Change::Highlight { mode, duration } = *change else {
+            let Change::Highlight { mode, start, end } = *change else {
                 continue;
             };
             let address = Address::root(cue.id, block, index);
-            if mode == Highlight::Offset {
-                start = duration;
-                offset = Some(address);
-                continue;
-            }
             let byte = bytes
                 .get(markup.character)
                 .copied()
@@ -48,16 +40,13 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
                 previous.text = cue.text.get(previous_byte..byte).unwrap_or_default().trim();
             }
             previous_byte = byte;
-            let end = start + duration;
             result.push(Word {
                 address,
-                offset: offset.take(),
                 text: "",
                 mode,
                 start,
                 end,
             });
-            start = end;
         }
     }
     if let Some(last) = result.last_mut() {
@@ -82,14 +71,15 @@ fn start_karaoke(cue: &mut Cue) -> bool {
         return false;
     }
     let count = starts.len() as f64;
-    let duration = (cue.end - cue.start) * 100.0;
+    let duration = cue.end - cue.start;
     let timing = starts.into_iter().enumerate().map(|(index, character)| {
-        let edge = |index| (duration * index as f64 / count).round();
+        let edge = |index| duration * index as f64 / count;
         FormatChange {
             character,
             changes: vec![Change::Highlight {
                 mode: Highlight::Sweep,
-                duration: (edge(index + 1) - edge(index)) / 100.0,
+                start: edge(index),
+                end: edge(index + 1),
             }],
         }
     });
@@ -102,22 +92,13 @@ fn boundary_time(words: &[Word<'_>], index: usize, time: f64) -> Option<f64> {
     let word = words.get(index)?;
     let previous = index.checked_sub(1).map(|previous| &words[previous]);
     let first = previous.map_or(0.0, |previous| {
-        if word.offset.is_some() {
-            previous.end
+        if previous.end == word.start {
+            previous.start + 1e-6
         } else {
-            previous.start + 0.01
+            previous.end
         }
     });
-    let time = (time * 100.0).round() / 100.0;
-    (time >= first && time <= word.end - 0.01).then_some(time)
-}
-
-fn set_duration(cue: &mut Cue, address: &Address, seconds: f64) {
-    if let Some((list, index)) = address.list(cue)
-        && let Some(Change::Highlight { duration, .. }) = list.get_mut(index)
-    {
-        *duration = seconds;
-    }
+    (time >= first && time < word.end).then_some(time)
 }
 
 fn move_boundary(cue: &mut Cue, index: usize, time: f64) -> bool {
@@ -126,29 +107,22 @@ fn move_boundary(cue: &mut Cue, index: usize, time: f64) -> bool {
         return false;
     };
     let word = &words[index];
-    if (word.start - time).abs() < 0.005 {
-        return true;
-    }
     let address = word.address.clone();
-    let duration = word.end - time;
-    let offset = word.offset.clone();
     let previous = index
         .checked_sub(1)
-        .map(|previous| &words[previous])
-        .map(|previous| (previous.address.clone(), time - previous.start));
-    set_duration(cue, &address, duration);
-    if let Some(offset) = offset {
-        set_duration(cue, &offset, time);
-    } else if let Some((previous, duration)) = previous {
-        set_duration(cue, &previous, duration);
-    } else if let Some((list, index)) = address.list(cue) {
-        list.insert(
-            index,
-            Change::Highlight {
-                mode: Highlight::Offset,
-                duration: time,
-            },
-        );
+        .map(|i| &words[i])
+        .filter(|p| p.end == word.start)
+        .map(|p| p.address.clone());
+    if let Some((list, index)) = address.list(cue)
+        && let Change::Highlight { start, .. } = &mut list[index]
+    {
+        *start = time;
+    }
+    if let Some(previous) = previous
+        && let Some((list, index)) = previous.list(cue)
+        && let Change::Highlight { end, .. } = &mut list[index]
+    {
+        *end = time;
     }
     true
 }
@@ -201,7 +175,7 @@ impl Editor {
         let word = &words[selected];
         let highlight_address = word.address.clone();
         let last = (selected + 1 == count).then(|| (word.address.clone(), word.start));
-        let end = (time * 100.0).round() / 100.0;
+        let end = time;
         let can_set_end =
             self.playback.time >= start && self.playback.time <= cue.end && end > word.start;
         let word_list = div()
@@ -325,14 +299,14 @@ impl Editor {
                                             return;
                                         };
                                         let time = editor.playback.time;
-                                        let end = (cue.local(time) * 100.0).round() / 100.0;
+                                        let end = cue.local(time);
                                         if time <= cue.end && end > start {
                                             address.edit(editor, cx, |change| {
-                                                let Change::Highlight { duration, .. } = change
+                                                let Change::Highlight { end: finish, .. } = change
                                                 else {
                                                     return false;
                                                 };
-                                                *duration = end - start;
+                                                *finish = end;
                                                 true
                                             });
                                         }

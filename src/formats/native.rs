@@ -191,10 +191,17 @@ fn convert_cues(
                 .filter(|&property| event.track_changed(&cue.tracks, property))
                 .collect()
         });
+        let mut word_time = 0.0;
         for block in std::mem::take(&mut cue.layout.ass_overrides) {
             let mut changes = Vec::new();
             let leading = block.character == 0 && source.is_some();
             for (tag, value) in ass::tags_iter(&block.code) {
+                if tag == "kt" {
+                    if let Some(at) = ass::number(value) {
+                        word_time = at / 100.0;
+                    }
+                    continue;
+                }
                 if matches!(tag, "p" | "pbo") {
                     continue;
                 }
@@ -205,6 +212,10 @@ fn convert_cues(
                     if !leading {
                         let tracks = ass::transform_tracks(cue, value, canvas, &changes, warnings);
                         for (property, track) in tracks {
+                            if Property::CLIP.contains(&property) {
+                                cue.tracks.insert(property, track);
+                                continue;
+                            }
                             changes.retain(|c| !matches!(c, Change::Property{property:p,..} | Change::Animated{property:p,..} if *p==property));
                             changes.push(Change::Animated { property, track });
                         }
@@ -219,6 +230,15 @@ fn convert_cues(
                     );
                 }
                 changes.extend(operations.into_iter().filter_map(|change| match change {
+                    Change::Highlight { mode, end, .. } => {
+                        let start = word_time;
+                        word_time += end;
+                        Some(Change::Highlight {
+                            mode,
+                            start,
+                            end: word_time,
+                        })
+                    }
                     Change::Property { property, .. }
                         if leading && cue.tracks.contains_key(&property) =>
                     {
