@@ -265,6 +265,45 @@ impl Editor {
         }
     }
 
+    fn layout_handle_button(&self, clip: bool, cx: &Context<Self>) -> Button {
+        let active = if clip {
+            Property::CLIP.contains(&self.property)
+        } else {
+            matches!(self.property, Property::OriginX | Property::OriginY)
+        };
+        let (id, label, property) = if clip {
+            (
+                "rectangle-handles",
+                "Edit rectangle on canvas",
+                Property::ClipLeft,
+            )
+        } else {
+            (
+                "origin-handle",
+                "Edit rotation origin on canvas",
+                Property::OriginX,
+            )
+        };
+        button(
+            id,
+            if active { "Finish canvas edit" } else { label },
+            active,
+            cx.listener(move |editor, _, window, cx| {
+                if let Some(start) = editor
+                    .cue()
+                    .filter(|c| !c.contains(editor.playback.time))
+                    .map(|c| c.start)
+                {
+                    editor.seek(start, window, cx);
+                }
+                editor.choose_preview_tool(vector_preview::Tool::Select, window, cx);
+                editor.clear_key_selection();
+                editor.choose_property(if active { Property::X } else { property }, cx);
+            }),
+            cx,
+        )
+    }
+
     pub(super) fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let vector = ass_drawing::is_drawing(cue);
@@ -376,6 +415,7 @@ impl Editor {
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
+                        .child(self.layout_handle_button(false, cx))
                         .child(self.properties(cue, &Property::TRANSFORM[4..], cx))
                         .when(cue.shape.is_some(), |form| {
                             form.child(labeled_input(
@@ -422,7 +462,9 @@ impl Editor {
                 .flex_col()
                 .gap(px(8.0))
                 .when(vector.is_none(), |controls| {
-                    controls.child(self.properties(cue, Property::CLIP, cx))
+                    controls
+                        .child(self.layout_handle_button(true, cx))
+                        .child(self.properties(cue, Property::CLIP, cx))
                 })
                 .child(
                     div()
@@ -483,7 +525,8 @@ impl Editor {
                                     for property in Property::CLIP {
                                         cue.tracks.remove(property);
                                     }
-                                    this.key = None;
+                                    this.clear_key_selection();
+                                    this.choose_property(Property::X, cx);
                                     this.note_change(cx);
                                 }
                             }),

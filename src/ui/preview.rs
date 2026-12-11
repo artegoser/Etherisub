@@ -1,6 +1,7 @@
 mod caption;
 mod controls;
 mod gestures;
+mod layout_handles;
 mod motion;
 mod rendering;
 
@@ -225,6 +226,7 @@ impl Editor {
             frame_bounds.set(frame);
         }
         let sampling_color = self.color_sample.is_some();
+        let layout = selected.and_then(|_| self.layout_handles());
         let motion = selected.and_then(|_| self.motion_path());
         let guides = match &self.preview_drag {
             Some(Drag::Move(drag)) => drag.snap_guides(),
@@ -415,6 +417,9 @@ impl Editor {
                                 for caption in &text {
                                     caption.paint(window, cx);
                                 }
+                            }
+                            if let Some(handles) = layout {
+                                handles.paint(frame, p.accent_text(), p.base, window);
                             }
                             if let Some(path) = &motion {
                                 path.paint(frame, p.accent_text(), p.base, window);
