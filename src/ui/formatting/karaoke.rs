@@ -512,6 +512,50 @@ impl Editor {
             .child(handle(selected, current.end, true, cx))
     }
 
+    pub(in crate::ui) fn start_word_button(
+        &self,
+        cue: &Cue,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selection = self.inspector.selected_text(cue).cloned();
+        let text = selection
+            .as_ref()
+            .and_then(|r| cue.text.get(r.clone()))
+            .unwrap_or(&cue.text);
+        let id = cue.id;
+        let label = if selection.is_some() {
+            "Time selected words"
+        } else {
+            "Time words"
+        };
+        icon_button(
+            "karaoke-start",
+            "wave-sine",
+            IconLabel::Text(label),
+            false,
+            cx.listener(move |editor, _, window, cx| {
+                if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
+                    && start_karaoke(cue, selection.clone())
+                {
+                    editor.formatting_editor.karaoke = Some((id, 0));
+                    editor.select_inspector_tab(
+                        crate::ui::inspector::InspectorTab::Animation,
+                        window,
+                        cx,
+                    );
+                    editor.focus.focus(window);
+                    editor.note_change(cx);
+                }
+            }),
+            cx,
+        )
+        .disabled(text.unicode_words().next().is_none())
+        .w_full()
+        .justify_start()
+        .border_1()
+        .border_color(rgb(palette(cx).line))
+    }
+
     pub(in crate::ui) fn karaoke_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Option<Div> {
         if cue.shape.is_some() || cue.text.trim().is_empty() {
             return None;
@@ -519,42 +563,9 @@ impl Editor {
         let p = palette(cx);
         let id = cue.id;
         let words = words(cue);
-        let section = effect_section("Karaoke", "wave-sine", true, p);
+        let section = effect_section("Karaoke", "wave-sine", words.is_empty(), p);
         if words.is_empty() {
-            let selection = self.inspector.selected_text(cue).cloned();
-            let text = selection
-                .as_ref()
-                .and_then(|r| cue.text.get(r.clone()))
-                .unwrap_or(&cue.text);
-            let label = if selection.is_some() {
-                "Time selected words"
-            } else {
-                "Time words"
-            };
-            return Some(
-                section.child(
-                    icon_button(
-                        "karaoke-start",
-                        "plus",
-                        IconLabel::Text(label),
-                        false,
-                        cx.listener(move |editor, _, _, cx| {
-                            if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
-                                && start_karaoke(cue, selection.clone())
-                            {
-                                editor.formatting_editor.karaoke = Some((id, 0));
-                                editor.note_change(cx);
-                            }
-                        }),
-                        cx,
-                    )
-                    .disabled(text.unicode_words().next().is_none())
-                    .w_full()
-                    .justify_start()
-                    .border_1()
-                    .border_color(rgb(p.line)),
-                ),
-            );
+            return Some(section.child(self.start_word_button(cue, cx)));
         }
         let selected = self
             .formatting_editor

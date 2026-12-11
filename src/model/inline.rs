@@ -110,6 +110,32 @@ pub fn value_at(cue: &Cue, byte: usize, property: Property, time: f64) -> Value 
     }
 }
 
+pub(crate) fn mixed(cue: &Cue, bytes: &Range<usize>, property: Property, time: f64) -> bool {
+    let first = value_at(cue, bytes.start, property, time);
+    let mut positions = cue.text.char_indices().enumerate().peekable();
+    for block in &cue.layout.formatting {
+        if !block.changes.iter().any(|op| {
+            matches!(Attribute::of(op), Some(Attribute::Style))
+                || Attribute::of(op) == Some(Attribute::Property(property))
+        }) {
+            continue;
+        }
+        while positions.peek().is_some_and(|(i, _)| *i < block.character) {
+            positions.next();
+        }
+        let Some(&(_, (at, _))) = positions.peek() else {
+            break;
+        };
+        if at >= bytes.end {
+            break;
+        }
+        if at > bytes.start && value_at(cue, at, property, time) != first {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn set_value(
     cue: &mut Cue,
     bytes: Range<usize>,
@@ -193,6 +219,19 @@ mod tests {
         assert_eq!(cue.layout.formatting.len(), count);
         assert_eq!(font_weight_at(&cue, selection.start), 500);
         assert_eq!(font_weight_at(&cue, selection.end), 650);
+    }
+
+    #[test]
+    fn mixed_indicators_follow_the_range_and_restore_animated_values() {
+        let mut cue = Cue::new(1, 0., 2., "abé");
+        let p = Property::Size;
+        let track = cue.track_mut(p);
+        track.set_key(0., Value::Scalar(30.));
+        track.set_key(2., Value::Scalar(70.));
+        set_value(&mut cue, 1..2, p, Value::Scalar(50.), 0.);
+        assert!(mixed(&cue, &(0..4), p, 0.));
+        assert!(!mixed(&cue, &(0..4), p, 1.));
+        assert_eq!(value_at(&cue, 2, p, 1.5), Value::Scalar(60.));
     }
 
     #[test]

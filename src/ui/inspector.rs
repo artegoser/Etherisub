@@ -570,14 +570,30 @@ impl Editor {
         value: Value,
         cx: &mut Context<Self>,
     ) -> bool {
+        let time = self.playback.time;
         let Some(selection) = self
             .cue()
             .and_then(|cue| self.inspector.selected_text(cue))
             .cloned()
         else {
-            return false;
+            if self.inspector.tab != InspectorTab::Style || !property.inline() {
+                return false;
+            }
+            let ids = self.selected_cue_ids();
+            if ids.len() < 2 {
+                return false;
+            }
+            let local = self.cue().map_or(0., |cue| cue.local(time));
+            for cue in &mut self.document.project.cues {
+                if ids.contains(&cue.id) {
+                    let at = (cue.start + local).min(cue.end);
+                    cue.set(property, at, value, self.auto_key);
+                }
+            }
+            self.choose_property(property, cx);
+            self.note_change(cx);
+            return true;
         };
-        let time = self.playback.time;
         if let Some(cue) = self.cue_mut()
             && inline::set_value(cue, selection, property, value, time)
         {
@@ -600,6 +616,18 @@ impl Editor {
             .cue()
             .and_then(|cue| self.inspector.selected_text(cue))
             .cloned();
+        if selection.is_none() {
+            let ids = self.selected_cue_ids();
+            if ids.len() > 1 {
+                for cue in &mut self.document.project.cues {
+                    if ids.contains(&cue.id) && cue.shape.is_none() {
+                        cue.font = family.to_owned();
+                    }
+                }
+                self.note_change(cx);
+                return;
+            }
+        }
         let Some(cue) = self.cue_mut() else {
             return;
         };
@@ -1032,6 +1060,20 @@ impl Editor {
         let p = palette(cx);
         let selection = self.inspector.selected_text(cue).is_some();
         let active = !selection && self.property == property;
+        let mixed = if let Some(range) = self.inspector.selected_text(cue) {
+            inline::mixed(cue, range, property, self.playback.time)
+        } else if self.inspector.tab == InspectorTab::Style {
+            let ids = self.selected_cue_ids();
+            let at = cue.local(self.playback.time);
+            ids.len() > 1
+                && self.document.project.cues.iter().any(|other| {
+                    ids.contains(&other.id)
+                        && other.value(property, other.start + at)
+                            != cue.value(property, self.playback.time)
+                })
+        } else {
+            false
+        };
         let playing = !self.show_playhead_keys();
         let key_here = !playing && self.key_at_frame(property, self.playback.time).is_some();
         let toggle_enabled =
@@ -1085,7 +1127,15 @@ impl Editor {
                     .line_height(px(14.0))
                     .text_size(px(12.0))
                     .text_color(rgb(if active { p.accent_text() } else { p.text }))
-                    .child(property.label()),
+                    .child(property.label())
+                    .when(mixed, |label| {
+                        label.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.muted))
+                                .child("Mixed"),
+                        )
+                    }),
             )
             .when(
                 !selection

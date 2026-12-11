@@ -48,15 +48,16 @@ impl Editor {
                         })
                         .child(self.style_text_input(cue, cx))
                         .children(self.animate_selection(cue, cx))
-                        .child(section("Typography", p).child(self.properties(
-                            cue,
-                            if self.has_selected_text() {
-                                &[Property::Spacing]
-                            } else {
-                                Property::TYPE
-                            },
-                            cx,
-                        )))
+                        .when(self.has_selected_text() && !cue.has_karaoke(), |row| {
+                            row.child(self.start_word_button(cue, cx))
+                        })
+                        .child(
+                            section("Typography", p).child(self.properties(
+                                cue,
+                                Property::TYPE,
+                                cx,
+                            )),
+                        )
                     })
                     .child(self.appearance_controls(cue, cx)),
                 InspectorTab::Layout => form()
@@ -226,6 +227,9 @@ impl Editor {
                 ))
             });
         form()
+            .when(cue.has_karaoke(), |row| {
+                row.children(self.karaoke_controls(cue, cx))
+            })
             .child(
                 section("Keyframes", palette(cx))
                     .child(
@@ -291,7 +295,9 @@ impl Editor {
             )
             .children(path_easing)
             .children(self.formatting_section(cue, FormatSection::Animation, cx))
-            .children(self.karaoke_controls(cue, cx))
+            .when(!cue.has_karaoke(), |row| {
+                row.children(self.karaoke_controls(cue, cx))
+            })
     }
 
     fn inspector_header(
@@ -485,6 +491,12 @@ impl Editor {
                     .justify_between()
                     .h(px(24.0))
                     .child(section_title("Subtitle text", p))
+                    .when_some(selection, |row, bytes| {
+                        row.child(value_field::label(
+                            format!("{} selected", cue.text[bytes.clone()].chars().count()),
+                            cx,
+                        ))
+                    })
                     .when(selection.is_some(), |row| {
                         row.child(icon_button(
                             "clear-text-selection",

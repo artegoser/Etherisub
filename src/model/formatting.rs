@@ -109,6 +109,14 @@ impl Change {
 }
 
 impl super::Cue {
+    pub(crate) fn has_karaoke(&self) -> bool {
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|b| &b.changes)
+            .any(|c| matches!(c, Change::Highlight { .. }))
+    }
+
     pub(crate) fn paths_mut(&mut self) -> impl Iterator<Item = &mut super::vector::AnimatedPath> {
         self.shape.iter_mut().map(|s| &mut s.geometry).chain(
             self.layout
