@@ -198,6 +198,7 @@ impl Editor {
                 return;
             }
             match key.key.as_str() {
+                "k" | "л" if !event.is_held && !key.modifiers.alt && self.tap_karaoke(cx) => {}
                 "space" if self.focus.is_focused(window) => self.toggle_play(window, cx),
                 "home" | "end" => {
                     let time = if key.key == "home" {

@@ -153,7 +153,140 @@ fn set_word_end(cue: &mut Cue, index: usize, time: f64) -> bool {
     false
 }
 
+fn split_word(cue: &mut Cue, index: usize, byte: usize) -> bool {
+    let list = words(cue);
+    let Some(word) = list.get(index) else {
+        return false;
+    };
+    let Some(part) = word
+        .text
+        .grapheme_indices(true)
+        .position(|(i, _)| i == byte)
+    else {
+        return false;
+    };
+    if part == 0 || word.start >= word.end {
+        return false;
+    }
+    let start = cue.layout.formatting[word.address.block].character;
+    let leading = cue
+        .text
+        .chars()
+        .skip(start)
+        .take_while(|c| c.is_whitespace())
+        .count();
+    let character = start + leading + word.text[..byte].chars().count();
+    let mid = word.start
+        + (word.end - word.start) * part as f64 / word.text.graphemes(true).count() as f64;
+    let right = Change::Highlight {
+        mode: word.mode,
+        start: mid,
+        end: word.end,
+    };
+    let address = word.address.clone();
+    let Some((changes, i)) = address.list(cue) else {
+        return false;
+    };
+    let Change::Highlight { end, .. } = &mut changes[i] else {
+        return false;
+    };
+    *end = mid;
+    super::insert(cue, character, right);
+    true
+}
+
+fn join_next(cue: &mut Cue, index: usize) -> bool {
+    let list = words(cue);
+    let Some(next) = list.get(index + 1) else {
+        return false;
+    };
+    let finish = next.end;
+    let right = next.address.clone();
+    let left = list[index].address.clone();
+    if finish <= list[index].start {
+        return false;
+    }
+    let Some((changes, i)) = left.list(cue) else {
+        return false;
+    };
+    let Change::Highlight { end, .. } = &mut changes[i] else {
+        return false;
+    };
+    *end = finish;
+    let Some((changes, i)) = right.list(cue) else {
+        return false;
+    };
+    changes.remove(i);
+    if changes.is_empty() {
+        cue.layout.formatting.remove(right.block);
+    }
+    true
+}
+
+// When a tap runs past the next provisional word, make room for the rest
+// without changing any of the boundaries the user has already marked.
+fn tap_end(cue: &mut Cue, index: usize, time: f64) -> bool {
+    if set_word_end(cue, index, time) {
+        return true;
+    }
+    let list = words(cue);
+    let Some(word) = list.get(index) else {
+        return false;
+    };
+    let duration = cue.end - cue.start;
+    if time <= word.start || time >= duration || index + 1 >= list.len() {
+        return false;
+    }
+    let rest = list[index..]
+        .iter()
+        .map(|w| w.address.clone())
+        .collect::<Vec<_>>();
+    let step = (duration - time) / (rest.len() - 1) as f64;
+    for (i, address) in rest.iter().enumerate() {
+        let Some((changes, j)) = address.list(cue) else {
+            return false;
+        };
+        let Change::Highlight { start, end, .. } = &mut changes[j] else {
+            return false;
+        };
+        if i > 0 {
+            *start = time + step * (i - 1) as f64;
+        }
+        *end = if i + 1 == rest.len() {
+            duration
+        } else {
+            time + step * i as f64
+        };
+    }
+    true
+}
+
 impl Editor {
+    pub(in crate::ui) fn tap_karaoke(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.inspector.tab != crate::ui::inspector::InspectorTab::Animation {
+            return false;
+        }
+        let Some(cue) = self.cue() else {
+            return false;
+        };
+        let id = cue.id;
+        let count = words(cue).len();
+        if count == 0 || !(cue.start..=cue.end).contains(&self.playback.time) {
+            return false;
+        }
+        let index = self
+            .formatting_editor
+            .karaoke
+            .filter(|&(c, i)| c == id && i < count)
+            .map_or(0, |(_, i)| i);
+        let at = cue.local(self.document.project.snap(self.playback.time));
+        if self.cue_mut().is_some_and(|cue| tap_end(cue, index, at)) {
+            self.formatting_editor.karaoke = Some((id, (index + 1).min(count - 1)));
+            self.note_change(cx);
+        }
+        true
+    }
+
     fn word_timeline(
         &self,
         cue: &Cue,
@@ -326,9 +459,37 @@ impl Editor {
         let start = cue.start;
         let count = words.len();
         let word = &words[selected];
+        let splits = word
+            .text
+            .grapheme_indices(true)
+            .skip(1)
+            .map(|(byte, _)| {
+                Choice::new(
+                    byte,
+                    format!("{} · {}", &word.text[..byte], &word.text[byte..]),
+                )
+            })
+            .collect::<Vec<_>>();
+        let split = Selector::new(
+            "karaoke-split",
+            "Split syllables",
+            cx.entity().downgrade(),
+            move |byte, editor, _, cx| {
+                if editor
+                    .cue_mut()
+                    .filter(|cue| cue.id == id)
+                    .is_some_and(|cue| split_word(cue, selected, byte))
+                {
+                    editor.formatting_editor.karaoke = Some((id, selected + 1));
+                    editor.note_change(cx);
+                }
+            },
+        )
+        .icon("scissors")
+        .disabled(splits.is_empty())
+        .group("Split here", splits);
         let highlight_address = word.address.clone();
-        let last = (selected + 1 == count).then(|| (word.address.clone(), word.start));
-        let end = time;
+        let end = cue.local(self.document.project.snap(self.playback.time));
         let can_set_end =
             self.playback.time >= start && self.playback.time <= cue.end && end > word.start;
         let word_list = div()
@@ -374,10 +535,30 @@ impl Editor {
             section
                 .child(self.word_timeline(cue, &words, selected, cx))
                 .child(value_field::label(
-                    "Drag the selected word’s edges to retime it.",
+                    "Drag edges or press K at the end of each word.",
                     cx,
                 ))
                 .child(word_list)
+                .child(
+                    value_field::row().child(split).child(
+                        crate::ui::button(
+                            "karaoke-join",
+                            "Join next",
+                            false,
+                            cx.listener(move |editor, _, _, cx| {
+                                if editor
+                                    .cue_mut()
+                                    .filter(|cue| cue.id == id)
+                                    .is_some_and(|cue| join_next(cue, selected))
+                                {
+                                    editor.note_change(cx);
+                                }
+                            }),
+                            cx,
+                        )
+                        .disabled(selected + 1 == count),
+                    ),
+                )
                 .child(
                     div()
                         .flex()
@@ -426,7 +607,7 @@ impl Editor {
                             icon_button(
                                 "karaoke-playhead",
                                 "timeline",
-                                IconLabel::Text("Set start at playhead"),
+                                IconLabel::Text("Set start"),
                                 false,
                                 cx.listener(move |editor, _, _, cx| {
                                     let time = editor.playback.time;
@@ -435,49 +616,34 @@ impl Editor {
                                         .filter(|cue| cue.id == id && cue.contains(time))
                                         && move_boundary(cue, selected, cue.local(time))
                                     {
-                                        editor.formatting_editor.karaoke =
-                                            Some((id, (selected + 1).min(count - 1)));
                                         editor.note_change(cx);
                                     }
                                 }),
                                 cx,
                             )
+                            .tooltip("Set the selected word’s start at the playhead")
                             .disabled(!can_set),
                         )
-                        .when_some(last, |actions, (address, start)| {
-                            actions.child(
-                                icon_button(
-                                    "karaoke-end",
-                                    "player-track-next",
-                                    IconLabel::Hint("Set end at playhead"),
-                                    false,
-                                    cx.listener(move |editor, _, _, cx| {
-                                        let Some(cue) = editor.cue().filter(|cue| cue.id == id)
-                                        else {
-                                            return;
-                                        };
-                                        let time = editor.playback.time;
-                                        let end = cue.local(time);
-                                        if time <= cue.end && end > start {
-                                            address.edit(editor, cx, |change| {
-                                                let Change::Highlight { end: finish, .. } = change
-                                                else {
-                                                    return false;
-                                                };
-                                                *finish = end;
-                                                true
-                                            });
-                                        }
-                                    }),
-                                    cx,
-                                )
-                                .disabled(!can_set_end),
+                        .child(
+                            icon_button(
+                                "karaoke-end",
+                                "player-track-next",
+                                IconLabel::Text("End & next · K"),
+                                false,
+                                cx.listener(move |editor, _, _, cx| {
+                                    if editor.selected == Some(id) {
+                                        editor.tap_karaoke(cx);
+                                    }
+                                }),
+                                cx,
                             )
-                        })
+                            .tooltip("Set the word’s end at the playhead and advance")
+                            .disabled(!can_set_end),
+                        )
                         .child(icon_button(
                             "remove-karaoke",
                             "trash",
-                            IconLabel::None,
+                            IconLabel::Hint("Remove all word timing"),
                             false,
                             cx.listener(move |editor, _, _, cx| {
                                 if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
@@ -503,6 +669,23 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{Change, Cue, move_boundary, set_word_end, start_karaoke, words};
+
+    #[test]
+    fn syllable_edits_respect_graphemes_and_late_taps_retime_only_future_words() {
+        let mut cue = Cue::new(1, 0., 4., "При́вет мир снова");
+        assert!(start_karaoke(&mut cue));
+        assert!(!super::split_word(&mut cue, 0, "При".len()));
+        assert!(super::split_word(&mut cue, 0, "При́".len()));
+        assert_eq!(words(&cue)[1].text, "вет");
+        assert!(super::join_next(&mut cue, 0));
+        assert_eq!(words(&cue)[0].text, "При́вет");
+        assert!(super::tap_end(&mut cue, 0, 3.0));
+        assert_eq!(words(&cue)[1].start, 3.);
+        assert_eq!(words(&cue)[2].end, 4.);
+        assert!(super::tap_end(&mut cue, 1, 3.7));
+        assert_eq!(words(&cue)[0].end, 3.);
+        assert_eq!(words(&cue)[2].start, 3.7);
+    }
 
     #[test]
     fn dragging_word_edges_keeps_neighbors_contiguous_and_preserves_gaps() {
