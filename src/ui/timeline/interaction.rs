@@ -129,8 +129,7 @@ impl Editor {
                         let keys = std::mem::take(&mut self.timeline_selection.keys);
                         self.note_change(cx);
                         self.timeline_selection.keys = keys;
-                        self.inspector
-                            .sync(self.cue(), self.playback.time, true, window, cx);
+                        self.sync_inspector(self.playback.time, true, window, cx);
                     } else if blocked {
                         self.report(
                             "Selected clips would overlap another clip on the same layer",
@@ -160,8 +159,7 @@ impl Editor {
                             self.timeline_motion
                                 .commit_new_row(new_layer == NewLayer::Above, Instant::now());
                         }
-                        self.inspector
-                            .sync(self.cue(), self.playback.time, true, window, cx);
+                        self.sync_inspector(self.playback.time, true, window, cx);
                     } else if let Some(row) = self
                         .document
                         .project
@@ -685,8 +683,7 @@ impl Editor {
                     curve.set_handle(incoming, [x, y]);
                 }
                 self.note_change(cx);
-                self.inspector
-                    .sync(self.cue(), self.playback.time, false, window, cx);
+                self.sync_inspector(self.playback.time, false, window, cx);
             }
         }
     }

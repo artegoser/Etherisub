@@ -312,8 +312,7 @@ impl Editor {
             }
         }
         self.note_change(cx);
-        self.inspector
-            .sync(self.cue(), self.playback.time, true, window, cx);
+        self.sync_inspector(self.playback.time, true, window, cx);
         true
     }
 
@@ -587,7 +586,7 @@ impl Editor {
                 .is_some_and(|cue| drag.update(cue, point, time, auto))
             {
                 self.note_change(cx);
-                self.inspector.sync(self.cue(), time, false, window, cx);
+                self.sync_inspector(time, false, window, cx);
             }
             return;
         }
@@ -597,8 +596,7 @@ impl Editor {
                 .is_some_and(|cue| drag.update(cue, point, window.modifiers().shift))
             {
                 self.note_change(cx);
-                self.inspector
-                    .sync(self.cue(), self.playback.time, false, window, cx);
+                self.sync_inspector(self.playback.time, false, window, cx);
             }
             return;
         }
@@ -623,8 +621,7 @@ impl Editor {
             {
                 cue.set_value(property, rotation_time, angle, self.auto_key);
                 self.note_change(cx);
-                self.inspector
-                    .sync(self.cue(), self.playback.time, false, window, cx);
+                self.sync_inspector(self.playback.time, false, window, cx);
             }
             return;
         }
@@ -711,8 +708,7 @@ impl Editor {
             );
         }
         self.note_change(cx);
-        self.inspector
-            .sync(self.cue(), self.playback.time, false, window, cx);
+        self.sync_inspector(self.playback.time, false, window, cx);
     }
 }
 

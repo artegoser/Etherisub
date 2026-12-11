@@ -299,13 +299,7 @@ impl Editor {
                         {
                             cue.replace_text(value);
                             editor.note_change(cx);
-                            editor.inspector.sync(
-                                editor.cue(),
-                                editor.playback.time,
-                                true,
-                                window,
-                                cx,
-                            );
+                            editor.sync_inspector(editor.playback.time, true, window, cx);
                         }
                     }
                 }

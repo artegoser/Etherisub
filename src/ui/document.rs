@@ -232,8 +232,7 @@ impl Editor {
         }
         self.clear_key_selection();
         self.graph_range = None;
-        self.inspector
-            .sync(self.cue(), self.playback.time, true, window, cx);
+        self.sync_inspector(self.playback.time, true, window, cx);
         cx.notify();
     }
 }

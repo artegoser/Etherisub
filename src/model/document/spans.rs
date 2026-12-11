@@ -42,7 +42,27 @@ impl Attribute {
         })
     }
 
-    pub(crate) fn base(self, cue: &Cue) -> Change {
+    pub(crate) fn inherited(self, cue: &Cue, style: Option<&CueStyle>) -> Change {
+        let Some(style) = style else {
+            return self.base(cue);
+        };
+        match self {
+            Self::Property(property) => Change::Property {
+                property,
+                value: style
+                    .value(property)
+                    .unwrap_or_else(|| property.default_value()),
+            },
+            Self::Font => Change::Font(style.font.clone()),
+            Self::Weight => Change::FontWeight(if style.emphasis[0] { 700 } else { 400 }),
+            Self::Italic => Change::Italic(style.emphasis[1]),
+            Self::Underline => Change::Underline(style.emphasis[2]),
+            Self::Strike => Change::Strikethrough(style.emphasis[3]),
+            Self::Style | Self::Highlight => self.base(cue),
+        }
+    }
+
+    fn base(self, cue: &Cue) -> Change {
         match self {
             Self::Property(property) => {
                 if let Some(track) = cue

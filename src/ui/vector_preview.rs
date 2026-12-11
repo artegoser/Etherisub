@@ -904,8 +904,7 @@ impl Editor {
                 {
                     *cue = edit.cue;
                 }
-                self.inspector
-                    .sync(self.cue(), self.playback.time, true, window, cx);
+                self.sync_inspector(self.playback.time, true, window, cx);
                 self.finish_history();
                 cx.notify();
             }
@@ -987,8 +986,7 @@ impl Editor {
             }
             self.vector_gesture = None;
             self.preview_tool = Tool::Select;
-            self.inspector
-                .sync(self.cue(), self.playback.time, true, window, cx);
+            self.sync_inspector(self.playback.time, true, window, cx);
             self.note_change(cx);
             self.finish_history();
             return;

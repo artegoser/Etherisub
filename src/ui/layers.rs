@@ -92,8 +92,7 @@ impl Editor {
         } else if let Some(cue) = self.cue() {
             self.place_selected_cue(target, cue.start, cue.end, cx);
             if self.selected_layer == Some(target) {
-                self.inspector
-                    .sync(self.cue(), self.playback.time, true, window, cx);
+                self.sync_inspector(self.playback.time, true, window, cx);
             }
         }
     }
@@ -108,8 +107,7 @@ impl Editor {
         if self.document.project.move_layer(from, to) {
             self.selected_layer = Some(to);
             self.reveal_layer(to);
-            self.inspector
-                .sync(self.cue(), self.playback.time, true, window, cx);
+            self.sync_inspector(self.playback.time, true, window, cx);
             self.note_change(cx);
         }
     }

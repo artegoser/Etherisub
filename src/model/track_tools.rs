@@ -210,6 +210,31 @@ impl Project {
         changed | (!name.is_empty() && self.speakers.insert(name.to_owned()))
     }
 
+    /// Count a cue once even if it uses the same style for several text ranges.
+    pub(crate) fn style_usage(&self) -> BTreeMap<&String, usize> {
+        use super::formatting::Change;
+        let mut counts = BTreeMap::new();
+        let mut names = BTreeSet::new();
+        for cue in &self.cues {
+            names.clear();
+            names.extend(cue.style.iter());
+            names.extend(
+                cue.layout
+                    .formatting
+                    .iter()
+                    .flat_map(|b| &b.changes)
+                    .filter_map(|op| match op {
+                        Change::ResetStyle(Some(name)) => Some(name),
+                        _ => None,
+                    }),
+            );
+            for &name in &names {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+        counts
+    }
+
     pub fn save_style(&mut self, id: u64, name: &str, time: f64) -> bool {
         let name = name.trim();
         let Some(cue) = self
@@ -513,6 +538,23 @@ mod tests {
         assert!(p.reset_style_property(&ids, Property::Size));
         assert_eq!(p.cues[1].sample(Property::Size, 2.), size + 20.);
         Ok(())
+    }
+
+    #[test]
+    fn style_usage_counts_each_cue_once_including_inline_references() {
+        use crate::model::{formatting::Change, inline};
+        let mut project = Project::default();
+        let id = project.add(0., 1., "one");
+        assert!(project.save_style(id, "Shared", 0.));
+        project.add(1., 2., "two");
+        for cue in &mut project.cues {
+            inline::apply(cue, 0..1, Change::ResetStyle(Some("Shared".into())));
+            inline::apply(cue, 2..3, Change::ResetStyle(Some("Shared".into())));
+        }
+        assert_eq!(
+            project.style_usage().values().copied().collect::<Vec<_>>(),
+            [2]
+        );
     }
 
     #[test]

@@ -190,8 +190,7 @@ impl Editor {
                 if cue.text != value.as_ref() {
                     cue.replace_text(&value);
                     self.note_change(cx);
-                    self.inspector
-                        .sync(self.cue(), self.playback.time, true, window, cx);
+                    self.sync_inspector(self.playback.time, true, window, cx);
                 }
             }
             if edit.input.read(cx).focus_handle(cx).is_focused(window) {

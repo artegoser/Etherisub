@@ -272,27 +272,14 @@ fn animate_range(
     bytes: std::ops::Range<usize>,
     property: Property,
     time: f64,
+    mut track: crate::model::Track,
 ) -> Option<(Address, usize)> {
-    use crate::model::{Track, document::Attribute, inline};
     if bytes.is_empty() || !property.inline() {
         return None;
     }
     let at = cue.local(time);
-    let mut track = match inline::active(cue, bytes.start, Attribute::Property(property)) {
-        Some(Change::Animated { track, .. }) => track.clone(),
-        Some(Change::Property { value, .. }) => Track {
-            value: *value,
-            keys: vec![],
-            offset: 0.,
-        },
-        _ => cue.tracks.get(&property).cloned().unwrap_or_else(|| Track {
-            value: inline::value_at(cue, bytes.start, property, time),
-            offset: 0.,
-            keys: vec![],
-        }),
-    };
     let index = track.insert_sample(at);
-    let block = inline::apply(cue, bytes, Change::Animated { property, track })?;
+    let block = crate::model::inline::apply(cue, bytes, Change::Animated { property, track })?;
     Some((Address::root(cue.id, block, 0), index))
 }
 
@@ -317,9 +304,11 @@ impl Editor {
                 } else {
                     cue.start
                 };
+                let run = editor.text_run(cue, bytes.start);
+                let track = run.track(property, time);
                 let Some((address, index)) = editor
                     .cue_mut()
-                    .and_then(|cue| animate_range(cue, bytes.clone(), property, time))
+                    .and_then(|cue| animate_range(cue, bytes.clone(), property, time, track))
                 else {
                     return;
                 };
@@ -709,12 +698,15 @@ mod tests {
         track.set_key(0., Value::Scalar(10.));
         track.set_key(2., Value::Scalar(30.));
         let bytes = "а ".len().."а слово".len();
-        let (address, index) = animate_range(&mut cue, bytes.clone(), p, 3.).unwrap();
+        let styles = Default::default();
+        let track = crate::model::inline::Run::at(&cue, bytes.start, &styles).track(p, 3.);
+        let (address, index) = animate_range(&mut cue, bytes.clone(), p, 3., track).unwrap();
         let Some(Change::Animated { track, .. }) = address.get(&cue) else {
             panic!()
         };
         assert_eq!(track.keys[index].value, Value::Scalar(20.));
-        animate_range(&mut cue, bytes, p, 3.5).unwrap();
+        let track = crate::model::inline::Run::at(&cue, bytes.start, &styles).track(p, 3.5);
+        animate_range(&mut cue, bytes, p, 3.5, track).unwrap();
         assert_eq!(cue.layout.formatting.len(), 2);
         assert_eq!(cue.layout.formatting[0].character, 2);
         let last = &cue.layout.formatting[1];

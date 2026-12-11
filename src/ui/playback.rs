@@ -81,16 +81,10 @@ impl Editor {
         {
             let frame = self.document.project.frame(time);
             if frame != self.document.project.frame(previous) {
-                self.inspector.sync(
-                    self.cue(),
-                    self.document.project.frame_time(frame),
-                    false,
-                    window,
-                    cx,
-                );
+                self.sync_inspector(self.document.project.frame_time(frame), false, window, cx);
             }
         } else {
-            self.inspector.sync(self.cue(), time, false, window, cx);
+            self.sync_inspector(time, false, window, cx);
         }
         cx.notify();
     }
@@ -292,8 +286,7 @@ impl Editor {
             }
         }
         if self.scrubbing() {
-            self.inspector
-                .sync(self.cue(), self.playback.time, false, window, cx);
+            self.sync_inspector(self.playback.time, false, window, cx);
         }
         let events: Vec<_> = self.playback.media.iter().flat_map(Media::poll).collect();
         let mut frame = None;
@@ -318,8 +311,7 @@ impl Editor {
                     if info.video {
                         self.document
                             .update_video_info(&info, self.playback.fit_on_open);
-                        self.inspector
-                            .sync(self.cue(), self.playback.time, false, window, cx);
+                        self.sync_inspector(self.playback.time, false, window, cx);
                     }
                     self.ass_preview.borrow_mut().use_video_assets(
                         info.fonts.clone(),
@@ -356,7 +348,7 @@ impl Editor {
                     if let Some(time) = step_time {
                         self.playback.time = time;
                         self.reveal_time();
-                        self.inspector.sync(self.cue(), time, false, window, cx);
+                        self.sync_inspector(time, false, window, cx);
                     }
                     frame = Some((current, upcoming));
                 }
@@ -466,8 +458,7 @@ impl Editor {
             if at_cue_start && let Some(start) = self.cue().map(|cue| cue.start) {
                 self.set_time(start, media::Seek::CueStart, window, cx);
             } else {
-                self.inspector
-                    .sync(self.cue(), self.playback.time, false, window, cx);
+                self.sync_inspector(self.playback.time, false, window, cx);
             }
         }
         cx.notify();

@@ -397,29 +397,6 @@ impl Inspector {
             .update(cx, |input, cx| input.focus(window, cx));
     }
 
-    pub(super) fn font_family<'a>(&self, cue: &'a Cue) -> &'a str {
-        self.selected_text(cue)
-            .map_or(cue.font.as_str(), |selection| {
-                inline::font_at(cue, selection.start)
-            })
-    }
-
-    fn value_at(&self, cue: &Cue, property: Property, time: f64) -> Value {
-        self.selected_text(cue)
-            .filter(|_| property.inline())
-            .map_or_else(
-                || cue.value(property, time),
-                |selection| inline::value_at(cue, selection.start, property, time),
-            )
-    }
-
-    fn number_at(&self, field: Field, cue: &Cue, time: f64) -> f64 {
-        match field.model_field() {
-            Field::Value(property) => self.value_at(cue, property, time).scalar(),
-            _ => field.number(cue, time),
-        }
-    }
-
     pub(super) fn selected_text(&self, cue: &Cue) -> Option<&Range<usize>> {
         let (id, range) = self.text_selection.as_ref()?;
         (*id == cue.id && cue.text.get(range.clone()).is_some()).then_some(range)
@@ -442,16 +419,44 @@ impl Inspector {
             .then(|| field.cursor())
     }
 
-    pub fn sync(
-        &self,
-        cue: Option<&Cue>,
-        time: f64,
-        force: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let Some(cue) = cue else { return };
-        for (field, input) in &self.inputs {
+    fn input(&self, field: Field) -> Input {
+        Input::new(self.field(field)).tab_index(0)
+    }
+}
+
+impl Editor {
+    pub(super) fn text_run<'a>(&'a self, cue: &'a Cue, byte: usize) -> inline::Run<'a> {
+        inline::Run::at(cue, byte, &self.document.project.styles)
+    }
+
+    pub(super) fn font_family<'a>(&'a self, cue: &'a Cue) -> &'a str {
+        self.inspector
+            .selected_text(cue)
+            .map_or(cue.font.as_str(), |selection| {
+                self.text_run(cue, selection.start).font()
+            })
+    }
+
+    fn value_at(&self, cue: &Cue, property: Property, time: f64) -> Value {
+        self.inspector
+            .selected_text(cue)
+            .filter(|_| property.inline())
+            .map_or_else(
+                || cue.value(property, time),
+                |selection| self.text_run(cue, selection.start).value(property, time),
+            )
+    }
+
+    fn number_at(&self, field: Field, cue: &Cue, time: f64) -> f64 {
+        match field.model_field() {
+            Field::Value(property) => self.value_at(cue, property, time).scalar(),
+            _ => field.number(cue, time),
+        }
+    }
+
+    pub(super) fn sync_inspector(&self, time: f64, force: bool, window: &mut Window, cx: &mut App) {
+        let Some(cue) = self.cue() else { return };
+        for (field, input) in &self.inspector.inputs {
             if !force
                 && (*field == Field::Text || input.read(cx).focus_handle(cx).is_focused(window))
             {
@@ -467,12 +472,12 @@ impl Inspector {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
             }
         }
-        for (field, input) in &self.numbers {
+        for (field, input) in &self.inspector.numbers {
             if force || !input.state.read(cx).focus_handle(cx).is_focused(window) {
                 input.sync(self.number_at(*field, cue, time), window, cx);
             }
         }
-        for (state, fields) in self.colors.iter().zip(Property::COLORS) {
+        for (state, fields) in self.inspector.colors.iter().zip(Property::COLORS) {
             let [r, g, b] = self.value_at(cue, fields, time).rgb();
             let color = u32::from_be_bytes([0, r, g, b]);
             if state.read(cx).value() != color {
@@ -481,12 +486,6 @@ impl Inspector {
         }
     }
 
-    fn input(&self, field: Field) -> Input {
-        Input::new(self.field(field)).tab_index(0)
-    }
-}
-
-impl Editor {
     fn set_text_selection(
         &mut self,
         range: Range<usize>,
@@ -499,8 +498,7 @@ impl Editor {
             .map(|cue| (cue.id, range));
         if self.inspector.text_selection != selection {
             self.inspector.text_selection = selection;
-            self.inspector
-                .sync(self.cue(), self.playback.time, false, window, cx);
+            self.sync_inspector(self.playback.time, false, window, cx);
             cx.notify();
         }
     }
@@ -542,9 +540,11 @@ impl Editor {
             .cue()
             .and_then(|cue| self.inspector.selected_text(cue))
             .cloned()
-            && let Some(cue) = self.cue_mut()
+            && let Some(cue) = self.cue()
         {
-            style.toggle(cue, range);
+            let enabled = !style.active(self.text_run(cue, range.start));
+            let Some(cue) = self.cue_mut() else { return };
+            style.set(cue, range, enabled);
             self.note_change(cx);
         }
     }
@@ -554,14 +554,21 @@ impl Editor {
             .cue()
             .and_then(|cue| self.inspector.selected_text(cue))
             .cloned();
-        if let Some(cue) = self.cue_mut().filter(|cue| cue.id == id) {
-            let range = selection.unwrap_or(0..cue.text.len());
-            if range.is_empty() {
-                return;
-            }
-            inline::set_font_weight(cue, range, weight);
-            self.note_change(cx);
+        if self.selected != Some(id) {
+            return;
         }
+        let ids = self.selected_cue_ids();
+        for cue in &mut self.document.project.cues {
+            if cue.shape.is_some()
+                || !ids.contains(&cue.id)
+                || (selection.is_some() && cue.id != id)
+            {
+                continue;
+            }
+            let range = selection.clone().unwrap_or(0..cue.text.len());
+            inline::set_font_weight(cue, range, weight);
+        }
+        self.note_change(cx);
     }
 
     fn set_selection_value(
@@ -683,7 +690,7 @@ impl Editor {
         let cue = self.cue().unwrap();
         self.inspector.value_drag = Some(self.inspector.number(field).begin(
             (field, cue.id),
-            self.inspector.number_at(field, cue, self.playback.time),
+            self.number_at(field, cue, self.playback.time),
             &self.focus,
             event,
             window,
@@ -733,7 +740,7 @@ impl Editor {
         }
         if let Some(cue) = self.cue() {
             self.inspector.number(field).sync(
-                self.inspector.number_at(field, cue, self.playback.time),
+                self.number_at(field, cue, self.playback.time),
                 window,
                 cx,
             );
@@ -745,7 +752,7 @@ impl Editor {
             };
             if let Some(linked) = linked {
                 self.inspector.number(linked).sync(
-                    self.inspector.number_at(linked, cue, self.playback.time),
+                    self.number_at(linked, cue, self.playback.time),
                     window,
                     cx,
                 );
@@ -868,8 +875,7 @@ impl Editor {
                         Field::Value(property) => {
                             let value = format.clamp(value);
                             if self.cue().is_some_and(|cue| {
-                                (self.inspector.number_at(field, cue, self.playback.time) - value)
-                                    .abs()
+                                (self.number_at(field, cue, self.playback.time) - value).abs()
                                     >= format.half_display_unit()
                             }) {
                                 self.set_inspector_value(property, value, cx);
@@ -895,8 +901,7 @@ impl Editor {
                 cx,
             );
         } else {
-            self.inspector
-                .sync(self.cue(), self.playback.time, false, window, cx);
+            self.sync_inspector(self.playback.time, false, window, cx);
         }
     }
 
@@ -941,10 +946,7 @@ impl Editor {
     fn properties(&self, cue: &Cue, properties: &[Property], cx: &mut Context<Self>) -> Div {
         div().children(properties.iter().map(|&property| {
             let row = div().child(self.property_row(cue, property, cx));
-            let value = self
-                .inspector
-                .value_at(cue, property, self.playback.time)
-                .scalar();
+            let value = self.value_at(cue, property, self.playback.time).scalar();
             let (lo, hi) = match property {
                 Property::Opacity
                 | Property::FillOpacity
@@ -1038,11 +1040,7 @@ impl Editor {
                                     if let Some(cue) = editor.cue() {
                                         let field = Field::Value(property);
                                         editor.inspector.number(field).sync(
-                                            editor.inspector.number_at(
-                                                field,
-                                                cue,
-                                                editor.playback.time,
-                                            ),
+                                            editor.number_at(field, cue, editor.playback.time),
                                             window,
                                             cx,
                                         );
@@ -1061,7 +1059,13 @@ impl Editor {
         let selection = self.inspector.selected_text(cue).is_some();
         let active = !selection && self.property == property;
         let mixed = if let Some(range) = self.inspector.selected_text(cue) {
-            inline::mixed(cue, range, property, self.playback.time)
+            inline::mixed(
+                cue,
+                range,
+                property,
+                self.playback.time,
+                &self.document.project.styles,
+            )
         } else if self.inspector.tab == InspectorTab::Style {
             let ids = self.selected_cue_ids();
             let at = cue.local(self.playback.time);
@@ -1094,10 +1098,7 @@ impl Editor {
         };
         let in_toolbar = !ass_drawing::is_drawing(cue) && property == Property::FillColor;
         let input = if in_toolbar {
-            let [r, g, b] = self
-                .inspector
-                .value_at(cue, property, self.playback.time)
-                .rgb();
+            let [r, g, b] = self.value_at(cue, property, self.playback.time).rgb();
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(p.muted))
@@ -1162,13 +1163,7 @@ impl Editor {
                                 let ids = editor.selected_cue_ids();
                                 if editor.document.project.reset_style_property(&ids, property) {
                                     editor.note_change(cx);
-                                    editor.inspector.sync(
-                                        editor.cue(),
-                                        editor.playback.time,
-                                        true,
-                                        window,
-                                        cx,
-                                    );
+                                    editor.sync_inspector(editor.playback.time, true, window, cx);
                                 }
                             })),
                     )

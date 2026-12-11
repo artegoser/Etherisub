@@ -206,8 +206,7 @@ impl Editor {
             Ok(0) => self.status("No cues shifted", cx),
             Ok(count) => {
                 self.note_change(cx);
-                self.inspector
-                    .sync(self.cue(), self.playback.time, true, window, cx);
+                self.sync_inspector(self.playback.time, true, window, cx);
                 self.status(format!("Shifted {count} cues by {ms:+} ms"), cx);
             }
             Err(error) => self.report(error, cx),
@@ -227,8 +226,7 @@ impl Editor {
             return;
         }
         self.note_change(cx);
-        self.inspector
-            .sync(self.cue(), self.playback.time, true, window, cx);
+        self.sync_inspector(self.playback.time, true, window, cx);
         self.status(format!("Saved style {}", name.trim()), cx);
     }
 
@@ -241,8 +239,7 @@ impl Editor {
         let ids = self.selected_cue_ids();
         if self.document.project.assign_style(&ids, name) {
             self.note_change(cx);
-            self.inspector
-                .sync(self.cue(), self.playback.time, true, window, cx);
+            self.sync_inspector(self.playback.time, true, window, cx);
         }
     }
 
@@ -254,12 +251,7 @@ impl Editor {
         use crate::model::{Property, track_tools::CueStyle};
         let p = palette(cx);
         let project = &self.document.project;
-        let mut counts = std::collections::BTreeMap::new();
-        for cue in &project.cues {
-            if let Some(name) = &cue.style {
-                *counts.entry(name).or_insert(0_usize) += 1;
-            }
-        }
+        let counts = project.style_usage();
         let managing = cue.is_none();
         let current = if managing {
             self.cue_tools

@@ -7,7 +7,7 @@ use gpui_component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_component::popover::Popover;
 use gpui_component::{IndexPath, Sizable};
 
-use crate::model::inline::{self, Emphasis};
+use crate::model::inline::Emphasis;
 use crate::model::{Project, formatting::FontResource};
 
 use super::selector::SelectorTrigger;
@@ -157,7 +157,7 @@ impl Editor {
         if open {
             let selected = self
                 .cue()
-                .map(|cue| self.inspector.font_family(cue).to_owned())
+                .map(|cue| self.font_family(cue).to_owned())
                 .unwrap_or_default();
             let workflow = cx.global::<Settings>().embedded_fonts_workflow();
             self.inspector.font.list.update(cx, |list, cx| {
@@ -216,8 +216,8 @@ impl Editor {
             .inspector
             .selected_text(cue)
             .map_or(0, |range| range.start);
-        let weight = inline::font_weight_at(cue, at);
-        let italic = Emphasis::Italic.active(cue, at);
+        let weight = self.text_run(cue, at).font_weight();
+        let italic = Emphasis::Italic.active(self.text_run(cue, at));
         let id = cue.id;
         let original = self.document.project.clone();
         let family = row.family;

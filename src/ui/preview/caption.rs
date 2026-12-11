@@ -465,8 +465,7 @@ impl Editor {
             cue.layout.soft_breaks = edit.soft_breaks;
         }
         self.finish_history();
-        self.inspector
-            .sync(self.cue(), self.playback.time, true, window, cx);
+        self.sync_inspector(self.playback.time, true, window, cx);
         cx.notify();
     }
 

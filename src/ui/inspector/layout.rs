@@ -230,9 +230,7 @@ impl Editor {
                     cx.listener(|editor, _, window, cx| {
                         editor.focus.focus(window);
                         editor.toggle_path_key_at(editor.playback.time, cx);
-                        editor
-                            .inspector
-                            .sync(editor.cue(), editor.playback.time, true, window, cx);
+                        editor.sync_inspector(editor.playback.time, true, window, cx);
                     }),
                     cx,
                 )
@@ -260,8 +258,7 @@ impl Editor {
             self.key = None;
             self.graph_range = None;
             self.note_change(cx);
-            self.inspector
-                .sync(self.cue(), self.playback.time, true, window, cx);
+            self.sync_inspector(self.playback.time, true, window, cx);
         }
     }
 
@@ -386,13 +383,7 @@ impl Editor {
                                 cue.layout.automatic_placement =
                                     Some(!crate::formats::automatic_placement(cue));
                                 editor.note_change(cx);
-                                editor.inspector.sync(
-                                    editor.cue(),
-                                    editor.playback.time,
-                                    true,
-                                    window,
-                                    cx,
-                                );
+                                editor.sync_inspector(editor.playback.time, true, window, cx);
                             }
                         }),
                         cx,

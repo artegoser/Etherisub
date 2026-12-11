@@ -5,7 +5,7 @@ use gpui_component::{Disableable, Sizable};
 
 use crate::formats::ass::drawing as ass_drawing;
 use crate::model::Cue;
-use crate::model::inline::{self, Emphasis};
+use crate::model::inline::Emphasis;
 use crate::ui::selector::{Choice, Selector, SelectorTrigger};
 use crate::ui::theme::{Palette, palette, radii};
 use crate::ui::{Editor, button_base, button_label, icon};
@@ -33,7 +33,7 @@ impl Editor {
                     .and_then(|cue| {
                         self.inspector
                             .selected_text(cue)
-                            .map(|selection| style.active(cue, selection.start))
+                            .map(|selection| style.active(self.text_run(cue, selection.start)))
                     })
                     .unwrap_or(active);
                 toolbar_choice_button(style.name(), active, cx)
@@ -45,15 +45,20 @@ impl Editor {
                         } else if matches!(style, Emphasis::Bold)
                             && let Some(cue) = this.cue().filter(|cue| !cue.text.is_empty())
                         {
-                            let weight = if Emphasis::Bold.active(cue, 0) {
+                            let weight = if Emphasis::Bold.active(this.text_run(cue, 0)) {
                                 400
                             } else {
                                 700
                             };
                             this.set_font_weight(cue.id, weight, cx);
                         } else if let Some(cue) = this.cue_mut() {
-                            let value = field(cue);
-                            *value = !*value;
+                            let enabled = !*field(cue);
+                            let ids = this.selected_cue_ids();
+                            for cue in &mut this.document.project.cues {
+                                if ids.contains(&cue.id) && cue.shape.is_none() {
+                                    *field(cue) = enabled;
+                                }
+                            }
                             this.note_change(cx);
                         }
                     }))
@@ -63,7 +68,7 @@ impl Editor {
                 .inspector
                 .selected_text(cue)
                 .map_or(0, |range| range.start);
-            inline::font_weight_at(cue, at)
+            self.text_run(cue, at).font_weight()
         });
         let mut weights = [
             (100, "Thin"),
@@ -115,7 +120,7 @@ impl Editor {
                         slot(164.0)
                             .children(cue.map(|cue| {
                                 self.inspector.font.view(
-                                    self.inspector.font_family(cue),
+                                    self.font_family(cue),
                                     TOOLBAR_CONTROL_HEIGHT,
                                     cx,
                                 )

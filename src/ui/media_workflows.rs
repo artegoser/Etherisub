@@ -251,8 +251,6 @@ impl Editor {
         self.cue_list_rows.clear();
         self.timeline_y = px(0.0);
         self.document.reset_history(true);
-        self.inspector
-            .sync(None, self.playback.time, true, window, cx);
         self.status("New subtitle track. Add cues, then choose Add current as new track from the Project menu.", cx);
     }
 

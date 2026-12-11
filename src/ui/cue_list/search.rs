@@ -333,9 +333,7 @@ impl Editor {
                 }
                 if count > 0 {
                     editor.note_change(cx);
-                    editor
-                        .inspector
-                        .sync(editor.cue(), editor.playback.time, true, window, cx);
+                    editor.sync_inspector(editor.playback.time, true, window, cx);
                 }
                 editor.status(
                     format!(

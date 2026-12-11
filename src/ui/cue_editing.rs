@@ -104,8 +104,7 @@ impl Editor {
             self.set_time(time, media::Seek::CueStart, window, cx);
             self.reveal_time();
         }
-        self.inspector
-            .sync(self.cue(), self.playback.time, true, window, cx);
+        self.sync_inspector(self.playback.time, true, window, cx);
         cx.notify();
     }
 

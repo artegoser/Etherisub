@@ -712,9 +712,11 @@ mod tests {
             [1]
         );
         let mut styled = reopened;
-        crate::model::inline::Emphasis::Bold.toggle(&mut styled.cues[0], 0..1);
-        assert!(crate::model::inline::Emphasis::Bold.active(&styled.cues[0], 0));
-        assert!(!crate::model::inline::Emphasis::Bold.active(&styled.cues[0], 2));
+        use crate::model::inline::{Emphasis, Run};
+        Emphasis::Bold.set(&mut styled.cues[0], 0..1, true);
+        let at = |i| Run::at(&styled.cues[0], i, &styled.styles);
+        assert!(Emphasis::Bold.active(at(0)));
+        assert!(!Emphasis::Bold.active(at(2)));
         let exported = ass_source(&styled).unwrap().text;
         assert!(exported.contains("YCbCr Matrix: TV.709"));
         assert!(exported.contains(r"{\b1}A{\b0}\n{\fs22\kt25\kf12}B"));

@@ -40,24 +40,22 @@ impl Editor {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
                 InspectorTab::Style => form()
                     .when(!vector, |form| {
-                        form.when(!self.has_selected_text(), |form| {
-                            form.child(
-                                section("Shared styles", p)
-                                    .child(self.style_library(Some(cue), cx)),
-                            )
-                        })
-                        .child(self.style_text_input(cue, cx))
-                        .children(self.animate_selection(cue, cx))
-                        .when(self.has_selected_text() && !cue.has_karaoke(), |row| {
-                            row.child(self.start_word_button(cue, cx))
-                        })
-                        .child(
-                            section("Typography", p).child(self.properties(
+                        form.child(self.style_text_input(cue, cx))
+                            .when(!self.has_selected_text(), |form| {
+                                form.child(
+                                    section("Shared styles", p)
+                                        .child(self.style_library(Some(cue), cx)),
+                                )
+                            })
+                            .children(self.animate_selection(cue, cx))
+                            .when(self.has_selected_text() && !cue.has_karaoke(), |row| {
+                                row.child(self.start_word_button(cue, cx))
+                            })
+                            .child(section("Typography", p).child(self.properties(
                                 cue,
                                 Property::TYPE,
                                 cx,
-                            )),
-                        )
+                            )))
                     })
                     .child(self.appearance_controls(cue, cx)),
                 InspectorTab::Layout => form()
@@ -514,12 +512,16 @@ impl Editor {
             .when_some(selection.cloned(), |row, bytes| {
                 use crate::ui::selector::{Choice, Selector};
                 let id = cue.id;
+                let selected = self
+                    .text_run(cue, bytes.start)
+                    .style_name()
+                    .map(str::to_owned);
                 row.child(
                     Selector::new(
                         "selection-style",
                         "Style selected text",
                         cx.entity().downgrade(),
-                        move |name: String, editor, _, cx| {
+                        move |name: String, editor, window, cx| {
                             if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
                                 let change = if name.is_empty() {
                                     crate::model::formatting::Change::Inherit(
@@ -530,9 +532,11 @@ impl Editor {
                                 };
                                 crate::model::inline::apply(cue, bytes.clone(), change);
                                 editor.note_change(cx);
+                                editor.sync_inspector(editor.playback.time, false, window, cx);
                             }
                         },
                     )
+                    .selected(selected)
                     .group(
                         "Shared styles",
                         std::iter::once(Choice::new(String::new(), "Use cue style"))

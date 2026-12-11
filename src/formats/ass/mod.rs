@@ -1598,12 +1598,13 @@ fn ass_body(
     });
     let mut karaoke_cursor = 0_i64;
     let elapsed = (sample.unwrap_or_default() * 100.0).round() as i64;
+    let mut current_style = None;
     let mut native = |output: &mut String, block: &crate::model::formatting::FormatChange| {
         let mut code = String::new();
         for change in &block.changes {
             let base;
             let change = if let Change::Inherit(attr) = change {
-                base = attr.base(cue);
+                base = attr.inherited(cue, current_style);
                 &base
             } else {
                 change
@@ -1632,13 +1633,15 @@ fn ass_body(
                 }
                 let sampled = sample.and_then(|local| change.sample_inline(local));
                 markup::write(sampled.as_ref().unwrap_or(change), &mut code);
-                if matches!(change, Change::ResetStyle(None)) {
-                    code.push_str(appearance);
-                } else if let Change::ResetStyle(Some(name)) = change
-                    && project.ass.is_none()
-                    && let Some(style) = project.styles.get(name)
-                {
-                    write_style_effects(&mut code, style);
+                if let Change::ResetStyle(name) = change {
+                    current_style = name.as_ref().and_then(|n| project.styles.get(n));
+                    if name.is_none() {
+                        code.push_str(appearance);
+                    } else if project.ass.is_none()
+                        && let Some(style) = current_style
+                    {
+                        write_style_effects(&mut code, style);
+                    }
                 }
             }
         }
@@ -1796,6 +1799,29 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 4);
         assert!(lines[2].contains("90 30"), "{}", lines[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn inline_overrides_return_to_the_named_style() -> Result<()> {
+        use crate::model::{inline, track_tools::CueStyle};
+        let mut project = Project::default();
+        project.add(0., 2., "abcd");
+        let mut title = Cue::new(0, 0., 1., "");
+        title.track_mut(Property::Size).value = Value::Scalar(88.);
+        project
+            .styles
+            .insert("Title".into(), CueStyle::from_cue(&title, 0.));
+        let cue = &mut project.cues[0];
+        inline::apply(cue, 1..4, Change::ResetStyle(Some("Title".into())));
+        inline::set_value(cue, 1..2, Property::Size, Value::Scalar(60.), 0.);
+        let mut native = vec![];
+        crate::formats::ether::write(&project, &mut native)?;
+        let project = crate::formats::ether::read(&native)?;
+        let mut bytes = vec![];
+        encode(&project, &mut bytes, false)?;
+        let text = std::str::from_utf8(&bytes)?;
+        assert!(text.contains(r"b{\fs88}cd"), "{text}");
         Ok(())
     }
 
