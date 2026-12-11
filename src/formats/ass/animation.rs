@@ -358,19 +358,23 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     Some(result)
 }
 
-/// ASS supports one move per event. Cut a piecewise-linear trajectory at
-/// authored times only when the event clock can represent every cut exactly.
-pub(super) fn movement_segments(cue: &Cue) -> Option<Vec<f64>> {
+/// Cut only at changes of motion or rectangular clipping. Other linear
+/// tracks keep their own interior keys, rebased to the new event clock.
+pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
     if cue.ass_event.is_some()
         || !cue.layout.ass_overrides.is_empty()
-        || automatic_placement(cue)
         || cue.paths().any(|path| path.keys.len() > 1)
         || cue
             .layout
             .formatting
             .iter()
             .flat_map(|b| &b.changes)
-            .any(|c| matches!(c, Change::Animated { .. } | Change::Highlight { .. }))
+            .any(|c| {
+                matches!(
+                    c,
+                    Change::Animated { .. } | Change::Highlight { .. } | Change::ResetStyle(_)
+                )
+            })
     {
         return None;
     }
@@ -379,18 +383,30 @@ pub(super) fn movement_segments(cue: &Cue) -> Option<Vec<f64>> {
         if track.keys.len() < 2 {
             continue;
         }
-        if !matches!(property, Property::X | Property::Y)
-            || track
-                .keys
-                .windows(2)
-                .any(|p| power(&p[0], &p[1]) != Some(1))
+        if track
+            .keys
+            .windows(2)
+            .any(|p| power(&p[0], &p[1]) != Some(1))
         {
             return None;
+        }
+        if matches!(property, Property::X | Property::Y) {
+            if automatic_placement(cue) {
+                return None;
+            }
+        } else if !Property::CLIP.contains(&property) {
+            continue;
         }
         for key in &track.keys {
             let time = cue.start + key.at;
             if time > cue.start && time < cue.end {
-                cuts.push(time);
+                let rounded = (time * 100.).round() / 100.;
+                if close(time, rounded) {
+                    cuts.push(rounded);
+                } else {
+                    // Only the single centisecond containing the turn needs a chord.
+                    cuts.extend([(time * 100.).floor() / 100., (time * 100.).ceil() / 100.]);
+                }
             }
         }
     }
@@ -400,6 +416,47 @@ pub(super) fn movement_segments(cue: &Cue) -> Option<Vec<f64>> {
     cuts.sort_by(f64::total_cmp);
     cuts.dedup_by(|a, b| close(*a, *b));
     (cuts.len() > 2).then_some(cuts)
+}
+
+pub(super) fn rebase_segment(segment: &mut Cue, cue: &Cue, start: f64, end: f64) {
+    segment.start = start;
+    segment.end = end;
+    let (a, b) = (start - cue.start, end - cue.start);
+    for (property, track) in &mut segment.tracks {
+        let source = &cue.tracks[property];
+        if source.keys.len() < 2 {
+            continue;
+        }
+        let first = source.sample(a);
+        let last = source.sample(b);
+        track.keys.clear();
+        track.value = first;
+        let mut push = |time, value| {
+            track.set_key(time, value);
+        };
+        push(0., first);
+        if !matches!(property, Property::X | Property::Y) && !Property::CLIP.contains(property) {
+            for key in source
+                .keys
+                .iter()
+                .filter(|k| k.at > a + 1e-6 && k.at < b - 1e-6)
+            {
+                push(key.at - a, key.value);
+            }
+        }
+        push(end - start, last);
+        if *property == Property::Opacity {
+            if track.keys.len() > 2 && track.keys[1].value == first {
+                track.keys.remove(0);
+            }
+            if track.keys.len() > 2 && track.keys[track.keys.len() - 2].value == last {
+                track.keys.pop();
+            }
+        }
+        if track.keys.iter().all(|key| key.value == first) {
+            track.keys.clear();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -447,6 +504,31 @@ mod tests {
         let ass = std::str::from_utf8(&bytes)?;
         assert_eq!(ass.matches("Dialogue:").count(), 2);
         assert_eq!(ass.matches(r"\move(").count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn segments_rebase_fades_and_rectangles_with_position() -> anyhow::Result<()> {
+        let mut p = Project::default();
+        p.add(0., 2., "Curve");
+        for (t, value) in [(0., 0.1), (1., 0.4), (2., 0.2)] {
+            for property in [Property::X, Property::ClipLeft] {
+                p.cues[0]
+                    .track_mut(property)
+                    .set_key(t, Value::Scalar(value));
+            }
+        }
+        for (t, value) in [(0., 0.), (0.5, 1.), (1.5, 1.), (2., 0.)] {
+            p.cues[0]
+                .track_mut(Property::Opacity)
+                .set_key(t, Value::Scalar(value));
+        }
+        let mut bytes = vec![];
+        assert!(encode(&p, &mut bytes, false)?.is_empty());
+        let ass = std::str::from_utf8(&bytes)?;
+        assert_eq!(ass.matches("Dialogue:").count(), 2);
+        assert!(ass.contains(r"\fad(500,0)") && ass.contains(r"\fad(0,500)"));
+        assert_eq!(ass.matches(r"\t(0,1000,\clip(").count(), 2);
         Ok(())
     }
 

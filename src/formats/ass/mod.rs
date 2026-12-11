@@ -1274,19 +1274,10 @@ fn encode_cue(
         });
     let animation = animated.then(|| animation::compile(project, cue)).flatten();
     let dynamic = !preview && animated && animation.is_none();
-    if dynamic && let Some(times) = animation::movement_segments(cue) {
+    if dynamic && let Some(times) = animation::linear_segments(cue) {
         let mut segment = cue.clone();
         for pair in times.windows(2) {
-            segment.start = pair[0];
-            segment.end = pair[1];
-            for property in [Property::X, Property::Y] {
-                let track = segment.track_mut(property);
-                track.keys.clear();
-                track.offset = 0.;
-                for &time in pair {
-                    track.set_key(time - pair[0], Value::Scalar(cue.sample(property, time)));
-                }
-            }
+            animation::rebase_segment(&mut segment, cue, pair[0], pair[1]);
             encode_cue(project, &segment, out, false, warnings, fallback_styles)?;
         }
         return Ok(());
