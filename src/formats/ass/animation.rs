@@ -48,6 +48,97 @@ fn power(a: &Keyframe, b: &Keyframe) -> Option<u8> {
     None
 }
 
+// ASS evaluates a later transform against the earlier transform at the
+// same instant. Two linear ramps compose to a quadratic, including when
+// the two endpoints happen to have the same value.
+pub(super) fn compose_transform(
+    original: Track,
+    property: Property,
+    start: f64,
+    end: f64,
+    exponent: f64,
+    target: Value,
+) -> Track {
+    let mut result = crate::model::cue_tools::split_track(&original, start, property)
+        .map(|pair| pair.0)
+        .unwrap_or_else(|_| original.clone());
+    result.keys.retain(|k| k.at <= start);
+    let sample = |at: f64| {
+        let f = ((at - start) / (end - start)).clamp(0., 1.);
+        original
+            .sample(at)
+            .interpolate(target, f.powf(if exponent > 0. { exponent } else { 1. }))
+    };
+    result.set_key(start, sample(start));
+    let linear = exponent == 1.
+        && !property.is_color()
+        && original
+            .keys
+            .windows(2)
+            .all(|keys| power(&keys[0], &keys[1]) == Some(1));
+    let mut a = start;
+    for b in original
+        .keys
+        .iter()
+        .map(|k| k.at)
+        .filter(|&t| t > start && t < end)
+        .chain([end])
+    {
+        if linear {
+            let left = sample(a).scalar();
+            let right = sample(b).scalar();
+            let mid = sample((a + b) * 0.5).scalar();
+            let bend = 4. * (mid - (left + right) * 0.5);
+            let slope = right - left;
+            let index = result.set_key(a, Value::Scalar(left));
+            result.keys[index].curve = crate::model::Bezier {
+                tangents: Some([(slope + bend) / 3., (bend - slope) / 3.]),
+                ..Default::default()
+            };
+        } else {
+            let count = ((b - a) * 100.).ceil().clamp(1., 1024.) as usize;
+            for step in 1..count {
+                let time = a + (b - a) * step as f64 / count as f64;
+                result.set_key(time, sample(time));
+            }
+        }
+        result.set_key(b, sample(b));
+        a = b;
+    }
+    result
+}
+
+// For a quadratic with endpoints A, B and control C, blending A→P
+// towards B with the same clock is exact when P = 2C - B.
+fn quadratic_target(
+    property: Property,
+    track: &Track,
+    a: &Keyframe,
+    b: &Keyframe,
+) -> Option<Value> {
+    if !matches!(
+        property,
+        Property::Size
+            | Property::Spacing
+            | Property::ScaleX
+            | Property::ScaleY
+            | Property::RotationX
+            | Property::RotationY
+            | Property::RotationZ
+            | Property::Blur
+    ) || a.curve.hold
+        || !close(a.curve.out[0], 1. / 3.)
+        || !close(a.curve.incoming[0], 2. / 3.)
+    {
+        return None;
+    }
+    let (left, right) = (a.value.scalar(), b.value.scalar());
+    let [u, v] = a.curve.control_values(left, right);
+    let target = 3. * u - left - right + track.offset;
+    (close(3. * u - left, 3. * v - right) && property.clamp(target) == target)
+        .then_some(Value::Scalar(target))
+}
+
 fn start_transform(out: &mut String, [a, b]: [u64; 2], power: u8) {
     let _ = write!(out, r"\t({a},{b},");
     if power != 1 {
@@ -143,7 +234,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     let mut result = Animation::default();
     let mut movement = None;
     let mut clip = None;
-    let mut targets = BTreeMap::<([u64; 2], u8), Vec<Change>>::new();
+    let mut targets = BTreeMap::<([u64; 2], u8, u8), Vec<Change>>::new();
     for (&property, track) in &cue.tracks {
         if track.keys.len() < 2 {
             continue;
@@ -160,7 +251,17 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
         }
         for pair in track.keys.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
-            let exponent = power(a, b)?;
+            let Some(exponent) = power(a, b) else {
+                let first = quadratic_target(property, track, a, b)?;
+                let times = interval(a, b)?;
+                for (order, value) in [(0, first), (1, value(track, b))] {
+                    targets
+                        .entry((times, 1, order))
+                        .or_default()
+                        .push(Change::Property { property, value });
+                }
+                continue;
+            };
             if exponent != 1 && matches!(property, X | Y | Opacity) {
                 return None;
             }
@@ -206,7 +307,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                         target = Value::Scalar(target.scalar() * cue.sample(Opacity, cue.start));
                     }
                     targets
-                        .entry((times, exponent))
+                        .entry((times, exponent, 0))
                         .or_default()
                         .push(Change::Property {
                             property,
@@ -235,7 +336,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
         let [width, height] = project.canvas_size().map(f64::from);
         let edge = |property, length: f64| (cue.sample(property, cue.end) * length).round();
         targets
-            .entry(times)
+            .entry((times.0, times.1, 0))
             .or_default()
             .push(Change::RectangleClip {
                 bounds: [
@@ -247,7 +348,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                 inverse: cue.layout.inverse_clip,
             });
     }
-    for ((times, power), target) in targets {
+    for ((times, power, _), target) in targets {
         start_transform(&mut result.tags, times, power);
         for change in target {
             markup::write(&change, &mut result.tags);
@@ -499,6 +600,32 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
         assert!(warnings.is_empty(), "{warnings:?}");
         project.validate()?;
         Ok(project)
+    }
+
+    #[test]
+    fn later_transform_blends_the_moving_source() -> anyhow::Result<()> {
+        let p = native(r"{\fs30\t(0,2000,\fs70)\t(1000,2000,\fs20)}X")?;
+        let cue = &p.cues[0];
+        let tags = compile(&p, cue).unwrap().tags;
+        assert_eq!(
+            tags,
+            r"\t(0,1000,\fs50)\t(1000,2000,\fs70)\t(1000,2000,\fs20)"
+        );
+        for (t, expected) in [(0., 30.), (0.5, 40.), (1., 50.), (1.5, 40.), (2., 20.)] {
+            assert!((cue.sample(Property::Size, t) - expected).abs() < 1e-5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn channel_alpha_replaces_global_alpha_before_fading() -> anyhow::Result<()> {
+        let p = native(r"{\b400\fad(200,200)\alpha&H80&\1a&H00&}X")?;
+        let cue = &p.cues[0];
+        assert!(!cue.bold);
+        assert!(close(cue.sample(Property::Opacity, 1.), 1.));
+        assert!(close(cue.sample(Property::FillOpacity, 1.), 1.));
+        assert!(close(cue.sample(Property::StrokeOpacity, 1.), 127. / 255.));
+        Ok(())
     }
 
     #[test]

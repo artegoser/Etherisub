@@ -213,7 +213,14 @@ fn convert_cues(
                 }
                 if tag == "t" {
                     if !leading {
-                        let tracks = ass::transform_tracks(cue, value, canvas, &changes, warnings);
+                        let tracks = ass::transform_tracks(
+                            cue,
+                            value,
+                            canvas,
+                            &changes,
+                            &project.styles,
+                            warnings,
+                        );
                         for (property, track) in tracks {
                             if Property::CLIP.contains(&property) {
                                 cue.tracks.insert(property, track);
@@ -227,37 +234,34 @@ fn convert_cues(
                 }
                 if tag == "fs" && value.starts_with(['+', '-']) {
                     if !leading && let Some(delta) = ass::number(value) {
-                        let base = changes
-                            .iter()
-                            .rev()
-                            .chain(
-                                cue.layout
-                                    .formatting
-                                    .iter()
-                                    .rev()
-                                    .flat_map(|b| b.changes.iter().rev()),
-                            )
-                            .find_map(|op| match op {
-                                Change::Property {
-                                    property: Property::Size,
-                                    value,
-                                } => Some(value.scalar()),
-                                Change::Animated {
-                                    property: Property::Size,
-                                    track,
-                                } => Some(track.translate(track.sample(0.0), false).scalar()),
-                                Change::ResetStyle(_) | Change::ResetProperty(Property::Size) => {
-                                    Some(cue.sample(Property::Size, cue.start))
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| cue.sample(Property::Size, cue.start));
+                        let size =
+                            ass::active_track(cue, Property::Size, &changes, &project.styles);
+                        let base = size.translate(size.sample(0.), false).scalar();
                         changes.push(Change::Property {
                             property: Property::Size,
                             value: crate::model::Value::Scalar(
                                 Property::Size.clamp(base * (1.0 + delta / 10.0)),
                             ),
                         });
+                    }
+                    continue;
+                }
+                if tag == "r" {
+                    let style = project
+                        .styles
+                        .get_key_value(value)
+                        .map(|(name, _)| name.clone())
+                        .or_else(|| cue.style.clone());
+                    changes.push(Change::ResetStyle(style));
+                    continue;
+                }
+                if !leading
+                    && let Some(Change::RectangleClip { bounds, inverse }) =
+                        markup::parse(tag, value)
+                {
+                    cue.layout.inverse_clip = inverse;
+                    for (i, &property) in Property::CLIP.iter().enumerate() {
+                        cue.set_value(property, cue.start, bounds[i] / canvas[i % 2], false);
                     }
                     continue;
                 }
@@ -279,7 +283,9 @@ fn convert_cues(
                         })
                     }
                     Change::Property { property, .. }
-                        if leading && cue.tracks.contains_key(&property) =>
+                        if leading
+                            && (property == Property::Opacity
+                                || cue.tracks.contains_key(&property)) =>
                     {
                         None
                     }

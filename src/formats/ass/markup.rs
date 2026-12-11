@@ -14,7 +14,7 @@ pub(super) fn array<const N: usize>(value: &str) -> Option<[f64; N]> {
         .ok()
 }
 
-pub(super) fn parse(tag: &str, value: &str) -> Option<Change> {
+pub(in crate::formats) fn parse(tag: &str, value: &str) -> Option<Change> {
     use Change::*;
     let value = value.trim();
     let result = match tag {

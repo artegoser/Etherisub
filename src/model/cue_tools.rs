@@ -415,7 +415,7 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
     }
 }
 
-fn split_track(track: &Track, at: f64, property: Property) -> Result<(Track, Track)> {
+pub(crate) fn split_track(track: &Track, at: f64, property: Property) -> Result<(Track, Track)> {
     let index = track.keys.partition_point(|key| key.at < at);
     let mut left = track.clone();
     let mut right = track.clone();
@@ -456,6 +456,9 @@ fn split_track(track: &Track, at: f64, property: Property) -> Result<(Track, Tra
 }
 
 fn split_curve(a: &Keyframe, b: &Keyframe, x: f64) -> (Bezier, Value, Bezier) {
+    if a.curve.is_linear_default() {
+        return (a.curve, a.value.interpolate(b.value, x), a.curve);
+    }
     if a.curve.hold {
         return (a.curve, a.value, a.curve);
     }

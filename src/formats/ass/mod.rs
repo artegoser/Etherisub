@@ -14,9 +14,10 @@ use anyhow::{Context, Result, ensure};
 use super::note;
 use crate::formats::ass::source::{AssDocument, AssEvent, AssField, AssLine, AssOverride};
 use crate::model::{
-    Cue, Project, Property, Value,
+    Cue, Project, Property, Track, Value,
     formatting::{Change, ColorMatrix},
     timecode,
+    track_tools::CueStyle,
 };
 
 pub(super) const EVENT_FIELDS: [&str; 10] = [
@@ -198,9 +199,14 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         }
                     }
                     "t" => {
-                        for (property, track) in
-                            transform_tracks(cue, value, [width, height], &[], &mut warnings)
-                        {
+                        for (property, track) in transform_tracks(
+                            cue,
+                            value,
+                            [width, height],
+                            &[],
+                            &project.styles,
+                            &mut warnings,
+                        ) {
                             cue.tracks.insert(property, track);
                         }
                     }
@@ -218,7 +224,10 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         }
                     }
                     "fn" => cue.font = value.to_owned(),
-                    "b" => cue.bold = value != "0",
+                    "b" => {
+                        cue.bold =
+                            value == "1" || value.parse::<u16>().is_ok_and(|weight| weight >= 600)
+                    }
                     "i" => cue.italic = value != "0",
                     "u" => cue.underline = value != "0",
                     "s" => cue.strike = value != "0",
@@ -245,6 +254,18 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         }
                     }
                     _ => {
+                        if matches!(tag, "1a" | "2a" | "3a" | "4a")
+                            && let Some(global) = cue.tracks.remove(&Property::Opacity)
+                        {
+                            for channel in [
+                                Property::FillOpacity,
+                                Property::SecondaryOpacity,
+                                Property::StrokeOpacity,
+                                Property::ShadowOpacity,
+                            ] {
+                                cue.tracks.insert(channel, global.clone());
+                            }
+                        }
                         if let Some(properties) = values(tag, value) {
                             for (property, value) in properties {
                                 cue.set(property, start, value, false);
@@ -554,11 +575,53 @@ pub(super) fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
     Some(vec![(pair.0, Value::Scalar(pair.0.clamp(pair.1)))])
 }
 
+pub(super) fn active_track(
+    cue: &Cue,
+    property: Property,
+    inline: &[Change],
+    styles: &std::collections::BTreeMap<String, CueStyle>,
+) -> Track {
+    let constant = |value| Track {
+        value,
+        keys: Vec::new(),
+        offset: 0.,
+    };
+    let base = || {
+        cue.tracks
+            .get(&property)
+            .cloned()
+            .unwrap_or_else(|| constant(cue.value(property, cue.start)))
+    };
+    for op in inline.iter().rev().chain(
+        cue.layout
+            .formatting
+            .iter()
+            .rev()
+            .flat_map(|b| b.changes.iter().rev()),
+    ) {
+        match op {
+            Change::Property { property: p, value } if *p == property => return constant(*value),
+            Change::Animated { property: p, track } if *p == property => return track.clone(),
+            Change::ResetStyle(name) => {
+                return name
+                    .as_ref()
+                    .and_then(|n| styles.get(n))
+                    .and_then(|style| style.value(property))
+                    .map_or_else(base, constant);
+            }
+            Change::ResetProperty(p) if *p == property => return base(),
+            _ => {}
+        }
+    }
+    base()
+}
+
 pub(super) fn transform_tracks(
     cue: &Cue,
     value: &str,
     canvas: [f64; 2],
     inline: &[Change],
+    styles: &std::collections::BTreeMap<String, CueStyle>,
     warnings: &mut Vec<&'static str>,
 ) -> Vec<(Property, crate::model::Track)> {
     let Some(value) = value
@@ -602,7 +665,9 @@ pub(super) fn transform_tracks(
             _ if tag == "fs" && arg.starts_with(['+', '-']) => vec![(
                 Property::Size,
                 Value::Scalar(
-                    cue.sample(Property::Size, cue.start + start)
+                    active_track(cue, Property::Size, inline, styles)
+                        .sample(start)
+                        .scalar()
                         * (1.0 + number(arg).unwrap_or_default() / 10.0),
                 ),
             )],
@@ -618,42 +683,15 @@ pub(super) fn transform_tracks(
             note(warnings, "An unsupported ASS transform target was omitted");
         }
         for (property, value) in properties {
-            let previous = inline
-                .iter()
-                .rev()
-                .chain(
-                    cue.layout
-                        .formatting
-                        .iter()
-                        .rev()
-                        .flat_map(|block| block.changes.iter().rev()),
-                )
-                .find_map(|change| match change {
-                    Change::Property { property: p, value } if *p == property => {
-                        Some(crate::model::Track {
-                            value: *value,
-                            keys: Vec::new(),
-                            offset: 0.0,
-                        })
-                    }
-                    Change::Animated { property: p, track } if *p == property => {
-                        Some(track.clone())
-                    }
-                    _ => None,
-                });
-            let mut track = previous
-                .or_else(|| cue.tracks.get(&property).cloned())
-                .unwrap_or_else(|| crate::model::Track {
-                    value: if property.is_color() {
-                        property.default_value()
-                    } else {
-                        Value::Scalar(cue.sample(property, cue.start + start))
-                    },
-                    offset: 0.0,
-                    keys: Vec::new(),
-                });
+            let mut track = active_track(cue, property, inline, styles);
             let from = track.sample(start);
             let target = track.translate(value, true);
+            if track.keys.last().is_some_and(|k| k.at > start) {
+                let composed =
+                    animation::compose_transform(track, property, start, end, power, target);
+                tracks.push((property, composed));
+                continue;
+            }
             let first = track.set_key(start, from);
             if matches!(power, 2.0 | 3.0) && end - start >= 0.00001 {
                 track.set_key(end, target);

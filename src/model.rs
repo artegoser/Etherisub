@@ -308,7 +308,7 @@ impl Bezier {
     }
 
     fn parameter(self, x: f64) -> f64 {
-        if x <= 0.0 || x >= 1.0 {
+        if x <= 0.0 || x >= 1.0 || (self.out[0] == 1. / 3. && self.incoming[0] == 2. / 3.) {
             return x.clamp(0.0, 1.0);
         }
         let (mut lo, mut hi) = (0.0, 1.0);
