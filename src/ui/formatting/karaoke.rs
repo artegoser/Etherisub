@@ -25,21 +25,30 @@ struct Word<'a> {
 fn words(cue: &Cue) -> Vec<Word<'_>> {
     let bytes: Vec<_> = cue.text.char_indices().map(|(byte, _)| byte).collect();
     let mut result: Vec<Word<'_>> = Vec::new();
-    let mut previous_byte = 0;
+    let mut previous_byte = None;
     for (block, markup) in cue.layout.formatting.iter().enumerate() {
         for (index, change) in markup.changes.iter().enumerate() {
-            let Change::Highlight { mode, start, end } = *change else {
+            let boundary = matches!(
+                change,
+                Change::Inherit(crate::model::document::Attribute::Highlight)
+            );
+            if !boundary && !matches!(change, Change::Highlight { .. }) {
                 continue;
-            };
-            let address = Address::root(cue.id, block, index);
+            }
             let byte = bytes
                 .get(markup.character)
                 .copied()
                 .unwrap_or(cue.text.len());
-            if let Some(previous) = result.last_mut() {
-                previous.text = cue.text.get(previous_byte..byte).unwrap_or_default().trim();
+            if let Some(previous) = result.last_mut()
+                && let Some(from) = previous_byte.take()
+            {
+                previous.text = cue.text.get(from..byte).unwrap_or_default().trim();
             }
-            previous_byte = byte;
+            let Change::Highlight { mode, start, end } = *change else {
+                continue;
+            };
+            let address = Address::root(cue.id, block, index);
+            previous_byte = Some(byte);
             result.push(Word {
                 address,
                 text: "",
@@ -49,7 +58,9 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
             });
         }
     }
-    if let Some(last) = result.last_mut() {
+    if let Some(last) = result.last_mut()
+        && let Some(previous_byte) = previous_byte
+    {
         last.text = cue.text[previous_byte..].trim();
     }
     result

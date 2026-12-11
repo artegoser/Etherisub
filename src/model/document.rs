@@ -118,6 +118,49 @@ pub(crate) struct StoredCue {
 }
 
 mod spans;
+pub(crate) use spans::Attribute;
+
+/// The editor may accumulate a translation during a drag. A saved track
+/// has just one source of truth, either a constant or absolute key values.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum StoredTrack {
+    Constant { value: Value },
+    Animated { keys: Vec<Keyframe> },
+}
+
+impl From<Track> for StoredTrack {
+    fn from(mut track: Track) -> Self {
+        if track.keys.is_empty() {
+            return Self::Constant {
+                value: track.translate(track.value, false),
+            };
+        }
+        for key in &mut track.keys {
+            if let Value::Scalar(value) = &mut key.value {
+                *value += track.offset;
+            }
+        }
+        Self::Animated { keys: track.keys }
+    }
+}
+
+impl TryFrom<StoredTrack> for Track {
+    type Error = &'static str;
+    fn try_from(track: StoredTrack) -> Result<Self, Self::Error> {
+        let (value, keys) = match track {
+            StoredTrack::Constant { value } => (value, Vec::new()),
+            StoredTrack::Animated { keys } => {
+                (keys.first().ok_or("Missing keyframes")?.value, keys)
+            }
+        };
+        Ok(Self {
+            value,
+            keys,
+            offset: 0.,
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

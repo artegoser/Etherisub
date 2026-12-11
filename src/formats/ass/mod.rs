@@ -1597,6 +1597,13 @@ fn ass_body(
     let mut native = |output: &mut String, block: &crate::model::formatting::FormatChange| {
         let mut code = String::new();
         for change in &block.changes {
+            let base;
+            let change = if let Change::Inherit(attr) = change {
+                base = attr.base(cue);
+                &base
+            } else {
+                change
+            };
             if let Change::Graphic(shape) = change {
                 push_tags(output, &code);
                 code.clear();

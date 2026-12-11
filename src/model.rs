@@ -228,6 +228,14 @@ impl Property {
         ) && !Self::CLIP.contains(&self)
     }
 
+    fn in_bounds(self, value: Value) -> bool {
+        self.valid(value)
+            && match value {
+                Value::Scalar(n) => (self.clamp(n) - n).abs() < 1e-8,
+                Value::Rgb(_) => true,
+            }
+    }
+
     fn valid(self, value: Value) -> bool {
         match value {
             Value::Scalar(value) => !self.is_color() && value.is_finite(),
@@ -393,16 +401,11 @@ pub struct Keyframe {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "document::StoredTrack", into = "document::StoredTrack")]
 pub struct Track {
     pub value: Value,
-    #[serde(default, skip_serializing_if = "zero_offset")]
     pub offset: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Keyframe>,
-}
-
-fn zero_offset(offset: &f64) -> bool {
-    *offset == 0.0
 }
 
 impl Track {
@@ -450,6 +453,9 @@ impl Track {
             }
         }
         self.keys[index].value = value;
+        if index == 0 {
+            self.value = value;
+        }
     }
 
     pub fn key_at(&self, at: f64) -> Option<usize> {
@@ -464,6 +470,9 @@ impl Track {
             return index;
         }
         let index = self.keys.partition_point(|key| key.at < at);
+        if index == 0 {
+            self.value = value;
+        }
         self.keys.insert(
             index,
             Keyframe {
@@ -480,6 +489,11 @@ impl Track {
             self.value = self.keys[index].value;
         }
         self.keys.remove(index);
+        if index == 0
+            && let Some(first) = self.keys.first()
+        {
+            self.value = first.value;
+        }
     }
 }
 
@@ -1099,6 +1113,27 @@ impl Project {
                 "Invalid text ranges or graphics for cue {}",
                 cue.id
             );
+            let mut last_end = 0.;
+            for change in layout.formatting.iter().flat_map(|b| &b.changes) {
+                match change {
+                    formatting::Change::Highlight { start, end, .. } => {
+                        ensure!(
+                            *start >= last_end,
+                            "Invalid or overlapping word timing in cue {}",
+                            cue.id
+                        );
+                        last_end = *end;
+                    }
+                    formatting::Change::ResetStyle(Some(name)) => {
+                        ensure!(
+                            self.styles.contains_key(name),
+                            "Missing inline style {name} in cue {}",
+                            cue.id
+                        );
+                    }
+                    _ => {}
+                }
+            }
             if let Some(placement) = &cue.original_placement {
                 ensure!(
                     (1..=9).contains(&placement.alignment)
@@ -1127,6 +1162,8 @@ impl Project {
                 ensure!(
                     property.valid(track.value)
                         && track.offset.is_finite()
+                        && (!track.keys.is_empty()
+                            || property.in_bounds(track.translate(track.value, false)))
                         && (!property.is_color() || track.offset == 0.0),
                     "Invalid track value or offset for cue {}",
                     cue.id

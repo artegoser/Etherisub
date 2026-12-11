@@ -264,6 +264,13 @@ fn formatting_at(cue: &Cue, character: usize, time: f64) -> String {
         .take_while(|block| block.character <= character)
     {
         for change in &block.changes {
+            let base;
+            let change = if let Change::Inherit(attr) = change {
+                base = attr.base(cue);
+                &base
+            } else {
+                change
+            };
             let sampled = change.sample_inline(cue.local(time));
             markup::write(sampled.as_ref().unwrap_or(change), &mut code);
         }
@@ -281,17 +288,18 @@ fn formatting_at(cue: &Cue, character: usize, time: f64) -> String {
 
 pub fn font_at(cue: &Cue, byte: usize) -> &str {
     let character = cue.text[..byte].chars().count();
-    let font = cue
-        .layout
-        .formatting
-        .iter()
-        .take_while(|block| block.character <= character)
-        .flat_map(|block| &block.changes)
-        .fold(cue.font.as_str(), |font, change| match change {
-            Change::Font(value) => value,
-            Change::ResetStyle(_) => cue.font.as_str(),
-            _ => font,
-        });
+    let font =
+        cue.layout
+            .formatting
+            .iter()
+            .take_while(|block| block.character <= character)
+            .flat_map(|block| &block.changes)
+            .fold(cue.font.as_str(), |font, change| match change {
+                Change::Font(value) => value,
+                Change::ResetStyle(_)
+                | Change::Inherit(crate::model::document::Attribute::Font) => cue.font.as_str(),
+                _ => font,
+            });
     raw_tags_at(cue, character).fold(font, |active, (tag, value)| match tag {
         "r" => cue.font.as_str(),
         "fn" => value.trim(),

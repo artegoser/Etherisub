@@ -17,6 +17,8 @@ pub struct FormatChange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Change {
+    #[serde(skip)]
+    Inherit(super::document::Attribute),
     Property {
         property: Property,
         value: Value,
@@ -80,7 +82,7 @@ impl Change {
     }
     pub(super) fn valid(&self) -> bool {
         match self {
-            Self::Property { property, value } => property.inline() && property.valid(*value),
+            Self::Property { property, value } => property.inline() && property.in_bounds(*value),
             Self::Animated { property, .. } | Self::ResetProperty(property) => property.inline(),
             Self::Alignment(mode) => (1..=9).contains(mode),
             Self::Wrapping(mode) => *mode <= 3,

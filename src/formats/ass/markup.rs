@@ -189,7 +189,8 @@ pub(in crate::formats) fn write(change: &Change, out: &mut String) {
             write!(out, r"\{tag}({l},{t},{r},{b})")
         }
         Mask(mask) => write!(out, "{}", super::drawing::mask_code(mask)),
-        Graphic(_) => return,
+        Inherit(crate::model::document::Attribute::Highlight) => write!(out, r"\kt0\k0"),
+        Graphic(_) | Inherit(_) => return,
         Animated { property, track } => {
             return super::animation::write_inline(*property, track, out);
         }

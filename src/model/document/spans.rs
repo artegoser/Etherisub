@@ -12,8 +12,8 @@ pub(super) struct Span {
     attribute: Change,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Attribute {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Attribute {
     Property(Property),
     Font,
     Weight,
@@ -25,8 +25,9 @@ enum Attribute {
 }
 
 impl Attribute {
-    fn of(change: &Change) -> Option<Self> {
+    pub(crate) fn of(change: &Change) -> Option<Self> {
         Some(match change {
+            Change::Inherit(attr) => *attr,
             Change::Property { property, .. }
             | Change::Animated { property, .. }
             | Change::ResetProperty(property) => Self::Property(*property),
@@ -41,7 +42,7 @@ impl Attribute {
         })
     }
 
-    fn base(self, cue: &Cue) -> Change {
+    pub(crate) fn base(self, cue: &Cue) -> Change {
         match self {
             Self::Property(property) => {
                 if let Some(track) = cue
@@ -68,7 +69,7 @@ impl Attribute {
             Self::Underline => Change::Underline(cue.underline),
             Self::Strike => Change::Strikethrough(cue.strike),
             Self::Style => Change::ResetStyle(None),
-            Self::Highlight => unreachable!("word boundaries are explicit"),
+            Self::Highlight => Change::Inherit(Self::Highlight),
         }
     }
 }
@@ -102,6 +103,9 @@ pub(super) fn store(blocks: Vec<FormatChange>, length: usize) -> Vec<Span> {
         for attribute in block.changes.into_iter().rev() {
             let end =
                 Attribute::of(&attribute).map(|attr| next_boundary(&mut next, attr, start, length));
+            if matches!(attribute, Change::Inherit(_)) || end == Some(start) {
+                continue;
+            }
             spans.push(Span {
                 start,
                 end,
@@ -129,17 +133,12 @@ pub(super) fn resolve(spans: Vec<Span>, cue: &Cue) -> Result<Vec<FormatChange>> 
             (Some(attr), Some(end)) => {
                 let boundary = next_boundary(&mut next, attr, start, length);
                 ensure!(
-                    start <= end && end <= boundary,
+                    start < end && end <= boundary,
                     "Invalid or overlapping text ranges in cue {}",
                     cue.id
                 );
                 if end < boundary {
-                    ensure!(
-                        attr != Attribute::Highlight,
-                        "Incomplete word range in cue {}",
-                        cue.id
-                    );
-                    changes.entry(end).or_default().push(attr.base(cue));
+                    changes.entry(end).or_default().push(Change::Inherit(attr));
                 }
             }
             (None, None) => {}
@@ -160,6 +159,22 @@ pub(super) fn resolve(spans: Vec<Span>, cue: &Cue) -> Result<Vec<FormatChange>> 
 mod tests {
     use super::*;
     #[test]
+    fn word_ranges_can_end_before_untimed_text() {
+        let cue = Cue::new(1, 0., 2., "one two");
+        let span = Span {
+            start: 0,
+            end: Some(3),
+            attribute: Change::Highlight {
+                mode: formatting::Highlight::Sweep,
+                start: 0.,
+                end: 1.,
+            },
+        };
+        let blocks = resolve(vec![span.clone()], &cue).unwrap();
+        assert_eq!(store(blocks, 7), [span]);
+    }
+
+    #[test]
     fn finite_unicode_ranges_restore_the_base_and_reject_overlap() {
         let cue = Cue::new(1, 0., 1., "чай ☕");
         let span = Span {
@@ -169,7 +184,8 @@ mod tests {
         };
         let blocks = resolve(vec![span.clone()], &cue).unwrap();
         assert_eq!(blocks[1].character, 3);
-        assert_eq!(blocks[1].changes, [Change::Italic(false)]);
+        assert_eq!(blocks[1].changes, [Change::Inherit(Attribute::Italic)]);
+        assert_eq!(store(blocks, 5), [span.clone()]);
         assert!(resolve(vec![span.clone(), span], &cue).is_err());
     }
 }
