@@ -134,7 +134,7 @@ enum Details {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InspectorTab {
+pub(super) enum InspectorTab {
     Caption,
     Style,
     Layout,
@@ -615,7 +615,7 @@ impl Editor {
         self.note_change(cx);
     }
 
-    fn select_inspector_tab(
+    pub(super) fn select_inspector_tab(
         &mut self,
         tab: InspectorTab,
         window: &mut Window,

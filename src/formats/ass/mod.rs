@@ -1518,6 +1518,17 @@ fn ass_body(
             tag.code.clone()
         }
     };
+    let rotated = [
+        Property::RotationX,
+        Property::RotationY,
+        Property::RotationZ,
+    ]
+    .into_iter()
+    .any(|property| {
+        cue.tracks.get(&property).is_some_and(|track| {
+            !track.keys.is_empty() || track.value != Value::Scalar(0.0) || track.offset != 0.0
+        })
+    });
     let mut karaoke_cursor = 0_i64;
     let elapsed = (sample.unwrap_or_default() * 100.0).round() as i64;
     let mut native = |output: &mut String, block: &crate::model::formatting::FormatChange| {
@@ -1526,9 +1537,17 @@ fn ass_body(
             if let Change::Graphic(shape) = change {
                 push_tags(output, &code);
                 code.clear();
-                output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
+                output.push_str(&drawing::shape_text_at(
+                    shape,
+                    sample.unwrap_or_default(),
+                    rotated,
+                ));
                 output.push_str(r"{\p0}");
             } else {
+                if let Change::Mask(mask) = change {
+                    code.push_str(&drawing::mask_code_at(mask, sample.unwrap_or_default()));
+                    continue;
+                }
                 if let Change::Highlight { start, end, .. } = change {
                     use std::fmt::Write as _;
                     let at = ((*start * 100.0).round() as i64).saturating_sub(elapsed);
@@ -1559,7 +1578,11 @@ fn ass_body(
         native(&mut output, block);
     }
     if let Some(shape) = &cue.shape {
-        output.push_str(&drawing::shape_text_at(shape, sample.unwrap_or_default()));
+        output.push_str(&drawing::shape_text_at(
+            shape,
+            sample.unwrap_or_default(),
+            rotated,
+        ));
     }
     for (index, character) in cue.text.chars().enumerate() {
         for block in std::iter::from_fn(|| formatting.next_if(|block| block.character <= index)) {
@@ -1699,6 +1722,42 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 4);
         assert!(lines[2].contains("90 30"), "{}", lines[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn animated_masks_round_trip_and_hold_until_the_next_key() -> Result<()> {
+        use crate::model::vector::{Geometry, Mask};
+        let mut project = Project {
+            fps: 4.0,
+            ..Default::default()
+        };
+        project.add(0.0, 2.0, "Text");
+        let path = Geometry::polygon(&[[0., 0.], [20., 0.], [20., 20.]]);
+        let mut mask = Mask {
+            geometry: path.into(),
+            inverse: true,
+        };
+        mask.resize(0, 60., 1.0, true);
+        project.cues[0].layout.formatting.push(FormatChange {
+            character: 0,
+            changes: vec![Change::Mask(mask)],
+        });
+        let mut project: Project = serde_json::from_str(&serde_json::to_string(&project)?)?;
+        let path = project.cues[0].paths_mut().next().unwrap();
+        assert_eq!(path.dimension(0, 0.5), 40.);
+        std::sync::Arc::make_mut(&mut path.keys)[0].curve.hold = true;
+        assert_eq!(path.dimension(0, 0.999), 20.);
+        assert_eq!(path.dimension(0, 1.), 60.);
+        let mut output = Vec::new();
+        encode(&project, &mut output, false)?;
+        let lines: Vec<_> = std::str::from_utf8(&output)?
+            .lines()
+            .filter(|l| l.starts_with("Dialogue:"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(r"\iclip(m 0 0 l 20 0 20 20)"));
+        assert!(lines[1].contains(r"\iclip(m 0 0 l 60 0 60 20)"));
         Ok(())
     }
 

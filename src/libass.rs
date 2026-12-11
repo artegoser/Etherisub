@@ -649,21 +649,7 @@ pub fn snapshot(project: &Project, time: f64) -> Project {
 pub fn sample_paths(project: &mut Project, time: f64) {
     for cue in &mut project.cues {
         let local = cue.local(time);
-        let graphics = cue
-            .layout
-            .formatting
-            .iter_mut()
-            .flat_map(|block| &mut block.changes)
-            .filter_map(|change| match change {
-                Change::Graphic(shape) => Some(shape),
-                _ => None,
-            });
-        for shape in cue
-            .shape
-            .iter_mut()
-            .chain(graphics)
-            .filter(|shape| !shape.keys.is_empty())
-        {
+        for shape in cue.paths_mut().filter(|path| !path.keys.is_empty()) {
             shape.path = shape.path_at(local).into_owned();
             shape.keys = Default::default();
         }

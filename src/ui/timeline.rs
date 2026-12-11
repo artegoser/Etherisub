@@ -1,4 +1,5 @@
 mod graph;
+mod inline;
 mod interaction;
 mod motion;
 mod ruler;
@@ -82,7 +83,7 @@ fn path_keys(cue: &Cue) -> &[PathKeyframe] {
 }
 
 fn cue_key_lanes(cue: &Cue) -> usize {
-    animated_tracks(cue).count() + usize::from(!path_keys(cue).is_empty())
+    inline::first_row(cue) + inline::lanes(cue).count()
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -41,6 +41,7 @@ impl Editor {
                             )
                         })
                         .child(self.style_text_input(cue, cx))
+                        .children(self.animate_selection(cue, cx))
                         .child(section("Typography", p).child(self.properties(
                             cue,
                             if self.has_selected_text() {
@@ -170,12 +171,62 @@ impl Editor {
                 .collect();
             add = add.group(group, choices);
         }
+        let current = self.property;
+        let local = cue.local(self.playback.time);
+        let easing = cue
+            .tracks
+            .get(&current)
+            .filter(|track| track.keys.len() > 1)
+            .map(|track| {
+                let index = self
+                    .key
+                    .unwrap_or_else(|| {
+                        track
+                            .keys
+                            .partition_point(|k| k.at <= local)
+                            .saturating_sub(1)
+                    })
+                    .min(track.keys.len() - 2);
+                crate::ui::formatting::curve_control(
+                    "cue-easing",
+                    track.keys[index].curve,
+                    id,
+                    cx,
+                    move |cue| Some(&mut cue.tracks.get_mut(&current)?.keys.get_mut(index)?.curve),
+                )
+            });
+        let path_easing = cue
+            .shape
+            .as_ref()
+            .filter(|s| s.keys.len() > 1)
+            .map(|shape| {
+                let index = shape
+                    .keys
+                    .partition_point(|k| k.at <= local)
+                    .saturating_sub(1)
+                    .min(shape.keys.len() - 2);
+                section("Shape path", palette(cx)).child(crate::ui::formatting::curve_control(
+                    "path-easing",
+                    shape.keys[index].curve,
+                    id,
+                    cx,
+                    move |cue| {
+                        Some(
+                            &mut std::sync::Arc::make_mut(&mut cue.shape.as_mut()?.keys)
+                                .get_mut(index)?
+                                .curve,
+                        )
+                    },
+                ))
+            });
         form()
             .child(
                 section("Keyframes", palette(cx))
                     .child(add)
-                    .child(self.properties(cue, &tracks, cx)),
+                    .child(self.properties(cue, &tracks, cx))
+                    .children(easing),
             )
+            .children(path_easing)
             .children(self.formatting_section(cue, FormatSection::Animation, cx))
             .children(self.karaoke_controls(cue, cx))
     }

@@ -61,35 +61,48 @@ pub(in crate::formats) fn compile(path: &Geometry, multiplier: f64) -> String {
 
 #[cfg(test)]
 pub(in crate::formats) fn shape_text(shape: &Shape) -> String {
-    shape_text_at(shape, 0.0)
+    shape_text_at(shape, 0.0, false)
 }
 
-pub(in crate::formats) fn shape_text_at(shape: &Shape, time: f64) -> String {
-    let scale = u16::from(shape.precision) + 1;
-    let path = compile(
-        &shape.path_at(time),
-        2.0_f64.powi(i32::from(shape.precision)),
-    );
+pub(in crate::formats) fn shape_text_at(shape: &Shape, time: f64, rotated: bool) -> String {
+    let geometry = shape.path_at(time);
+    // Retain a fractional bit for edges that libass rounds before rotation.
+    let precision = coordinate_bits(&geometry).max(i32::from(rotated));
+    let scale = precision + 1;
+    let path = compile(&geometry, 2.0_f64.powi(precision));
     let baseline = if shape.baseline == 0.0 {
         String::new()
     } else {
-        format!(
-            r"\pbo{}",
-            shape.baseline * 2.0_f64.powi(i32::from(shape.precision))
-        )
+        format!(r"\pbo{}", shape.baseline * 2.0_f64.powi(precision))
     };
     format!(r"{{\p{scale}{baseline}}}{path}")
 }
 
+// Select the smallest exact ASS drawing scale, with subpixel precision for curves.
+fn coordinate_bits(path: &Geometry) -> i32 {
+    (0..=12)
+        .find(|bits| {
+            let unit = 2.0_f64.powi(*bits);
+            path.points()
+                .flatten()
+                .all(|v| (v * unit - (v * unit).round()).abs() < 1e-8)
+        })
+        .unwrap_or(6)
+}
+
 pub(in crate::formats) fn mask_code(mask: &Mask) -> String {
-    let path = compile(&mask.path, 2.0_f64.powi(i32::from(mask.precision)));
+    mask_code_at(mask, 0.0)
+}
+pub(in crate::formats) fn mask_code_at(mask: &Mask, time: f64) -> String {
+    let geometry = mask.path_at(time);
+    let bits = coordinate_bits(&geometry);
+    let path = compile(&geometry, 2.0_f64.powi(bits));
     let tag = if mask.inverse { "iclip" } else { "clip" };
-    let scale = if mask.precision == 0 {
-        String::new()
+    if bits == 0 {
+        format!(r"\{tag}({path})")
     } else {
-        format!("{},", u16::from(mask.precision) + 1)
-    };
-    format!(r"\{tag}({scale}{path})")
+        format!(r"\{tag}({},{path})", bits + 1)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -250,8 +263,8 @@ impl Drawing {
             let mut points = points.iter().copied();
             let map = |original| points.next().unwrap_or(original);
             match &mut cue.layout.formatting[block].changes[change] {
-                Change::Mask(mask) => mask.path.map_points(map),
-                Change::Graphic(shape) => {
+                change @ (Change::Mask(_) | Change::Graphic(_)) => {
+                    let shape = change.path_mut().unwrap();
                     let mut path = shape.path_at(local).into_owned();
                     path.map_points(map);
                     shape.edit_path(local, path, auto_key);
@@ -413,10 +426,8 @@ pub(in crate::formats) fn promote(cue: &mut Cue) {
     path.map_points(|point| point.map(|coordinate| coordinate / divisor));
     cue.shape = Some(Shape {
         kind: path.kind(),
-        path,
+        geometry: path.into(),
         baseline: baseline / divisor,
-        precision,
-        keys: Default::default(),
     });
     let end = cue.text[..bytes.end].chars().count();
     for tag in &mut cue.layout.ass_overrides {
@@ -467,9 +478,8 @@ pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
                 character: tag.character,
                 code: String::new(),
                 mask: Some(Mask {
-                    path,
+                    geometry: path.into(),
                     inverse: name == "iclip",
-                    precision,
                 }),
             });
         }
@@ -504,13 +514,18 @@ pub(in crate::formats) fn vector_clip<'a>(
         .then_some((path, scale, Path::parse(path)?))
 }
 
+#[cfg(test)]
 pub fn clip_drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
+    clip_drawings_at(cue, cue.start)
+}
+pub fn clip_drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
+    let local = cue.local(time);
     let formatting = cue
         .layout
         .formatting
         .iter()
         .enumerate()
-        .flat_map(|(block, markup)| {
+        .flat_map(move |(block, markup)| {
             markup
                 .changes
                 .iter()
@@ -523,7 +538,7 @@ pub fn clip_drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
                         bytes: 0..0,
                         scale: 1,
                         baseline: 0.0,
-                        path: Path::from_geometry(&mask.path),
+                        path: Path::from_geometry(&mask.path_at(local)),
                         clip: Some(block),
                         native: true,
                         formatting: Some((block, index)),
@@ -591,9 +606,8 @@ pub fn set_mask(cue: &mut Cue, path: Geometry) {
         cue.tracks.remove(property);
     }
     let mask = Mask {
-        path,
+        geometry: path.into(),
         inverse,
-        precision: 0,
     };
     if cue.ass_event.is_some() {
         cue.layout.ass_overrides.insert(
@@ -746,7 +760,7 @@ mod tests {
         assert_eq!(shape.kind, crate::model::vector::Kind::Rectangle);
         assert_eq!(shape.dimension(0, 0.0), 25.0);
         assert_eq!(shape.baseline, 3.0);
-        assert_eq!(shape_text(shape), format!(r"{{\p2\pbo6}}{path}"));
+        assert_eq!(shape_text(shape), r"{\p1\pbo3}m 0 0 l 25 0 25 20 0 20");
         let drawing = drawings_at(&cue, cue.start).next().unwrap();
         drawing.edit(
             &mut cue,
@@ -769,12 +783,12 @@ mod tests {
         promote_masks(&mut cue);
         let drawing = clip_drawings(&cue).next().unwrap();
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
-        assert_eq!(mask_code(mask), r"\iclip(2,m 0 0 l 10 0 10 10)");
+        assert_eq!(mask_code(mask), r"\iclip(m 0 0 l 5 0 5 5)");
         assert_eq!(mask.path.points().nth(1), Some([5.0, 0.0]));
         drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]], 0.0, false);
         change_clip(&mut cue, Some(false));
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
-        assert_eq!(mask_code(mask), r"\clip(2,m 4 6 l 10 0 10 10)");
+        assert_eq!(mask_code(mask), r"\clip(m 2 3 l 5 0 5 5)");
         change_clip(&mut cue, None);
         let remaining: Vec<_> = cue
             .layout

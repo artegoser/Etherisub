@@ -235,7 +235,7 @@ mod tests {
             "\\fs33.6",
             "\\kf30",
             "\\nMore\\htext",
-            "\\clip(2,m 200 200",
+            "\\clip(m 100 100",
         ] {
             assert!(exported.contains(value), "{value} missing in {exported}");
         }

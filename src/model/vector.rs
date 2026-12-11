@@ -157,54 +157,77 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shape {
     pub kind: Kind,
-    pub path: Geometry,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub baseline: f64,
-    /// Number of fractional coordinate bits to retain on interchange.
-    #[serde(default, skip_serializing_if = "is_zero_bits")]
-    pub precision: u8,
+    #[serde(flatten)]
+    pub geometry: AnimatedPath,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimatedPath {
+    pub path: Geometry,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Arc<Vec<PathKeyframe>>,
+}
+
+impl From<Geometry> for AnimatedPath {
+    fn from(path: Geometry) -> Self {
+        Self {
+            path,
+            keys: Default::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathKeyframe {
     pub at: f64,
     pub path: Geometry,
+    #[serde(default, skip_serializing_if = "super::Bezier::is_linear_default")]
+    pub curve: super::Bezier,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mask {
-    pub path: Geometry,
+    #[serde(flatten)]
+    pub geometry: AnimatedPath,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inverse: bool,
-    #[serde(default, skip_serializing_if = "is_zero_bits")]
-    pub precision: u8,
 }
 
-impl Mask {
-    pub fn valid(&self) -> bool {
-        self.precision <= 30 && self.path.valid()
-    }
+macro_rules! path_access {
+    ($owner:ty) => {
+        impl std::ops::Deref for $owner {
+            type Target = AnimatedPath;
+            fn deref(&self) -> &Self::Target {
+                &self.geometry
+            }
+        }
+        impl std::ops::DerefMut for $owner {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.geometry
+            }
+        }
+    };
 }
+path_access!(Shape);
+path_access!(Mask);
 
 fn is_zero(number: &f64) -> bool {
     *number == 0.0
-}
-
-fn is_zero_bits(bits: &u8) -> bool {
-    *bits == 0
 }
 
 impl Shape {
     pub fn new(kind: Kind, path: Geometry) -> Self {
         Self {
             kind,
-            path,
+            geometry: path.into(),
             baseline: 0.0,
-            precision: 0,
-            keys: Arc::default(),
         }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.baseline.is_finite() && self.geometry.valid()
     }
 
     pub fn primitive(kind: Kind, width: f64, height: f64) -> Self {
@@ -246,15 +269,17 @@ impl Shape {
         };
         Self::new(kind, path)
     }
+}
 
+impl AnimatedPath {
     pub fn valid(&self) -> bool {
-        self.baseline.is_finite()
-            && self.precision <= 30
-            && self.path.valid()
+        self.path.valid()
             && self.keys.windows(2).all(|keys| keys[0].at < keys[1].at)
             && self.keys.iter().all(|key| {
                 key.at.is_finite()
                     && key.at >= 0.0
+                    && key.curve.valid()
+                    && key.curve.tangents.is_none()
                     && key.path.valid()
                     && self.path.matches_topology(&key.path)
             })
@@ -267,7 +292,7 @@ impl Shape {
             self.keys.get(next),
         ) {
             (Some(left), Some(right)) if time > left.at => {
-                let fraction = (time - left.at) / (right.at - left.at);
+                let fraction = left.curve.sample((time - left.at) / (right.at - left.at));
                 let mut path = left.path.clone();
                 let mut points = right.path.points();
                 path.map_points(|[x, y]| {
@@ -289,13 +314,58 @@ impl Shape {
 
     pub fn add_key(&mut self, time: f64) {
         if self.key_at(time).is_none() {
-            self.insert_key(time, self.path_at(time).into_owned());
+            let path = self.path_at(time).into_owned();
+            let index = self.keys.partition_point(|k| k.at < time);
+            let curves = index.checked_sub(1).and_then(|i| {
+                let left = &self.keys[i];
+                let right = self.keys.get(index)?;
+                Some(super::cue_tools::split_easing(
+                    left.curve,
+                    (time - left.at) / (right.at - left.at),
+                ))
+            });
+            self.insert_key(time, path);
+            if let Some((before, after)) = curves {
+                let keys = Arc::make_mut(&mut self.keys);
+                keys[index - 1].curve = before;
+                keys[index].curve = after;
+            }
+        }
+    }
+
+    pub(super) fn trim_at(&mut self, time: f64, right: bool) {
+        if self.keys.is_empty() {
+            return;
+        }
+        self.add_key(time);
+        let index = self.key_at(time).unwrap();
+        let keys = Arc::make_mut(&mut self.keys);
+        if right {
+            keys.drain(..index);
+            for key in keys.iter_mut() {
+                key.at = (key.at - time).max(0.);
+            }
+            keys[0].at = 0.;
+        } else {
+            keys.truncate(index + 1);
+            keys[index].at = time;
+        }
+        self.path = keys[0].path.clone();
+        if keys.len() == 1 {
+            keys.clear();
         }
     }
 
     fn insert_key(&mut self, time: f64, path: Geometry) {
         let index = self.keys.partition_point(|key| key.at < time);
-        Arc::make_mut(&mut self.keys).insert(index, PathKeyframe { at: time, path });
+        Arc::make_mut(&mut self.keys).insert(
+            index,
+            PathKeyframe {
+                at: time,
+                path,
+                curve: Default::default(),
+            },
+        );
     }
 
     pub fn remove_key(&mut self, index: usize) {
@@ -358,5 +428,30 @@ impl Shape {
         });
         self.edit_path(time, path, auto_key);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cutting_an_eased_path_preserves_both_halves() {
+        let mut path = Shape::primitive(Kind::Rectangle, 20., 10.).geometry;
+        path.resize(0, 100., 2., true);
+        Arc::make_mut(&mut path.keys)[0].curve.out[1] = 0.;
+        let mut left = path.clone();
+        let mut right = path.clone();
+        left.trim_at(0.8, false);
+        right.trim_at(0.8, true);
+        for i in 0..=20 {
+            let time = f64::from(i) / 10.;
+            let expected = path.dimension(0, time);
+            let actual = if time < 0.8 {
+                left.dimension(0, time)
+            } else {
+                right.dimension(0, time - 0.8)
+            };
+            assert!((actual - expected).abs() < 0.0001);
+        }
     }
 }

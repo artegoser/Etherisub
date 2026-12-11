@@ -50,6 +50,13 @@ pub enum Change {
 }
 
 impl Change {
+    pub(crate) fn path_mut(&mut self) -> Option<&mut super::vector::AnimatedPath> {
+        match self {
+            Self::Graphic(s) => Some(&mut s.geometry),
+            Self::Mask(m) => Some(&mut m.geometry),
+            _ => None,
+        }
+    }
     pub(super) fn valid(&self) -> bool {
         match self {
             Self::Property { property, value } => property.inline() && property.valid(*value),
@@ -79,14 +86,25 @@ impl Change {
 }
 
 impl super::Cue {
-    pub(crate) fn paths(&self) -> impl Iterator<Item = &Shape> {
-        self.shape.iter().chain(
+    pub(crate) fn paths_mut(&mut self) -> impl Iterator<Item = &mut super::vector::AnimatedPath> {
+        self.shape.iter_mut().map(|s| &mut s.geometry).chain(
+            self.layout
+                .formatting
+                .iter_mut()
+                .flat_map(|b| &mut b.changes)
+                .filter_map(Change::path_mut),
+        )
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &super::vector::AnimatedPath> {
+        self.shape.iter().map(|shape| &shape.geometry).chain(
             self.layout
                 .formatting
                 .iter()
                 .flat_map(|block| &block.changes)
                 .filter_map(|change| match change {
-                    Change::Graphic(shape) => Some(shape),
+                    Change::Graphic(shape) => Some(&shape.geometry),
+                    Change::Mask(mask) => Some(&mask.geometry),
                     _ => None,
                 }),
         )

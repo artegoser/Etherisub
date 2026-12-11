@@ -271,6 +271,8 @@ impl Value {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bezier {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
     pub out: [f64; 2],
     pub incoming: [f64; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,6 +282,7 @@ pub struct Bezier {
 impl Default for Bezier {
     fn default() -> Self {
         Self {
+            hold: false,
             out: [1.0 / 3.0, 1.0 / 3.0],
             incoming: [2.0 / 3.0, 2.0 / 3.0],
             tangents: None,
@@ -288,6 +291,10 @@ impl Default for Bezier {
 }
 
 impl Bezier {
+    pub(crate) fn is_linear_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     pub fn point(self, t: f64) -> [f64; 2] {
         let u = 1.0 - t;
         let a = 3.0 * u * u * t;
@@ -316,6 +323,12 @@ impl Bezier {
     }
 
     pub fn sample(self, x: f64) -> f64 {
+        if self.hold && x < 1.0 {
+            return 0.0;
+        }
+        if self.out[0] == self.out[1] && self.incoming[0] == self.incoming[1] {
+            return x.clamp(0.0, 1.0);
+        }
         self.point(self.parameter(x))[1]
     }
 
@@ -335,6 +348,12 @@ impl Bezier {
     }
 
     pub fn sample_scalar(self, x: f64, a: f64, b: f64) -> f64 {
+        if self.hold && x < 1.0 {
+            return a;
+        }
+        if self.tangents.is_none() {
+            return a + (b - a) * self.sample(x);
+        }
         let t = self.parameter(x);
         let u = 1.0 - t;
         let [out, incoming] = self.control_values(a, b);
@@ -342,6 +361,7 @@ impl Bezier {
     }
 
     pub fn set_handle(&mut self, incoming: bool, point: [f64; 2]) {
+        self.hold = false;
         let y = point[1];
         if incoming {
             self.incoming = [point[0].clamp(self.out[0], 1.0), y];
@@ -367,7 +387,7 @@ impl Bezier {
 pub struct Keyframe {
     pub at: f64,
     pub value: Value,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Bezier::is_linear_default")]
     pub curve: Bezier,
 }
 
@@ -1136,7 +1156,7 @@ impl Project {
                         .layout
                         .ass_overrides
                         .iter()
-                        .all(|block| { block.mask.as_ref().is_none_or(vector::Mask::valid) }),
+                        .all(|block| { block.mask.as_ref().is_none_or(|m| m.valid()) }),
                 "Invalid vector geometry for cue {}",
                 cue.id
             );
@@ -1286,6 +1306,7 @@ mod tests {
         track.set_key(3.0, Value::Scalar(100.0));
         track.set_key(1.0, Value::Scalar(0.0));
         track.keys[0].curve = Bezier {
+            hold: false,
             out: [0.75, 0.0],
             incoming: [1.0, 0.25],
             tangents: None,

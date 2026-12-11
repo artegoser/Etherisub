@@ -522,6 +522,20 @@ impl RenderOnce for TimelineCanvas {
                             );
                         }
                     }
+                    if let Some(cue) = &selected {
+                        for (row, lane) in super::inline::lanes(cue).enumerate() {
+                            let top = axis.key_lane_top(super::inline::first_row(cue) + row);
+                            label(
+                                window,
+                                cx,
+                                offset(axis.bounds.origin, 13.0, top + 2.0),
+                                lane.label,
+                                11.0,
+                                p.muted,
+                                false,
+                            );
+                        }
+                    }
                     if graph.is_some() {
                         let bounds = Bounds::from_corners(
                             point(axis.bounds.left(), curve_top),
@@ -706,6 +720,27 @@ impl RenderOnce for TimelineCanvas {
                                                 } else {
                                                     p.accent
                                                 },
+                                            );
+                                        }
+                                    }
+                                }
+                                for (row, lane) in super::inline::lanes(cue).enumerate() {
+                                    let center = axis
+                                        .y(axis.key_lane_top(super::inline::first_row(cue) + row)
+                                            + KEY_LANE / 2.0);
+                                    for local in lane.times {
+                                        let at = cue.start + local;
+                                        let x = axis.x(at);
+                                        if at <= cue.end
+                                            && (axis.start_x()..=axis.end_x()).contains(&x)
+                                        {
+                                            let active =
+                                                current_frame == Some(frames.frame_at(at, fps));
+                                            diamond(
+                                                window,
+                                                point(x, center),
+                                                4.0,
+                                                if active { p.playhead } else { p.accent },
                                             );
                                         }
                                     }

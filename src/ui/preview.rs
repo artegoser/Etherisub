@@ -332,7 +332,7 @@ impl Editor {
                             });
                         let shapes = vector.as_ref().map_or_else(Vec::new, |cue| {
                             if editing_mask {
-                                VectorShape::clips(cue, frame, script).collect()
+                                VectorShape::clips(cue, frame, script, time).collect()
                             } else {
                                 VectorShape::all(cue, frame, script, time)
                             }

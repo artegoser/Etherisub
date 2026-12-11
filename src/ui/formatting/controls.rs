@@ -202,7 +202,8 @@ impl Controls {
                     cx.listener(|editor, _, window, cx| editor.toggle_mask_edit(window, cx)),
                     cx,
                 ))
-                .child(self.geometry(&mask.path, cx)),
+                .child(self.path_controls(&mask.geometry, cx))
+                .child(self.geometry(&mask.path_at(self.at), cx)),
             Change::Graphic(shape) => {
                 use crate::model::vector::{Kind, Shape};
                 let primitives = [Kind::Rectangle, Kind::Ellipse, Kind::Triangle];
@@ -214,7 +215,7 @@ impl Controls {
                         let [min, max] = path.bounds();
                         let width = (max[0] - min[0]).max(1.0);
                         let height = (max[1] - min[1]).max(1.0);
-                        let mut replacement = Shape::primitive(next, width, height).path;
+                        let mut replacement = Shape::primitive(next, width, height).geometry.path;
                         replacement.map_points(|[x, y]| [x + min[0], y + min[1]]);
                         *path = replacement;
                     };
@@ -223,6 +224,7 @@ impl Controls {
                     shape.kind = next;
                     true
                 })).child(field!("Baseline offset", shape.baseline, "px", 2, dimension, Change::Graphic(shape) => shape.baseline))
+                    .child(self.path_controls(&shape.geometry,cx))
                     .child(self.geometry(&shape.path_at(self.at), cx))
             }
             Change::Animated { property, track } => {
@@ -337,8 +339,8 @@ impl Controls {
                                 true
                             };
                             match change {
-                                Change::Mask(mask) => set(&mut mask.path),
-                                Change::Graphic(shape) => {
+                                op @ (Change::Mask(_) | Change::Graphic(_)) => {
+                                    let shape = op.path_mut().unwrap();
                                     let mut path = shape.path_at(time).into_owned();
                                     if !set(&mut path) {
                                         return false;
@@ -353,6 +355,60 @@ impl Controls {
                 },
             )),
         )
+    }
+
+    fn path_controls(
+        &self,
+        path: &crate::model::vector::AnimatedPath,
+        cx: &mut Context<Editor>,
+    ) -> Div {
+        let at = self.at;
+        let address = self.address.clone();
+        let keyed = path.key_at(at).is_some();
+        let mut panel = div().flex().flex_col().gap(px(6.0)).child(icon_button(
+            "toggle-geometry",
+            if keyed { "keyframe-filled" } else { "keyframe" },
+            IconLabel::Text(if keyed {
+                "Remove path key"
+            } else {
+                "Add path key"
+            }),
+            keyed,
+            cx.listener(move |editor, _, _, cx| {
+                address.edit(editor, cx, |change| {
+                    let Some(path) = change.path_mut() else {
+                        return false;
+                    };
+                    if let Some(index) = path.key_at(at) {
+                        path.remove_key(index);
+                    } else {
+                        path.add_key(at);
+                    }
+                    true
+                });
+            }),
+            cx,
+        ));
+        if path.keys.len() > 1 {
+            let i = path
+                .keys
+                .partition_point(|k| k.at <= at)
+                .saturating_sub(1)
+                .min(path.keys.len() - 2);
+            let address = self.address.clone();
+            panel = panel.child(super::curve_control(
+                "geometry-easing",
+                path.keys[i].curve,
+                address.cue,
+                cx,
+                move |cue| {
+                    let (list, j) = address.list(cue)?;
+                    let path = list.get_mut(j)?.path_mut()?;
+                    Some(&mut std::sync::Arc::make_mut(&mut path.keys).get_mut(i)?.curve)
+                },
+            ));
+        }
+        panel
     }
 
     fn inline_keys(&self, property: Property, track: &Track, cx: &mut Context<Editor>) -> Div {
@@ -462,6 +518,22 @@ impl Controls {
                     true
                 },
             ));
+        if index + 1 < track.keys.len() {
+            let address = self.address.clone();
+            form = form.child(super::curve_control(
+                "inline-easing",
+                key.curve,
+                address.cue,
+                cx,
+                move |cue| {
+                    let (list, j) = address.list(cue)?;
+                    let Change::Animated { track, .. } = list.get_mut(j)? else {
+                        return None;
+                    };
+                    Some(&mut track.keys.get_mut(index)?.curve)
+                },
+            ));
+        }
         let value = track.translate(key.value, false);
         if property.is_color() {
             let [r, g, b] = value.rgb();

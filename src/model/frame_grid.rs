@@ -112,9 +112,7 @@ impl FrameGrid {
                 offset,
             );
         }
-        if let Some(shape) = &mut cue.shape
-            && (changed || shape.keys.iter().any(|key| key.at != offset(align(key.at))))
-        {
+        for shape in cue.paths_mut().filter(|s| !s.keys.is_empty()) {
             changed |= align_keys(
                 Arc::make_mut(&mut shape.keys),
                 |key| &mut key.at,

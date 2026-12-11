@@ -47,7 +47,7 @@ impl Address {
         });
     }
 
-    fn root(cue: u64, block: usize, operation: usize) -> Self {
+    pub(super) fn root(cue: u64, block: usize, operation: usize) -> Self {
         Self {
             cue,
             block,
@@ -55,7 +55,7 @@ impl Address {
         }
     }
 
-    fn get<'a>(&self, cue: &'a Cue) -> Option<&'a Change> {
+    pub(super) fn get<'a>(&self, cue: &'a Cue) -> Option<&'a Change> {
         if cue.id != self.cue {
             return None;
         }
@@ -66,7 +66,7 @@ impl Address {
             .get(self.operation)
     }
 
-    fn list<'a>(&self, cue: &'a mut Cue) -> Option<(&'a mut Vec<Change>, usize)> {
+    pub(super) fn list<'a>(&self, cue: &'a mut Cue) -> Option<(&'a mut Vec<Change>, usize)> {
         if cue.id != self.cue {
             return None;
         }
@@ -159,9 +159,9 @@ pub(super) struct FormattingEditor {
     pub(super) drag: Option<HorizontalDrag>,
     pub(super) dragging_color: bool,
     anchor: Option<(u64, usize)>,
-    selected: Option<Address>,
+    pub(super) selected: Option<Address>,
     point: Option<(Address, (usize, usize))>,
-    inline_key: Option<(Address, usize)>,
+    pub(super) inline_key: Option<(Address, usize)>,
     karaoke: Option<(u64, usize)>,
 }
 
@@ -267,7 +267,138 @@ fn insert(cue: &mut Cue, character: usize, change: Change) -> Address {
     Address::root(cue.id, block, 0)
 }
 
+fn animate_range(
+    cue: &mut Cue,
+    bytes: std::ops::Range<usize>,
+    property: Property,
+    time: f64,
+) -> Option<(Address, usize)> {
+    use crate::model::Track;
+    if bytes.is_empty() || !property.inline() {
+        return None;
+    }
+    let start = cue.text.get(..bytes.start)?.chars().count();
+    let end = start + cue.text.get(bytes.clone())?.chars().count();
+    let affects = |change: &Change| {
+        matches!(change,
+        Change::Animated { property: p, .. } | Change::Property { property: p, .. } | Change::ResetProperty(p)
+        if *p == property)
+    };
+    let at = cue.local(time);
+    let active = |character| {
+        cue.layout
+            .formatting
+            .iter()
+            .take_while(|block| block.character <= character)
+            .flat_map(|block| &block.changes)
+            .filter(|change| affects(change) || matches!(change, Change::ResetStyle(_)))
+            .last()
+            .cloned()
+    };
+    let value = crate::formats::ass::inline::value_at(cue, bytes.start, property, time);
+    let mut track = match active(start) {
+        Some(Change::Animated { track, .. }) => track,
+        Some(Change::Property { .. }) => Track {
+            value,
+            offset: 0.,
+            keys: Vec::new(),
+        },
+        _ => cue.tracks.get(&property).cloned().unwrap_or(Track {
+            value,
+            offset: 0.,
+            keys: Vec::new(),
+        }),
+    };
+    let index = track.set_key(at, track.sample(at));
+    let restore = match active(end) {
+        Some(change) if affects(&change) => change,
+        _ => match cue.tracks.get(&property) {
+            Some(track) if !track.keys.is_empty() => Change::Animated {
+                property,
+                track: track.clone(),
+            },
+            _ => Change::Property {
+                property,
+                value: crate::formats::ass::inline::value_at(cue, bytes.end, property, time),
+            },
+        },
+    };
+    let mut restore_needed = bytes.end < cue.text.len();
+    for block in &mut cue.layout.formatting {
+        if (start..end).contains(&block.character) {
+            block.changes.retain(|change| !affects(change));
+        } else if block.character == end
+            && block
+                .changes
+                .iter()
+                .any(|change| affects(change) || matches!(change, Change::ResetStyle(_)))
+        {
+            restore_needed = false;
+        }
+    }
+    cue.layout.formatting.retain(|b| !b.changes.is_empty());
+    if restore_needed {
+        insert(cue, end, restore);
+    }
+    Some((
+        insert(cue, start, Change::Animated { property, track }),
+        index,
+    ))
+}
+
 impl Editor {
+    pub(super) fn animate_selection(
+        &self,
+        cue: &Cue,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let bytes = self.inspector.selected_text(cue)?.clone();
+        let id = cue.id;
+        let mut picker = Selector::new(
+            "animate-selection",
+            "Animate selected text",
+            cx.entity().downgrade(),
+            move |property, editor, window, cx| {
+                let Some(cue) = editor.cue().filter(|cue| cue.id == id) else {
+                    return;
+                };
+                let time = if cue.contains(editor.playback.time) {
+                    editor.playback.time
+                } else {
+                    cue.start
+                };
+                let Some((address, index)) = editor
+                    .cue_mut()
+                    .and_then(|cue| animate_range(cue, bytes.clone(), property, time))
+                else {
+                    return;
+                };
+                editor.formatting_editor.selected = Some(address.clone());
+                editor.formatting_editor.inline_key = Some((address, index));
+                editor.select_inspector_tab(super::inspector::InspectorTab::Animation, window, cx);
+                editor.seek(time, window, cx);
+                editor.note_change(cx);
+            },
+        )
+        .icon("keyframe");
+        for (group, properties) in [
+            ("Typography", Property::TYPE),
+            ("Color", &Property::COLORS),
+            ("Appearance", Property::EFFECTS),
+            ("Transform", Property::TRANSFORM),
+        ] {
+            picker = picker.group(
+                group,
+                properties
+                    .iter()
+                    .filter(|p| p.inline())
+                    .map(|&p| Choice::new(p, p.label()))
+                    .collect(),
+            );
+        }
+        Some(picker)
+    }
+
     pub(super) fn remember_formatting_position(&mut self, window: &Window, cx: &App) {
         self.formatting_editor.anchor = self.cue().and_then(|cue| {
             let byte = self
@@ -542,5 +673,109 @@ impl Editor {
             );
         }
         Some(panel)
+    }
+}
+
+pub(super) fn curve_control(
+    id: &'static str,
+    current: crate::model::Bezier,
+    cue: u64,
+    cx: &Context<Editor>,
+    get: impl Fn(&mut Cue) -> Option<&mut crate::model::Bezier> + 'static,
+) -> Div {
+    use crate::model::Bezier;
+    let presets = [
+        ("Linear", Bezier::default()),
+        (
+            "Hold",
+            Bezier {
+                hold: true,
+                ..Bezier::default()
+            },
+        ),
+        (
+            "Ease in",
+            Bezier {
+                out: [1.0 / 3.0, 0.0],
+                incoming: [2.0 / 3.0, 1.0 / 3.0],
+                ..Bezier::default()
+            },
+        ),
+        (
+            "Ease out",
+            Bezier {
+                out: [1.0 / 3.0, 2.0 / 3.0],
+                incoming: [2.0 / 3.0, 1.0],
+                ..Bezier::default()
+            },
+        ),
+        (
+            "Ease in and out",
+            Bezier {
+                out: [0.42, 0.0],
+                incoming: [0.58, 1.0],
+                ..Bezier::default()
+            },
+        ),
+    ];
+    let selected = presets.iter().position(|(_, curve)| *curve == current);
+    let picker = Selector::new(
+        id,
+        "Custom curve",
+        cx.entity().downgrade(),
+        move |index: usize, editor, _, cx| {
+            if let Some(curve) = editor.cue_mut().filter(|c| c.id == cue).and_then(&get) {
+                *curve = presets[index].1;
+                editor.note_change(cx);
+            }
+        },
+    )
+    .group(
+        "",
+        presets
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| Choice::new(i, *label))
+            .collect(),
+    )
+    .selected(selected);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(value_field::label("Interpolation to next key", cx))
+        .child(picker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Cue, Property, Value, animate_range};
+
+    #[test]
+    fn selected_word_gets_its_own_keys_without_freezing_the_following_text() {
+        let mut cue = Cue::new(1, 2., 4., "а слово ещё");
+        let p = Property::Size;
+        let track = cue.track_mut(p);
+        track.set_key(0., Value::Scalar(10.));
+        track.set_key(2., Value::Scalar(30.));
+        let original = track.clone();
+        let bytes = "а ".len().."а слово".len();
+        let (address, index) = animate_range(&mut cue, bytes.clone(), p, 3.).unwrap();
+        let Some(Change::Animated { track, .. }) = address.get(&cue) else {
+            panic!()
+        };
+        assert_eq!(track.keys[index].value, Value::Scalar(20.));
+        animate_range(&mut cue, bytes, p, 3.5).unwrap();
+        assert_eq!(cue.layout.formatting.len(), 2);
+        assert_eq!(cue.layout.formatting[0].character, 2);
+        let last = &cue.layout.formatting[1];
+        assert_eq!(last.character, 7);
+        assert_eq!(
+            last.changes,
+            [Change::Animated {
+                property: p,
+                track: original
+            }]
+        );
     }
 }

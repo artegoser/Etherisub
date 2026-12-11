@@ -179,10 +179,8 @@ fn convert_cues(
                 character: cue.text[..bytes.start].chars().count(),
                 changes: vec![Change::Graphic(Shape {
                     kind: path.kind(),
-                    path,
+                    geometry: path.into(),
                     baseline: baseline * unit,
-                    precision,
-                    keys: Default::default(),
                 })],
             });
         }

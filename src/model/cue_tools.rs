@@ -181,6 +181,9 @@ impl Project {
                     *start = (*start - (time - cue.start)).max(0.0);
                     *end = (*end - (time - cue.start)).max(*start);
                 }
+                if let Some(path) = change.path_mut() {
+                    path.trim_at(time - cue.start, right_side);
+                }
                 if let Change::Animated { property, track } = change {
                     let (a, b) = split_track(track, time - cue.start, *property)?;
                     *track = if right_side { b } else { a };
@@ -367,7 +370,7 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
 
     let is_line_property = |property| {
         property == super::Property::Opacity || appearance.iter().any(|change| {
-            matches!(change, Property { property: style_property, .. } if *style_property == property)
+            matches!(change, Property { property: style_property, .. } | Animated { property: style_property, .. } if *style_property == property)
         })
     };
     match change {
@@ -377,7 +380,7 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
         ResetProperty(property) => appearance
             .iter()
             .filter(|change| {
-                matches!(change, Property { property: base, .. } if base == property
+                matches!(change, Property { property: base, .. } | Animated { property: base, .. } if base == property
                 || (*property == super::Property::Opacity && matches!(base,
                     super::Property::FillOpacity | super::Property::SecondaryOpacity
                         | super::Property::StrokeOpacity | super::Property::ShadowOpacity)))
@@ -394,6 +397,11 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
                 property: *property,
                 track,
             }]
+        }
+        Graphic(shape) => {
+            let mut shape = shape.clone();
+            for key in std::sync::Arc::make_mut(&mut shape.keys) { key.at += offset; }
+            vec![Graphic(shape)]
         }
         Highlight { mode, start, end } => vec![Highlight {
             mode: *mode,
@@ -448,6 +456,9 @@ fn split_track(track: &Track, at: f64, property: Property) -> Result<(Track, Tra
 }
 
 fn split_curve(a: &Keyframe, b: &Keyframe, x: f64) -> (Bezier, Value, Bezier) {
+    if a.curve.hold {
+        return (a.curve, a.value, a.curve);
+    }
     let scalar = matches!(a.value, Value::Scalar(_));
     let (start, end, controls) = if scalar {
         let (start, end) = (a.value.scalar(), b.value.scalar());
@@ -455,11 +466,36 @@ fn split_curve(a: &Keyframe, b: &Keyframe, x: f64) -> (Bezier, Value, Bezier) {
     } else {
         (0.0, 1.0, [a.curve.out[1], a.curve.incoming[1]])
     };
-    let t = a.curve.parameter(x);
+    let (before, y, after) = subdivide(a.curve, x, start, end, controls, scalar);
+    let value = if scalar {
+        Value::Scalar(y)
+    } else {
+        a.value.interpolate(b.value, y)
+    };
+    (before, value, after)
+}
+
+pub(super) fn split_easing(curve: Bezier, x: f64) -> (Bezier, Bezier) {
+    if curve.hold || curve.is_linear_default() {
+        return (curve, curve);
+    }
+    let (a, _, b) = subdivide(curve, x, 0., 1., [curve.out[1], curve.incoming[1]], false);
+    (a, b)
+}
+
+fn subdivide(
+    curve: Bezier,
+    x: f64,
+    start: f64,
+    end: f64,
+    controls: [f64; 2],
+    scalar: bool,
+) -> (Bezier, f64, Bezier) {
+    let t = curve.parameter(x);
     let mix = |p: [f64; 2], q: [f64; 2]| std::array::from_fn(|i| p[i] + (q[i] - p[i]) * t);
     let p0 = [0.0, start];
-    let p1 = [a.curve.out[0], controls[0]];
-    let p2 = [a.curve.incoming[0], controls[1]];
+    let p1 = [curve.out[0], controls[0]];
+    let p2 = [curve.incoming[0], controls[1]];
     let p3 = [1.0, end];
     let q0 = mix(p0, p1);
     let q1 = mix(p1, p2);
@@ -489,12 +525,7 @@ fn split_curve(a: &Keyframe, b: &Keyframe, x: f64) -> (Bezier, Value, Bezier) {
         }
         curve
     };
-    let value = if scalar {
-        Value::Scalar(cut[1])
-    } else {
-        a.value.interpolate(b.value, cut[1])
-    };
-    (curve(p0, cut, q0, r0), value, curve(cut, p3, r1, q2))
+    (curve(p0, cut, q0, r0), cut[1], curve(cut, p3, r1, q2))
 }
 
 #[cfg(test)]

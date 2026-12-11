@@ -20,6 +20,9 @@ fn close(a: f64, b: f64) -> bool {
 // cubic powers are exact when the Bezier time coordinate is linear.
 fn power(a: &Keyframe, b: &Keyframe) -> Option<u8> {
     let curve = a.curve;
+    if curve.hold {
+        return None;
+    }
     let [x1, x2] = [curve.out[0], curve.incoming[0]];
     let [y1, y2] = match (a.value, b.value) {
         (Value::Scalar(start), Value::Scalar(end)) => {

@@ -142,8 +142,10 @@ impl<'a> Graph<'a> {
     pub(super) fn handles(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
         (0..self.keys.len().saturating_sub(1))
             .filter(|index| {
-                self.selected
-                    .is_some_and(|key| *index == key || *index + 1 == key)
+                !self.keys[*index].curve.hold
+                    && self
+                        .selected
+                        .is_some_and(|key| *index == key || *index + 1 == key)
             })
             .flat_map(|index| [(index, false), (index, true)])
     }
@@ -211,11 +213,16 @@ impl<'a> Graph<'a> {
             }
             let mut path = PathBuilder::stroke(px(1.6));
             path.move_to(left);
-            path.cubic_bezier_to(
-                right,
-                self.handle(axis, index, false),
-                self.handle(axis, index, true),
-            );
+            if self.keys[index].curve.hold {
+                path.line_to(point(right.x, left.y));
+                path.line_to(right);
+            } else {
+                path.cubic_bezier_to(
+                    right,
+                    self.handle(axis, index, false),
+                    self.handle(axis, index, true),
+                );
+            }
             if let Ok(path) = path.build() {
                 window.paint_path(path, rgb(p.accent));
             }

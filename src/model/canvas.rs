@@ -195,28 +195,22 @@ impl CanvasScale {
         }
     }
 
-    fn geometry(&self, path: &mut Geometry, precision: &mut u8, horizontal: f64) {
+    fn geometry(&self, path: &mut Geometry, horizontal: f64) {
         path.map_points(|point| {
             let [x, y] = self.point(point);
             [x * horizontal, y]
         });
-        if self.ratio_factor != 1.0 {
-            return;
-        }
-        let units = 2.0_f64.powi(i32::from(*precision));
-        if path.points().flatten().any(|value| {
-            let scaled = value * units;
-            (scaled - scaled.round()).abs() > 1e-8
-        }) {
-            *precision = (*precision).max(6);
-        }
     }
 
     fn shape(&self, shape: &mut Shape, horizontal: f64) {
         shape.baseline *= self.pixels[1];
-        self.geometry(&mut shape.path, &mut shape.precision, horizontal);
-        for key in Arc::make_mut(&mut shape.keys) {
-            self.geometry(&mut key.path, &mut shape.precision, horizontal);
+        self.animated_path(&mut shape.geometry, horizontal);
+    }
+
+    fn animated_path(&self, path: &mut super::vector::AnimatedPath, horizontal: f64) {
+        self.geometry(&mut path.path, horizontal);
+        for key in Arc::make_mut(&mut path.keys) {
+            self.geometry(&mut key.path, horizontal);
         }
     }
 
@@ -251,7 +245,7 @@ impl CanvasScale {
                     [*left, *top] = self.point([*left, *top]);
                     [*right, *bottom] = self.point([*right, *bottom]);
                 }
-                Change::Mask(mask) => self.geometry(&mut mask.path, &mut mask.precision, 1.0),
+                Change::Mask(mask) => self.animated_path(&mut mask.geometry, 1.0),
                 Change::Graphic(shape) => self.shape(
                     shape,
                     self.ratio_factor / self.factor(Property::ScaleX, text),

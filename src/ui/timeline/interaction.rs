@@ -257,6 +257,9 @@ impl Editor {
             && at.x >= axis.start_x()
             && let Some(row) = axis.key_lane_at(at.y)
         {
+            if self.inline_key_press(row, axis, event, window, cx) {
+                return;
+            }
             let nearest = self.cue().and_then(|cue| {
                 key_points(cue, axis)
                     .filter(|(_, position)| {

@@ -4,7 +4,7 @@ use super::drawing::{fill_rect, line, offset};
 use super::theme::mix;
 use super::{Editor, Property};
 use crate::formats::ass::drawing::{
-    Drawing, clip_drawings, clip_inverse, drawings_at, point_bounds, set_mask,
+    Drawing, clip_drawings_at, clip_inverse, drawings_at, point_bounds, set_mask,
 };
 use crate::model::vector::{Command, Geometry, Kind, Shape as VectorShape};
 use crate::model::{Cue, horizontal_anchor};
@@ -251,8 +251,9 @@ impl Shape {
         cue: &Cue,
         frame: Bounds<Pixels>,
         script: [f64; 2],
+        time: f64,
     ) -> impl Iterator<Item = Self> + '_ {
-        clip_drawings(cue).map(move |drawing| Self {
+        clip_drawings_at(cue, time).map(move |drawing| Self {
             id: cue.id,
             layer: cue.render_layer(),
             projection: Projection::clip(frame, script, drawing.scale),
@@ -601,7 +602,7 @@ impl Editor {
             self.cue()
                 .filter(|cue| cue.contains(self.playback.time))
                 .into_iter()
-                .flat_map(|cue| Shape::clips(cue, frame, script))
+                .flat_map(|cue| Shape::clips(cue, frame, script, self.playback.time))
                 .filter_map(|shape| {
                     let handle = shape
                         .handle_at(at, ShapeControls::Mask)
@@ -984,7 +985,7 @@ pub(super) fn translate_clipping(
     time: f64,
     auto_key: bool,
 ) {
-    let masks: Vec<_> = clip_drawings(initial).collect();
+    let masks: Vec<_> = clip_drawings_at(initial, time).collect();
     if masks.is_empty() {
         for (&property, shift) in Property::CLIP
             .iter()
