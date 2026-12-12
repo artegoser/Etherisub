@@ -11,8 +11,11 @@ def write_project(path):
     # Times below are seconds relative to the Spring excerpt.
     playhead = 18.0
 
-    def track(value, *keys):
-        return {"value": value, "keys": [{"at": at, "value": v} for at, v in keys]}
+    def track(value):
+        return {"value": value}
+
+    def animated(*keys):
+        return {"keys": [{"at": at, "value": value} for at, value in keys]}
 
     def caption(start, end, text, actor="Narrator"):
         return {
@@ -26,13 +29,13 @@ def write_project(path):
             "start": start, "end": end, "text": text, "layer": 2,
             "font": "DejaVu Sans", "bold": True, "layout": {"alignment": "left"},
             "tracks": {
-                "x": track(0.085, (0, 0.075), (1.25, 0.085), (4.5, 0.085), (6, 0.10)),
+                "x": animated((0, 0.075), (1.25, 0.085), (4.5, 0.085), (6, 0.10)),
                 "y": track(0.225),
                 "width": track(0.36),
                 "size": track(72),
                 "outline": track(0),
                 "fill_color": track([252, 240, 216]),
-                "opacity": track(1.0, (0, 0), (1.0, 1), (5.0, 1), (6.0, 0)),
+                "opacity": animated((0, 0), (1.0, 1), (5.0, 1), (6.0, 0)),
             },
         }
 
@@ -50,8 +53,8 @@ def write_project(path):
             "tracks": {
                 "x": track(0.086), "y": track(0.302), "outline": track(0),
                 "fill_color": track([245, 180, 103]),
-                "scale_x": track(1.0, (0, 0.1), (1.25, 1.0), (5.0, 1.0), (6.0, 0.1)),
-                "opacity": track(1.0, (0, 0), (0.75, 1), (5.0, 1), (6.0, 0)),
+                "scale_x": animated((0, 0.1), (1.25, 1.0), (5.0, 1.0), (6.0, 0.1)),
+                "opacity": animated((0, 0), (0.75, 1), (5.0, 1), (6.0, 0)),
             },
         }
 
