@@ -295,7 +295,7 @@ impl Inspector {
         });
         Self {
             inputs,
-            percent: Default::default(),
+            percent: cx.global::<super::settings::Settings>().percent.clone(),
             font,
             colors,
             _subscriptions: subscriptions,
@@ -438,6 +438,8 @@ impl Editor {
         if !self.inspector.percent.remove(&group) {
             self.inspector.percent.insert(group);
         }
+        let percent = self.inspector.percent.clone();
+        self.update_preferences(cx, |settings| settings.percent = percent);
         self.sync_inspector(self.playback.time, false, window, cx);
         cx.notify();
     }
@@ -975,35 +977,22 @@ impl Editor {
         mixed: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let (lo, hi) = match property {
-            Property::Opacity
-            | Property::FillOpacity
-            | Property::ShadowOpacity
-            | Property::SecondaryOpacity
-            | Property::StrokeOpacity => (0.0, 1.0),
-            Property::Size => (1., 160.),
-            Property::OutlineX | Property::OutlineY => (0., 20.),
-            Property::ShearX | Property::ShearY => (-2., 2.),
-            Property::X
-            | Property::Y
-            | Property::OriginX
-            | Property::OriginY
-            | Property::ClipLeft
-            | Property::ClipTop
-            | Property::ClipRight
-            | Property::ClipBottom => (0., 1.),
-            Property::Width => (0.01, 1.),
-            Property::ScaleX | Property::ScaleY => (0.0, 2.0),
-            Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
-            Property::Feather => (0., 100.),
-            Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
-            Property::Spacing | Property::ShadowX | Property::ShadowY => (-30.0, 30.0),
-            _ => return div().flex_1(),
-        };
         let p = palette(cx);
-        let value = self.value_at(cue, property, self.playback.time).scalar();
-        let lo = if value < lo { property.limits().0 } else { lo };
-        let hi = if value > hi { property.limits().1 } else { hi };
+        let value = self
+            .value_at(cue, property, self.property_edit_time(property))
+            .scalar();
+        let held = self
+            .formatting_editor
+            .drag
+            .as_ref()
+            .and_then(|d| d.slider)
+            .filter(|(p, _)| *p == property)
+            .map(|(_, range)| range);
+        let Some((lo, hi)) =
+            held.or_else(|| property.slider_bounds(self.document.project.canvas_size(), value))
+        else {
+            return div().flex_1();
+        };
         let fraction = relative(((value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32);
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let measure = bounds.clone();
@@ -1103,6 +1092,9 @@ impl Editor {
                                     }
                                 },
                             );
+                            if let Some(drag) = &mut editor.formatting_editor.drag {
+                                drag.slider = Some((property, (lo, hi)));
+                            }
                             editor.drag_adjustment(event.position.x, window, cx);
                         }),
                     ),

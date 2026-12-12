@@ -13,6 +13,7 @@ use crate::model::{
 use gpui::{Context, IntoElement};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(super) enum CopiedKey {
     Value(Property, Keyframe),
     Path(PathKeyframe),
@@ -29,6 +30,26 @@ impl CopiedKey {
             Self::Value(_, k) => k.at,
             Self::Path(k) => k.at,
         }
+    }
+
+    fn scaled(&self, from: [u32; 2], to: [u32; 2]) -> Self {
+        let mut copy = self.clone();
+        if from != to {
+            let ratio = |i: usize| f64::from(to[i]) / f64::from(from[i]);
+            match &mut copy {
+                Self::Value(property, key) => {
+                    if let Some(axis) = property.pixel_axis() {
+                        let factor = ratio(axis);
+                        key.value = crate::model::Value::Scalar(key.value.scalar() * factor);
+                        if let Some(t) = &mut key.curve.tangents {
+                            *t = t.map(|v| v * factor);
+                        }
+                    }
+                }
+                Self::Path(key) => key.path.map_points(|[x, y]| [x * ratio(0), y * ratio(1)]),
+            }
+        }
+        copy
     }
 
     fn paste(&self, cue: &mut Cue, at: f64, inline: Option<&Address>) -> bool {
@@ -188,6 +209,7 @@ impl Editor {
             return false;
         }
         self.copied_inline = self.formatting_editor.inline_key.is_some();
+        self.copied_canvas = self.document.project.canvas_size();
         self.copied_keys = keys;
         self.status(format!("Copied {} keyframes", self.copied_keys.len()), cx);
         true
@@ -222,6 +244,7 @@ impl Editor {
         }
         let start = cue.local(self.playback.time);
         for key in &self.copied_keys {
+            let key = key.scaled(self.copied_canvas, self.document.project.canvas_size());
             let t = start + (key.at() - first);
             if t > cue.end - cue.start + 1e-8 || !key.paste(&mut cue, t, inline) {
                 self.report(
@@ -230,6 +253,10 @@ impl Editor {
                 );
                 return true;
             }
+        }
+        if let Err(error) = self.document.project.validate_cue(&cue) {
+            self.report(error, cx);
+            return true;
         }
         if let Some(target) = self.cue_mut() {
             *target = cue;
@@ -520,6 +547,9 @@ mod tests {
         track.set_key(0., Value::Scalar(42.));
         assert!(copy.paste(&mut cue, 2., None));
         assert_eq!(cue.sample(p, 2.), 35.);
+        let scaled = copy.scaled([1280, 720], [1920, 1080]);
+        assert!(scaled.paste(&mut cue, 3., None));
+        assert_eq!(cue.sample(p, 3.), 52.5);
     }
     #[test]
     fn reversed_keys_keep_the_original_motion_and_can_be_fitted() {

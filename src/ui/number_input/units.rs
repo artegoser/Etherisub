@@ -2,7 +2,10 @@ use crate::model::Property;
 use std::collections::BTreeSet;
 
 /// Fields that share a unit switch. Each axis uses its own frame dimension.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub(in crate::ui) enum Length {
     Position,
     Origin,
@@ -63,14 +66,17 @@ impl FrameUnits<'_> {
                 usize::from(matches!(property, ClipTop | ClipBottom)),
                 true,
             ),
-            Size => self.pixels(Length::Font, 1),
-            Spacing => self.pixels(Length::Spacing, 0),
-            Outline | OutlineX | OutlineY => {
-                self.pixels(Length::Outline, usize::from(property != OutlineX))
+            Size | Spacing | Outline | OutlineX | OutlineY | ShadowX | ShadowY | Blur | Feather => {
+                let group = match property {
+                    Size => Length::Font,
+                    Spacing => Length::Spacing,
+                    ShadowX | ShadowY => Length::Shadow,
+                    Blur => Length::Blur,
+                    Feather => Length::Feather,
+                    _ => Length::Outline,
+                };
+                self.pixels(group, property.pixel_axis().unwrap())
             }
-            ShadowX | ShadowY => self.pixels(Length::Shadow, usize::from(property == ShadowY)),
-            Blur => self.pixels(Length::Blur, 1),
-            Feather => self.pixels(Length::Feather, 1),
             RotationX | RotationY | RotationZ => NumberFormat::fixed("°", 2, 0.25),
             ShearX | ShearY => NumberFormat::fixed("", 2, 0.01),
             p if p.is_percent() => NumberFormat::percent(),

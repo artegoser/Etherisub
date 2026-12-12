@@ -211,16 +211,13 @@ impl Editor {
         }
     }
 
-    fn shift_subtitle_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn shift_subtitle_times(
+        &mut self,
+        step: Option<i8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.finish_cue_list_edit(false, window, cx);
-        let value = self.cue_tools.offset.read(cx).value();
-        let Ok(ms) = value.trim().parse::<f64>() else {
-            self.report(
-                "Enter a timing offset in milliseconds, such as -500 or 500",
-                cx,
-            );
-            return;
-        };
         let ids = match self.cue_tools.scope {
             TimingScope::Selected => self.selected_cue_ids(),
             TimingScope::All => self
@@ -239,12 +236,39 @@ impl Editor {
                 .map(|cue| cue.id)
                 .collect(),
         };
-        match self.document.project.shift_cues(&ids, ms / 1_000.0) {
+        let project = &self.document.project;
+        let delta = if let Some(step) = step {
+            let Some(first) = project
+                .cues
+                .iter()
+                .filter(|c| ids.contains(&c.id))
+                .map(|c| c.start)
+                .min_by(f64::total_cmp)
+            else {
+                self.status("Select cues to shift", cx);
+                return;
+            };
+            let frame = project.frame(first);
+            match step {
+                0 => self.playback.time - first,
+                1 => project.frame_time(frame + 1) - first,
+                _ => project.frame_time(project.effective_frame(first).saturating_sub(1)) - first,
+            }
+        } else {
+            let value = self.cue_tools.offset.read(cx).value();
+            let Ok(ms) = value.trim().parse::<f64>() else {
+                self.report("Enter a timing offset in milliseconds", cx);
+                return;
+            };
+            ms / 1000.
+        };
+        let ms = delta * 1000.;
+        match self.document.project.shift_cues(&ids, delta) {
             Ok(0) => self.status("No cues shifted", cx),
             Ok(count) => {
                 self.note_change(cx);
                 self.sync_inspector(self.playback.time, true, window, cx);
-                self.status(format!("Shifted {count} cues by {ms:+} ms"), cx);
+                self.status(format!("Shifted {count} cues by {ms:+.2} ms"), cx);
             }
             Err(error) => self.report(error, cx),
         }
@@ -259,7 +283,10 @@ impl Editor {
             .project
             .save_style(id, name, self.playback.time)
         {
-            self.report("Choose a name without commas or line breaks", cx);
+            self.report(
+                "Avoid commas, braces, backslashes and control characters in style names",
+                cx,
+            );
             return;
         }
         self.note_change(cx);
@@ -411,7 +438,7 @@ impl Editor {
                             if let Some((name, style)) = item.and_then(|text| {
                                 serde_json::from_str::<(String, CueStyle)>(&text).ok()
                             }) && let Some(new) =
-                                editor.document.project.insert_style_copy(&name, style)
+                                editor.document.project.import_style(&name, style)
                             {
                                 editor.cue_tools.managed_style = Some(new);
                                 editor.note_change(cx);
@@ -422,6 +449,9 @@ impl Editor {
                         cx,
                     )),
             );
+        }
+        if managing {
+            panel = panel.child(self.library_controls(current.clone(), cx));
         }
         if !project.styles.is_empty() {
             panel = panel.child(list);
@@ -533,7 +563,10 @@ impl Editor {
                                 false,
                                 cx.listener(move |editor, _, _, cx| {
                                     if let Some(style) = editor.document.project.styles.get(&copy)
-                                        && let Ok(json) = serde_json::to_string(&(&copy, style))
+                                        && let Ok(json) = serde_json::to_string(&(
+                                            &copy,
+                                            editor.document.project.portable_style(style),
+                                        ))
                                     {
                                         cx.write_to_clipboard(ClipboardItem::new_string(json));
                                         editor.status("Style copied", cx);
@@ -557,6 +590,9 @@ impl Editor {
                         cx,
                     )),
             );
+            if !managing && changed {
+                panel = panel.child(self.style_reset_menu(cx));
+            }
             panel = panel.child(self.style_name_row(Some(rename.clone()), managing, cx));
             if managing {
                 panel = panel.child(self.style_editor(&rename, style, cx));
@@ -565,6 +601,103 @@ impl Editor {
             panel = panel.child(self.style_name_row(None, false, cx));
         }
         panel
+    }
+
+    fn library_controls(&self, current: Option<String>, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let mut row = super::value_field::row();
+        if let Some(name) = current {
+            row = row.child(
+                button(
+                    "save-library",
+                    "Save to library",
+                    false,
+                    cx.listener(move |editor, _, _, cx| {
+                        let project = &editor.document.project;
+                        if let Some(style) = project.styles.get(&name) {
+                            let style = project.portable_style(style);
+                            editor.update_preferences(cx, |s| {
+                                s.library.insert(name.clone(), style);
+                            });
+                        }
+                    }),
+                    cx,
+                )
+                .tooltip("Save or replace this style for other projects"),
+            );
+        }
+        let library = &cx.global::<super::settings::Settings>().library;
+        if !library.is_empty() {
+            for remove in [false, true] {
+                let names = library.keys().cloned().collect::<Vec<_>>();
+                let editor = cx.entity().downgrade();
+                let (id, label) = if remove {
+                    ("forget-style", "Remove…")
+                } else {
+                    ("load-style", "Load…")
+                };
+                row = row.child(
+                    button_base(id, false, p, p.text, cx)
+                        .child(button_label(label, p.text))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for name in &names {
+                                let key = name.clone();
+                                menu = menu.item(menu_item(
+                                    &editor,
+                                    name.clone(),
+                                    move |editor, _, cx| {
+                                        if remove {
+                                            editor.update_preferences(cx, |s| {
+                                                s.library.remove(&key);
+                                            });
+                                        } else if let Some(style) = cx
+                                            .global::<super::settings::Settings>()
+                                            .library
+                                            .get(&key)
+                                            .cloned()
+                                            && let Some(name) =
+                                                editor.document.project.import_style(&key, style)
+                                        {
+                                            editor.cue_tools.managed_style = Some(name);
+                                            editor.note_change(cx);
+                                        }
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                );
+            }
+        }
+        row
+    }
+
+    fn style_reset_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use crate::model::track_tools::StyleField::*;
+        let editor = cx.entity().downgrade();
+        let p = palette(cx);
+        button_base("reset-one-field", false, p, p.text, cx)
+            .child(button_label("Reset one style field…", p.text))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (field, label) in [
+                    (Font, "Font"),
+                    (Bold, "Bold"),
+                    (Italic, "Italic"),
+                    (Underline, "Underline"),
+                    (Strike, "Strikethrough"),
+                    (Alignment, "Alignment"),
+                    (Margins, "Margins"),
+                    (Border, "Border style"),
+                ] {
+                    menu = menu.item(menu_item(&editor, label, move |editor, window, cx| {
+                        let ids = editor.selected_cue_ids();
+                        editor.document.project.reset_style_field(&ids, field);
+                        editor.sync_inspector(editor.playback.time, true, window, cx);
+                        editor.note_change(cx);
+                    }));
+                }
+                menu
+            })
     }
 
     fn style_name_row(
@@ -611,7 +744,7 @@ impl Editor {
                             editor.note_change(cx);
                             editor.focus.focus(window);
                         } else {
-                            editor.report("Enter an unused style name without commas.", cx);
+                            editor.report("Choose an unused name without commas, braces, backslashes or control characters", cx);
                         }
                     }),
                     cx,
@@ -749,6 +882,24 @@ impl Editor {
                             .disabled(self.cue_tools.visible.is_empty()),
                         )
                         .child(scope)
+                        .children(
+                            [
+                                ("prev-frame", "−1f", -1),
+                                ("next-frame", "+1f", 1),
+                                ("to-head", "To playhead", 0),
+                            ]
+                            .map(|(id, label, step)| {
+                                button(
+                                    id,
+                                    label,
+                                    false,
+                                    cx.listener(move |editor, _, window, cx| {
+                                        editor.shift_subtitle_times(Some(step), window, cx);
+                                    }),
+                                    cx,
+                                )
+                            }),
+                        )
                         .child(
                             div()
                                 .w(px(100.0))
@@ -759,7 +910,7 @@ impl Editor {
                             "Shift timing",
                             false,
                             cx.listener(|this, _, window, cx| {
-                                this.shift_subtitle_times(window, cx)
+                                this.shift_subtitle_times(None, window, cx)
                             }),
                             cx,
                         ))

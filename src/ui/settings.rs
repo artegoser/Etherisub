@@ -25,6 +25,8 @@ pub(super) struct Settings {
     custom_themes: Vec<CustomTheme>,
     snap_grid_inset: Option<u8>,
     embedded_fonts_workflow: bool,
+    pub(super) percent: std::collections::BTreeSet<super::number_input::Length>,
+    pub(super) library: std::collections::BTreeMap<String, crate::model::track_tools::CueStyle>,
 }
 
 impl Global for Settings {}
@@ -36,6 +38,8 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             snap_grid_inset: Some(5),
             embedded_fonts_workflow: false,
+            percent: Default::default(),
+            library: Default::default(),
         }
     }
 }
@@ -139,6 +143,23 @@ fn save_settings(path: &Path, settings: &Settings) -> Result<()> {
 }
 
 impl Editor {
+    pub(super) fn update_preferences(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Settings),
+    ) {
+        let mut settings = cx.global::<Settings>().clone();
+        edit(&mut settings);
+        if let Err(error) = settings_path()
+            .context("No settings directory is available")
+            .and_then(|path| save_settings(&path, &settings))
+        {
+            self.report(error, cx);
+        }
+        cx.set_global(settings);
+        cx.notify();
+    }
+
     pub(super) fn open_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window
             && handle

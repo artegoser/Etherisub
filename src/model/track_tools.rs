@@ -54,7 +54,60 @@ pub struct CueStyle {
     pub(super) values: BTreeMap<Property, Value>,
 }
 
+pub(crate) fn valid_style_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && !name.contains([',', '{', '}', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StyleField {
+    Font,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Border,
+    Alignment,
+    Margins,
+}
+
 impl CueStyle {
+    fn reset_field(&self, cue: &mut Cue, field: StyleField) {
+        use StyleField::*;
+        let flags = &mut cue.style_overrides;
+        match field {
+            Font => {
+                cue.font.clone_from(&self.font);
+                flags.font = false;
+            }
+            Border => {
+                cue.layout.border_style = self.border_style;
+                flags.border = false;
+            }
+            Alignment => {
+                cue.layout.alignment = self.alignment;
+                flags.alignment = false;
+            }
+            Margins => {
+                cue.layout.margins = self.margins;
+                flags.margins = false;
+            }
+            _ => {
+                let (i, value) = match field {
+                    Bold => (0, &mut cue.bold),
+                    Italic => (1, &mut cue.italic),
+                    Underline => (2, &mut cue.underline),
+                    Strike => (3, &mut cue.strike),
+                    _ => unreachable!(),
+                };
+                *value = self.emphasis[i];
+                flags.emphasis[i] = false;
+            }
+        }
+    }
+
     pub(crate) fn set_value(&mut self, property: Property, value: Value) {
         self.values.insert(property, value);
     }
@@ -298,7 +351,7 @@ impl Project {
         else {
             return false;
         };
-        if name.is_empty() || name.contains([',', '\n', '\r']) {
+        if !valid_style_name(name) {
             return false;
         }
         let style = CueStyle::from_cue(cue, time);
@@ -346,6 +399,16 @@ impl Project {
         changed
     }
 
+    pub(crate) fn reset_style_field(&mut self, ids: &BTreeSet<u64>, field: StyleField) {
+        for cue in &mut self.cues {
+            if ids.contains(&cue.id)
+                && let Some(style) = cue.style.as_ref().and_then(|n| self.styles.get(n))
+            {
+                style.reset_field(cue, field);
+            }
+        }
+    }
+
     pub fn reset_style_property(&mut self, ids: &BTreeSet<u64>, property: Property) -> bool {
         let mut changed = false;
         for cue in &mut self.cues {
@@ -377,7 +440,7 @@ impl Project {
 
     pub fn insert_style_copy(&mut self, name: &str, style: CueStyle) -> Option<String> {
         let name = name.trim();
-        if name.is_empty() || name.contains([',', '\n', '\r', '{', '}', '\\']) || !style.valid() {
+        if !valid_style_name(name) || !style.valid() {
             return None;
         }
         let mut candidate = name.to_owned();
@@ -392,7 +455,7 @@ impl Project {
 
     pub fn rename_style(&mut self, old: &str, new: &str) -> bool {
         let new = new.trim();
-        if new.is_empty() || self.styles.contains_key(new) || new.contains([',', '\n', '\r']) {
+        if !valid_style_name(new) || self.styles.contains_key(new) {
             return false;
         }
         let Some(style) = self.styles.remove(old) else {
@@ -550,6 +613,31 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_styles_resize_and_reset_fields_individually() {
+        let mut p = Project::default();
+        p.fit_video_canvas([1280, 720]);
+        let id = p.add(0., 2., "x");
+        p.cues[0].set_value(Property::Size, 0., 30.);
+        p.cues[0].layout.margins = Some([10., 10., 10.]);
+        assert!(!p.save_style(id, "unsafe}", 0.));
+        assert!(p.save_style(id, "Body", 0.));
+        let style = p.portable_style(&p.styles["Body"]);
+        let mut q = Project::default();
+        let name = q.import_style("Body", style).unwrap();
+        assert_eq!(q.styles[&name].margins, Some([15.; 3]));
+        assert_eq!(
+            q.styles[&name].value(Property::Size),
+            Some(Value::Scalar(45.))
+        );
+        let ids = BTreeSet::from([q.add(0., 2., "x")]);
+        q.assign_style(&ids, Some(&name));
+        q.cues[0].bold = true;
+        q.cues[0].italic = true;
+        q.reset_style_field(&ids, StyleField::Bold);
+        assert!(!q.cues[0].bold && q.cues[0].italic);
+    }
 
     #[test]
     fn shift_is_atomic_and_keeps_cue_local_animation() {

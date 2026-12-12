@@ -92,37 +92,51 @@ impl Project {
     }
 
     fn convert_track_units(&mut self, units: Units) {
+        self.apply_scale(self.track_scale(units));
+    }
+
+    fn track_scale(&self, units: Units) -> CanvasScale {
         let pixels = self.canvas_size().map(f64::from);
         let border = if self.rendering.scale_outline_and_shadow == Some(false) {
             [1.; 2]
         } else {
             pixels
         };
-        self.apply_scale(CanvasScale {
+        CanvasScale {
             pixels,
             border,
             layout: [1.; 2],
             blur: pixels[1],
             units,
-        });
+        }
     }
 
     fn apply_scale(&mut self, scale: CanvasScale) {
-        let pixels = scale.pixels;
         let canvas = self.canvas_size();
         for cue in &mut self.cues {
             scale.cue(cue, canvas);
         }
         for style in self.styles.values_mut() {
-            if let Some([l, r, v]) = &mut style.margins {
-                *l = scale.scaled(*l, pixels[0]);
-                *r = scale.scaled(*r, pixels[0]);
-                *v = scale.scaled(*v, pixels[1]);
-            }
-            for (&property, value) in &mut style.values {
-                scale.property(property, value, true);
-            }
+            scale.style(style);
         }
+    }
+
+    pub(crate) fn portable_style(
+        &self,
+        style: &super::track_tools::CueStyle,
+    ) -> super::track_tools::CueStyle {
+        let mut style = style.clone();
+        self.track_scale(Units::Normalize).style(&mut style);
+        style
+    }
+
+    pub(crate) fn import_style(
+        &mut self,
+        name: &str,
+        mut style: super::track_tools::CueStyle,
+    ) -> Option<String> {
+        self.track_scale(Units::Expand).style(&mut style);
+        self.insert_style_copy(name, style)
     }
 }
 
@@ -158,6 +172,17 @@ struct CanvasScale {
 }
 
 impl CanvasScale {
+    fn style(&self, style: &mut super::track_tools::CueStyle) {
+        if let Some([l, r, v]) = &mut style.margins {
+            *l = self.scaled(*l, self.pixels[0]);
+            *r = self.scaled(*r, self.pixels[0]);
+            *v = self.scaled(*v, self.pixels[1]);
+        }
+        for (&property, value) in &mut style.values {
+            self.property(property, value, true);
+        }
+    }
+
     fn scaled(&self, n: f64, factor: f64) -> f64 {
         if self.units == Units::Normalize {
             n / factor

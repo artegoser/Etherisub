@@ -178,6 +178,48 @@ impl Property {
         }
     }
 
+    pub(crate) fn slider_bounds(self, canvas: [u32; 2], value: f64) -> Option<(f64, f64)> {
+        let (mut lo, mut hi): (f64, f64) = match self {
+            Property::Opacity
+            | Property::FillOpacity
+            | Property::ShadowOpacity
+            | Property::SecondaryOpacity
+            | Property::StrokeOpacity => (0.0, 1.0),
+            Property::Size => (1., 160.),
+            Property::OutlineX | Property::OutlineY => (0., 20.),
+            Property::ShearX | Property::ShearY => (-2., 2.),
+            Property::X
+            | Property::Y
+            | Property::OriginX
+            | Property::OriginY
+            | Property::ClipLeft
+            | Property::ClipTop
+            | Property::ClipRight
+            | Property::ClipBottom => (0., 1.),
+            Property::Width => (0.01, 1.),
+            Property::ScaleX | Property::ScaleY => (0.0, 2.0),
+            Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
+            Property::Feather => (0., 100.),
+            Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
+            Property::Spacing | Property::ShadowX | Property::ShadowY => (-30.0, 30.0),
+            _ => return None,
+        };
+        if let Some(axis) = self.pixel_axis() {
+            let factor = f64::from(canvas[axis]) / f64::from(DEFAULT_CANVAS[axis]);
+            lo *= factor;
+            hi *= factor;
+        }
+        let (min, max) = self.limits();
+        let width = (hi - lo) * 0.15;
+        if lo > min {
+            lo = lo.min(value - width).max(min);
+        }
+        if hi < max {
+            hi = hi.max(value + width).min(max);
+        }
+        Some((lo.min(value), hi.max(value)))
+    }
+
     pub fn limits(self) -> (f64, f64) {
         match self {
             Self::X
@@ -194,15 +236,14 @@ impl Property {
             | Self::StrokeOpacity
             | Self::ShadowOpacity => (0.0, 1.0),
             Self::Width => (0.01, 1.0),
-            Self::Size => (1.0, 2000.0),
-            Self::Feather => (0., 2000.),
+            Self::Size => (0.01, 32768.0),
+            Self::Feather => (0., 32768.),
             Self::ScaleX | Self::ScaleY => (0.0, 20.0),
             Self::RotationX | Self::RotationY | Self::RotationZ => (-36000.0, 36000.0),
             Self::ShearX | Self::ShearY => (-20.0, 20.0),
-            Self::ShadowX | Self::ShadowY | Self::Spacing => (-500.0, 500.0),
-            Self::Outline | Self::OutlineX | Self::OutlineY | Self::Blur | Self::EdgeBlur => {
-                (0.0, 200.0)
-            }
+            Self::ShadowX | Self::ShadowY | Self::Spacing => (-32768., 32768.),
+            Self::Outline | Self::OutlineX | Self::OutlineY | Self::Blur => (0., 32768.),
+            Self::EdgeBlur => (0., 200.),
             _ => (0.0, 1.0),
         }
     }
@@ -1062,7 +1103,7 @@ impl Project {
         );
         for (name, style) in &self.styles {
             ensure!(
-                !name.trim().is_empty() && !name.contains([',', '\n', '\r']) && style.valid(),
+                track_tools::valid_style_name(name) && style.valid(),
                 "Invalid style {name}"
             );
         }

@@ -23,9 +23,13 @@
 
 Position and size fields start in video pixels, independent of preview zoom. Click the unit to switch between `px` and `%` for related fields, or type either unit directly. For example, on a 1920 × 1080 video, `50%` for X is `960px` and `5%` for font size is `54px`. Drag the inspector unit to adjust a value and hold Shift for fine changes.
 
-Without video, these fields use the project canvas, which defaults to 1920 × 1080. Unit choices last for the editing session. Switching units leaves the subtitle data and keys unchanged.
+Without video, these fields use the project canvas, which defaults to 1920 × 1080. Unit choices are saved in editor settings. Switching units leaves the subtitle data and keys unchanged.
 
 ## Portable subtitles
+
+The timeline preserves authored seconds, including edits between video frames. Drag clips and keys to move by frames. Nearby clip edges, the playhead, other keys and timeline markers attract the pointer in that order. Hold Shift during a drag to bypass snapping to those targets. Use **Edit → Toggle marker at playhead** to add or remove a marker. **Edit → Quantize selected cues to frames** and **Quantize project to frames** explicitly align stored times. The editor cancels the command if the frame grid cannot fit the keys.
+
+In the style manager, **Save to library** makes a style available in other projects. **Load** creates a local copy with distances scaled to the current canvas. Use **Reset one style field** to restore a single cue override.
 
 An `.ether` project wraps an editable `.eths` track with the media path, playhead, frame rate and optional editor canvas. The standalone track includes styles, embedded fonts, timings, animation and vector artwork. To use it in a player without ETHS support, export ASS.
 

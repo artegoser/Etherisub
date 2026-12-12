@@ -120,6 +120,7 @@ pub(super) struct HorizontalDrag {
     initial: f64,
     cue: Option<u64>,
     update: DragUpdate,
+    pub(super) slider: Option<(Property, (f64, f64))>,
     karaoke_view: Option<(f64, f64)>,
 }
 impl Editor {
@@ -141,6 +142,7 @@ impl Editor {
             initial,
             cue: self.selected,
             update: std::rc::Rc::new(update),
+            slider: None,
             karaoke_view: None,
         });
         window.prevent_default();
