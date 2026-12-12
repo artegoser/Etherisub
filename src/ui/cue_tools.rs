@@ -56,6 +56,7 @@ pub(super) struct CueTools {
     creating_for: Option<u64>,
     pub(super) style_scroll: ScrollHandle,
     style_thumb: ScrollThumb,
+    revealed_style: std::cell::Cell<Option<(bool, usize)>>,
     pub(super) managing_styles: bool,
 }
 
@@ -77,6 +78,7 @@ impl CueTools {
             creating_for: None,
             style_scroll: ScrollHandle::new(),
             style_thumb: ScrollThumb::default(),
+            revealed_style: Default::default(),
             managing_styles: false,
             style_name: cx.new(|cx| InputState::new(window, cx).placeholder("Style name")),
         }
@@ -101,6 +103,7 @@ impl CueTools {
         self.editing_from = None;
         self.creating_for = None;
         self.style_scroll.set_offset(Point::default());
+        self.revealed_style.set(None);
         self.managing_styles = false;
         self.speaker = None;
         self.layer = None;
@@ -341,6 +344,7 @@ impl Editor {
         self.cue_tools.managing_styles = true;
         self.cue_tools.creating_for = None;
         self.cue_tools.editing_from = Some(origin);
+        self.cue_tools.revealed_style.set(None);
         self.subtitle_settings_scroll.set_offset(Point::default());
         cx.notify();
     }
@@ -378,6 +382,17 @@ impl Editor {
             cue.and_then(|c| c.style.clone())
         };
         let scroll = &self.cue_tools.style_scroll;
+        // Reveal a newly selected or reordered row once. Redraws while the user
+        // scrolls through other styles must leave the list alone.
+        let active_row = current
+            .as_ref()
+            .and_then(|current| project.styles.keys().position(|name| name == current))
+            .map(|index| (managing, index));
+        if self.cue_tools.revealed_style.replace(active_row) != active_row
+            && let Some((_, index)) = active_row
+        {
+            scroll.scroll_to_item(index);
+        }
         let list = div()
             .relative()
             .flex_none()
@@ -553,16 +568,42 @@ impl Editor {
                     let update = name.clone();
                     let reset = name.clone();
                     let n = counts.get(name).copied().unwrap_or_default();
-                    panel=panel.child(div().flex().flex_col().gap(px(6.)).p(px(8.)).rounded(px(6.)).bg(rgb(p.field))
-                        .child(super::value_field::label("This cue has local changes",cx))
-                        .child(super::value_field::row().flex_wrap()
-                            .child(form_button("update-shared","device-floppy","Update style").primary()
-                                .tooltip(format!("Use this cue’s appearance at the playhead for {n} linked cues"))
-                                .on_click(cx.listener(move|editor,_,window,cx| editor.save_current_style(&update,window,cx))))
-                            .child(form_button("reset-shared","repeat","Reset")
-                                .tooltip("Restore style and keep animated tracks")
-                                .on_click(cx.listener(move |editor,_,window,cx|editor.apply_shared_style(Some(&reset),window,cx))))
-                            .child(self.style_reset_menu(cx))));
+                    let publish = form_button("update-shared", "device-floppy", "Update style")
+                        .primary()
+                        .tooltip("Use this cue’s appearance at the playhead for the shared style")
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.save_current_style(&update, window, cx);
+                        }));
+                    let restore = form_button("reset-shared", "repeat", "Reset")
+                        .tooltip("Restore style and keep animated tracks")
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.apply_shared_style(Some(&reset), window, cx);
+                        }));
+                    let linked = if n == 1 {
+                        "1 linked cue".to_owned()
+                    } else {
+                        format!("{n} linked cues")
+                    };
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .p(px(8.))
+                            .rounded(px(6.))
+                            .bg(rgb(p.field))
+                            .child(super::value_field::label(
+                                format!("Local changes · Updating affects {linked}"),
+                                cx,
+                            ))
+                            .child(
+                                super::value_field::row()
+                                    .flex_wrap()
+                                    .child(publish)
+                                    .child(restore)
+                                    .child(self.style_reset_menu(cx)),
+                            ),
+                    );
                 } else {
                     panel = panel.child(
                         div()
