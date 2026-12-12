@@ -484,7 +484,6 @@ fn write_timed_text(
             || !cue.font.is_empty()
             || cue.tracks.iter().any(|(&property, track)| {
                 !track.keys.is_empty()
-                    || track.offset != 0.0
                     || ((!web || !matches!(property, Property::X | Property::Y | Property::Width))
                         && track.value != property.default_value())
             })

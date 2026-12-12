@@ -236,7 +236,7 @@ fn convert_cues(
                     if !leading && let Some(delta) = ass::number(value) {
                         let size =
                             ass::active_track(cue, Property::Size, &changes, &project.styles);
-                        let base = size.translate(size.sample(0.), false).scalar();
+                        let base = size.sample(0.).scalar();
                         changes.push(Change::Property {
                             property: Property::Size,
                             value: crate::model::Value::Scalar(

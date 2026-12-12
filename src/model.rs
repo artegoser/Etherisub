@@ -405,7 +405,6 @@ pub struct Keyframe {
 #[serde(try_from = "document::StoredTrack", into = "document::StoredTrack")]
 pub struct Track {
     pub value: Value,
-    pub offset: f64,
     pub keys: Vec<Keyframe>,
 }
 
@@ -427,17 +426,6 @@ impl Track {
             }
             (Some(key), None) | (None, Some(key)) => key.value,
             (None, None) => self.value,
-        }
-    }
-
-    pub fn translate(&self, value: Value, undo: bool) -> Value {
-        match value {
-            Value::Scalar(value) => Value::Scalar(if undo {
-                value - self.offset
-            } else {
-                value + self.offset
-            }),
-            color => color,
         }
     }
 
@@ -466,7 +454,6 @@ impl Track {
     }
 
     pub(crate) fn edit(&mut self, at: f64, value: Value) {
-        let value = self.translate(value, true);
         if self.keys.is_empty() {
             self.value = value;
         } else {
@@ -825,7 +812,6 @@ impl Cue {
     pub fn track_mut(&mut self, property: Property) -> &mut Track {
         self.tracks.entry(property).or_insert_with(|| Track {
             value: property.default_value(),
-            offset: 0.0,
             keys: Vec::new(),
         })
     }
@@ -833,7 +819,7 @@ impl Cue {
     pub fn value(&self, property: Property, time: f64) -> Value {
         self.tracks.get(&property).map_or_else(
             || property.default_value(),
-            |track| track.translate(track.sample(self.local(time)), false),
+            |track| track.sample(self.local(time)),
         )
     }
 
@@ -862,7 +848,7 @@ impl Cue {
         };
         let track = self.track_mut(property);
         if track.keys.is_empty() {
-            track.set_key(local, track.translate(value, true))
+            track.set_key(local, value)
         } else {
             track.insert_sample(local)
         }
@@ -1142,11 +1128,8 @@ impl Project {
             ) {
                 ensure!(
                     property.valid(track.value)
-                        && track.offset.is_finite()
-                        && (!track.keys.is_empty()
-                            || property.in_bounds(track.translate(track.value, false)))
-                        && (!property.is_color() || track.offset == 0.0),
-                    "Invalid track value or offset for cue {}",
+                        && (!track.keys.is_empty() || property.in_bounds(track.value)),
+                    "Invalid track value for cue {}",
                     cue.id
                 );
                 let mut previous = -1.0;
@@ -1221,7 +1204,6 @@ mod tests {
     fn evaluates_bezier_by_time_and_retains_value_when_last_key_is_removed() {
         let mut track = Track {
             value: Value::Scalar(0.0),
-            offset: 0.0,
             keys: Vec::new(),
         };
         track.set_key(3.0, Value::Scalar(100.0));
@@ -1292,7 +1274,6 @@ mod tests {
         cue.set_value(property, 2.5, 0.75);
         assert_eq!(cue.sample(property, 0.5), 0.2);
         assert_eq!(cue.sample(property, 2.5), 0.75);
-        assert_eq!(cue.tracks[&property].offset, 0.0);
         assert_eq!(cue.tracks[&property].keys.len(), 2);
     }
 

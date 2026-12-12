@@ -130,16 +130,9 @@ pub(super) enum StoredTrack {
 }
 
 impl From<Track> for StoredTrack {
-    fn from(mut track: Track) -> Self {
+    fn from(track: Track) -> Self {
         if track.keys.is_empty() {
-            return Self::Constant {
-                value: track.translate(track.value, false),
-            };
-        }
-        for key in &mut track.keys {
-            if let Value::Scalar(value) = &mut key.value {
-                *value += track.offset;
-            }
+            return Self::Constant { value: track.value };
         }
         Self::Animated { keys: track.keys }
     }
@@ -154,11 +147,7 @@ impl TryFrom<StoredTrack> for Track {
                 (keys.first().ok_or("Missing keyframes")?.value, keys)
             }
         };
-        Ok(Self {
-            value,
-            keys,
-            offset: 0.,
-        })
+        Ok(Self { value, keys })
     }
 }
 

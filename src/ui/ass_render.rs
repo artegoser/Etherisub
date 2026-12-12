@@ -872,7 +872,6 @@ fn hide_pick_context(cue: &mut Cue) {
         Property::Opacity,
         Track {
             value: transparent,
-            offset: 0.0,
             keys: Vec::new(),
         },
     );

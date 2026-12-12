@@ -19,8 +19,7 @@ pub(super) enum CopiedKey {
 
 impl CopiedKey {
     fn value(p: Property, t: &Track, index: usize) -> Option<Self> {
-        let mut key = t.keys.get(index)?.clone();
-        key.value = t.translate(key.value, false);
+        let key = t.keys.get(index)?.clone();
         Some(Self::Value(p, key))
     }
 
@@ -50,7 +49,7 @@ impl CopiedKey {
                         cue.track_mut(*property)
                     }
                 };
-                let i = track.set_key(at, track.translate(key.value, true));
+                let i = track.set_key(at, key.value);
                 track.keys[i].curve = key.curve;
             }
             Self::Path(key) => {
@@ -460,14 +459,13 @@ mod tests {
     use super::*;
     use crate::model::Value;
     #[test]
-    fn copied_keys_use_the_visible_value_on_tracks_with_different_offsets() {
+    fn copied_keys_keep_the_value_from_the_time_of_copy() {
         let mut cue = Cue::new(1, 0., 4., "text");
         let p = Property::Size;
         let track = cue.track_mut(p);
-        track.offset = 5.;
-        track.set_key(0., Value::Scalar(30.));
+        track.set_key(0., Value::Scalar(35.));
         let copy = CopiedKey::value(p, track, 0).unwrap();
-        track.offset = -4.;
+        track.set_key(0., Value::Scalar(42.));
         assert!(copy.paste(&mut cue, 2., None));
         assert_eq!(cue.sample(p, 2.), 35.);
     }

@@ -46,7 +46,7 @@ impl MotionDrag {
                         continue;
                     }
                     let track = cue.track_mut(p);
-                    let value = Value::Scalar(value - track.offset);
+                    let value = Value::Scalar(value);
                     if let Some(key) = track.key_at(local) {
                         track.keys[key].value = value;
                     } else {
@@ -67,12 +67,11 @@ impl MotionDrag {
                     let a = track.keys[j].value.scalar();
                     let curve = &mut track.keys[j].curve;
                     let side = usize::from(incoming);
-                    let target = value - track.offset;
-                    if (curve.control_values(a, b)[side] - target).abs() < 1e-8 {
+                    if (curve.control_values(a, b)[side] - value).abs() < 1e-8 {
                         continue;
                     }
                     curve.anchor_handles(a, b);
-                    let delta = target - [a, b][side];
+                    let delta = value - [a, b][side];
                     curve.tangents.as_mut().unwrap()[side] = delta;
                     if mirror
                         && let Some(other) = if incoming {
@@ -149,10 +148,7 @@ impl MotionPath {
                 if (b.at - end).abs() > 1e-5 || a.curve.hold {
                     return None;
                 }
-                let controls = a
-                    .curve
-                    .control_values(a.value.scalar(), b.value.scalar())
-                    .map(|v| v + t.offset);
+                let controls = a.curve.control_values(a.value.scalar(), b.value.scalar());
                 Some((i, [a.curve.out[0], a.curve.incoming[0]], controls))
             };
             if let [Some((x, tx, u)), Some((y, ty, v))] = AXES.map(segment)

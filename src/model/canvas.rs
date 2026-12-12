@@ -267,7 +267,6 @@ impl Track {
             }
         };
         scale(&mut self.value);
-        self.offset *= factor;
         for key in &mut self.keys {
             scale(&mut key.value);
             if let Some(tangents) = &mut key.curve.tangents {

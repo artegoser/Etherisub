@@ -113,16 +113,13 @@ impl<'a> Run<'a> {
         super::Track {
             value: self.value(property, time),
             keys: vec![],
-            offset: 0.,
         }
     }
 
     pub fn value(self, property: Property, time: f64) -> Value {
         match self.explicit(Attribute::Property(property)) {
             Some(Change::Property { value, .. }) => *value,
-            Some(Change::Animated { track, .. }) => {
-                track.translate(track.sample(self.cue.local(time)), false)
-            }
+            Some(Change::Animated { track, .. }) => track.sample(self.cue.local(time)),
             _ => match self.style {
                 Some(style) => style
                     .value(property)

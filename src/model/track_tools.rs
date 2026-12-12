@@ -104,9 +104,7 @@ impl CueStyle {
     }
 
     pub(crate) fn inherited(&self, property: Property, track: &Track) -> bool {
-        track.keys.is_empty()
-            && track.offset == 0.0
-            && self.values.get(&property) == Some(&track.value)
+        track.keys.is_empty() && self.values.get(&property) == Some(&track.value)
     }
 
     fn update_linked(&self, previous: &Self, cue: &mut Cue) {
@@ -179,7 +177,6 @@ impl CueStyle {
                     property,
                     Track {
                         value,
-                        offset: 0.0,
                         keys: Vec::new(),
                     },
                 );
@@ -312,9 +309,8 @@ impl Project {
             changed |= cue.style_overrides.remove(&property);
             if let Some(&value) = style.values.get(&property) {
                 let t = cue.track_mut(property);
-                changed |= t.value != value || t.offset != 0.;
+                changed |= t.value != value;
                 t.value = value;
-                t.offset = 0.;
             } else {
                 changed |= cue.tracks.remove(&property).is_some();
             }

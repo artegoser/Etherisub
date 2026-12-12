@@ -571,7 +571,6 @@ pub(super) fn active_track(
     let constant = |value| Track {
         value,
         keys: Vec::new(),
-        offset: 0.,
     };
     let base = || {
         cue.tracks
@@ -669,10 +668,9 @@ pub(super) fn transform_tracks(
         if properties.is_empty() {
             note(warnings, "An unsupported ASS transform target was omitted");
         }
-        for (property, value) in properties {
+        for (property, target) in properties {
             let mut track = active_track(cue, property, inline, styles);
             let from = track.sample(start);
-            let target = track.translate(value, true);
             if track.keys.last().is_some_and(|k| k.at > start) {
                 let composed =
                     animation::compose_transform(track, property, start, end, power, target);
@@ -1580,9 +1578,9 @@ fn ass_body(
     ]
     .into_iter()
     .any(|property| {
-        cue.tracks.get(&property).is_some_and(|track| {
-            !track.keys.is_empty() || track.value != Value::Scalar(0.0) || track.offset != 0.0
-        })
+        cue.tracks
+            .get(&property)
+            .is_some_and(|track| !track.keys.is_empty() || track.value != Value::Scalar(0.0))
     });
     let mut karaoke_cursor = 0_i64;
     let elapsed = (sample.unwrap_or_default() * 100.0).round() as i64;

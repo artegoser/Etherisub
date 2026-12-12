@@ -110,12 +110,7 @@ pub(super) fn compose_transform(
 
 // For a quadratic with endpoints A, B and control C, blending A→P
 // towards B with the same clock is exact when P = 2C - B.
-fn quadratic_target(
-    property: Property,
-    track: &Track,
-    a: &Keyframe,
-    b: &Keyframe,
-) -> Option<Value> {
+fn quadratic_target(property: Property, a: &Keyframe, b: &Keyframe) -> Option<Value> {
     if !matches!(
         property,
         Property::Size
@@ -134,7 +129,7 @@ fn quadratic_target(
     }
     let (left, right) = (a.value.scalar(), b.value.scalar());
     let [u, v] = a.curve.control_values(left, right);
-    let target = 3. * u - left - right + track.offset;
+    let target = 3. * u - left - right;
     (close(3. * u - left, 3. * v - right) && property.clamp(target) == target)
         .then_some(Value::Scalar(target))
 }
@@ -151,13 +146,9 @@ fn interval(a: &Keyframe, b: &Keyframe) -> Option<[u64; 2]> {
     (times[0] < times[1]).then_some(times)
 }
 
-fn value(track: &Track, key: &Keyframe) -> Value {
-    track.translate(key.value, false)
-}
-
 fn fade(track: &Track, duration: f64) -> Option<String> {
     let keys = track.keys.as_slice();
-    let opacity = |key| value(track, key).scalar();
+    let opacity = |key: &Keyframe| key.value.scalar();
     let (a, b, c, d) = match keys {
         [a, b] if opacity(a) > opacity(b) => (a, a, a, b),
         [a, b] => (a, b, b, b),
@@ -193,15 +184,8 @@ pub(super) fn inline_supported(track: &Track) -> bool {
 }
 
 pub(super) fn write_inline(property: Property, track: &Track, out: &mut String) {
-    let write_value = |v, out: &mut String| {
-        markup::write(
-            &Change::Property {
-                property,
-                value: track.translate(v, false),
-            },
-            out,
-        )
-    };
+    let write_value =
+        |v, out: &mut String| markup::write(&Change::Property { property, value: v }, out);
     write_value(track.sample(0.0), out);
     for pair in track.keys.windows(2) {
         if let Some(times) = interval(&pair[0], &pair[1]) {
@@ -245,16 +229,16 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                     property,
                     X | Y | ClipLeft | ClipTop | ClipRight | ClipBottom
                 ))
-                || matches!(value(track,key), Value::Scalar(v) if property.clamp(v) != v)
+                || matches!(key.value, Value::Scalar(v) if property.clamp(v) != v)
         }) {
             return None;
         }
         for pair in track.keys.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
             let Some(exponent) = power(a, b) else {
-                let first = quadratic_target(property, track, a, b)?;
+                let first = quadratic_target(property, a, b)?;
                 let times = interval(a, b)?;
-                for (order, value) in [(0, first), (1, value(track, b))] {
+                for (order, value) in [(0, first), (1, b.value)] {
                     targets
                         .entry((times, 1, order))
                         .or_default()
@@ -292,7 +276,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                     return None;
                 }
                 _ => {
-                    let mut target = value(track, b);
+                    let mut target = b.value;
                     if matches!(
                         property,
                         FillOpacity | SecondaryOpacity | StrokeOpacity | ShadowOpacity
@@ -654,13 +638,12 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
     }
 
     #[test]
-    fn transition_segments_include_track_offsets_and_color_targets() {
+    fn transition_segments_include_size_and_color_targets() {
         let mut project = Project::default();
         project.add(0.0, 2.0, "Color");
         let cue = &mut project.cues[0];
         let size = cue.track_mut(Property::Size);
-        size.offset = 5.0;
-        for (at, v) in [(0.0, 20.0), (1.0, 30.0), (2.0, 20.0)] {
+        for (at, v) in [(0.0, 25.0), (1.0, 35.0), (2.0, 25.0)] {
             size.set_key(at, Value::Scalar(v));
         }
         cue.key_property(Property::FillColor, cue.start);

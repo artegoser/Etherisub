@@ -689,7 +689,6 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
                     Value::Scalar(cue.sample(property, time))
                 };
                 track.keys.clear();
-                track.offset = 0.0;
             }
             snapshot
         })

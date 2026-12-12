@@ -166,8 +166,7 @@ impl Editable<'_> {
             Self::Values(p, track) => {
                 track.keys[index].at = time;
                 if !p.is_color() {
-                    let display = p.clamp(value + track.offset);
-                    track.set_key_value(index, Value::Scalar(display - track.offset));
+                    track.set_key_value(index, Value::Scalar(p.clamp(value)));
                 }
             }
             Self::Geometry(path) => path.retime_key(index, time),
@@ -557,8 +556,7 @@ mod tests {
         track.set_key(0., Value::Scalar(10.));
         track.set_key(2., Value::Scalar(30.));
         let original = track.clone();
-        let mut inline = original.clone();
-        inline.offset = 5.;
+        let inline = original.clone();
         cue.layout.formatting.push(FormatChange {
             character: 1,
             changes: vec![Change::Animated {

@@ -536,7 +536,7 @@ impl Controls {
                 },
             ));
         }
-        let value = track.translate(key.value, false);
+        let value = key.value;
         if property.is_color() {
             let [r, g, b] = value.rgb();
             form.child(EffectColor {
@@ -561,7 +561,7 @@ impl Controls {
                     if index >= track.keys.len() {
                         return false;
                     }
-                    track.set_key_value(index, track.translate(Value::Scalar(v / scale), true));
+                    track.set_key_value(index, Value::Scalar(v / scale));
                     true
                 },
             ))

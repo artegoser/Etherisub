@@ -103,7 +103,7 @@ impl Change {
         };
         Some(Self::Property {
             property: *property,
-            value: track.translate(track.sample(local), false),
+            value: track.sample(local),
         })
     }
 }
