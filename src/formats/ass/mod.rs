@@ -1322,6 +1322,34 @@ fn event_timecode(time: f64, preview: bool, start: bool) -> String {
     timecode(event_centiseconds(time, preview, start) / 100.0, '.', 2)
 }
 
+/// Return the source presentation time and the next distinct ASS timestamp.
+fn sample_interval(project: &Project, at: u64, end: u64) -> (f64, u64) {
+    let starts = project.frames.starts();
+    let seconds = at as f64 / 100.;
+    if !starts.is_empty() {
+        let cs = |t: f64| (t * 100.).round() as u64;
+        let next = starts.partition_point(|&t| cs(t) <= at);
+        let sample = next
+            .checked_sub(1)
+            .map(|i| starts[i])
+            .filter(|&t| cs(t) == at)
+            .unwrap_or(seconds);
+        if let Some(&next) = starts.get(next) {
+            return (sample, cs(next).min(end));
+        }
+        let boundary = cs(project.frame_time(starts.len() as u64));
+        if boundary > at {
+            return (sample, boundary.min(end));
+        }
+    }
+    let fps = project.fps.min(100.);
+    let frame = (seconds * fps).round() + 1.;
+    (
+        seconds,
+        ((frame / fps * 100.).round() as u64).clamp(at + 1, end),
+    )
+}
+
 fn encode_cue(
     project: &Project,
     cue: &Cue,
@@ -1433,7 +1461,11 @@ fn encode_cue(
     if dynamic {
         note(
             warnings,
-            "ASS animation was sampled at the project frame rate",
+            if project.frames.starts().is_empty() {
+                "ASS animation was sampled at the project frame rate"
+            } else {
+                "ASS animation was sampled at video presentation times"
+            },
         );
         ensure!(
             end - start <= 8_640_000,
@@ -1441,14 +1473,12 @@ fn encode_cue(
         );
     }
     while at < end {
-        let sample = (at as f64 / 100.0).max(cue.start);
-        let next = if dynamic {
-            let fps = project.fps.min(100.0);
-            let frame = (at as f64 / 100.0 * fps).round() + 1.0;
-            ((frame / fps * 100.0).round() as u64).clamp(at + 1, end)
+        let (sample, next) = if dynamic {
+            sample_interval(project, at, end)
         } else {
-            end
+            (at as f64 / 100., end)
         };
+        let sample = sample.max(cue.start).min(cue.end);
         let value = |property| cue.sample(property, sample);
         let mut colors = String::new();
         use std::fmt::Write as _;
@@ -1893,6 +1923,19 @@ pub(super) fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vfr_sampling_uses_actual_times_and_advances_through_collisions() {
+        let mut p = crate::model::Project::default();
+        p.apply_frame_grid(crate::model::FrameGrid::new(
+            vec![0., 0.021, 0.023, 0.1151],
+            0.2,
+            24.,
+        ));
+        assert_eq!(super::sample_interval(&p, 0, 20), (0., 2));
+        assert_eq!(super::sample_interval(&p, 2, 20), (0.023, 12));
+        assert_eq!(super::sample_interval(&p, 12, 20), (0.1151, 20));
+    }
+
     use super::*;
     use crate::model::formatting::FormatChange;
 

@@ -146,20 +146,60 @@ const FLAGS: [Emphasis; 4] = [
     Emphasis::Strike,
 ];
 
+/// Authored word ranges, independent of style boundaries inside each word.
+pub(super) fn word_ranges(cue: &Cue) -> impl Iterator<Item = (usize, usize, f64, f64)> + '_ {
+    let length = cue.text.chars().count();
+    let mut markers = cue
+        .layout
+        .formatting
+        .iter()
+        .flat_map(|b| {
+            b.changes.iter().filter_map(move |change| match change {
+                Change::Highlight { start, end, .. } => Some((b.character, Some((*start, *end)))),
+                Change::Inherit(crate::model::document::Attribute::Highlight) => {
+                    Some((b.character, None))
+                }
+                _ => None,
+            })
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let (at, timing) = markers.next()?;
+            if let Some((start, end)) = timing {
+                return Some((at, markers.peek().map_or(length, |m| m.0), start, end));
+            }
+        }
+    })
+}
+
 pub(super) fn apply_words(cue: &mut Cue, starts: &[(usize, f64)]) {
     let length = cue.text.chars().count();
+    let mut highlighted = false;
     for (i, &(character, start)) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).map_or(cue.end - cue.start, |x| x.1);
-        if character < length && end > start {
-            cue.layout.formatting.push(FormatChange {
-                character,
-                changes: vec![Change::Highlight {
-                    mode: Highlight::Sweep,
-                    start,
-                    end,
-                }],
-            });
+        let (next, end) = starts
+            .get(i + 1)
+            .copied()
+            .unwrap_or((length, cue.end - cue.start));
+        if character >= next {
+            continue;
         }
+        let change = if end > start {
+            highlighted = true;
+            Change::Highlight {
+                mode: Highlight::Sweep,
+                start,
+                end,
+            }
+        } else if std::mem::take(&mut highlighted) {
+            Change::Inherit(crate::model::document::Attribute::Highlight)
+        } else {
+            continue;
+        };
+        cue.layout.formatting.push(FormatChange {
+            character,
+            changes: vec![change],
+        });
     }
     cue.layout.formatting.sort_by_key(|b| b.character);
 }
@@ -168,6 +208,9 @@ fn parse_markup(cue: &mut Cue, mut text: &str, web: bool, warnings: &mut Vec<&'s
     let mut open: [Vec<usize>; 4] = Default::default();
     let mut ranges = Vec::new();
     let mut words = Vec::new();
+    let mut spans = Vec::new();
+    let mut open_word = None;
+    let mut clock = 0.;
     while let Some((before, rest)) = text.split_once('<') {
         cue.text.push_str(&unescape(before));
         let Some((tag, after)) = rest.split_once('>') else {
@@ -189,12 +232,20 @@ fn parse_markup(cue: &mut Cue, mut text: &str, web: bool, warnings: &mut Vec<&'s
             cue.text.push('\n');
         } else if web && tag.starts_with("v ") {
             cue.layout.actor = unescape(&tag[2..]);
+        } else if web && tag == "c.karaoke" {
+            open_word = Some((cue.text.chars().count(), clock));
+        } else if web
+            && tag == "/c"
+            && let Some((from, start)) = open_word.take()
+        {
+            spans.push((from, cue.text.chars().count(), start));
         } else if web && tag == "/v" {
         } else if web
             && tag.contains(':')
             && let Some(at) = parse_time(tag)
         {
             let t = cue.local(at);
+            clock = t;
             let at = cue.text.chars().count();
             if t > 0. && at > 0 && words.is_empty() {
                 words.push((0, 0.));
@@ -227,6 +278,25 @@ fn parse_markup(cue: &mut Cue, mut text: &str, web: bool, warnings: &mut Vec<&'s
             }
         } else if !range.is_empty() {
             FLAGS[i].set(cue, range, true);
+        }
+    }
+    if !spans.is_empty() {
+        let times = std::mem::take(&mut words);
+        let length = cue.text.chars().count();
+        let mut spans = spans.into_iter().peekable();
+        while let Some((start, end, from)) = spans.next() {
+            let to = times
+                .iter()
+                .find(|&&(at, t)| at >= end && t > from)
+                .map_or(cue.end - cue.start, |x| x.1);
+            if start < end && to > from {
+                words.push((start, from));
+                words.push((end, to));
+                let until = spans.peek().map_or(length, |x| x.0);
+                if until > end {
+                    words.push((until, to));
+                }
+            }
         }
     }
     apply_words(cue, &words);
@@ -277,6 +347,9 @@ fn markup(project: &Project, cue: &Cue, web: bool, warnings: &mut Vec<&'static s
     }
     let mut open = Vec::new();
     let mut last_time = (cue.start * 1000.).round();
+    let mut words = word_ranges(cue).peekable();
+    let mut active = None;
+    let mut character = 0;
     for (part, run, timing) in runs(project, cue) {
         let enabled: Vec<_> = FLAGS
             .iter()
@@ -292,22 +365,37 @@ fn markup(project: &Project, cue: &Cue, web: bool, warnings: &mut Vec<&'static s
                 Some(TAGS[i])
             })
             .collect();
+        let boundary = web && (timing.is_some() || active.is_some_and(|(to, _)| to == character));
         let common = open
             .iter()
             .zip(&enabled)
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| !boundary && a == b)
             .count();
         for tag in open.drain(common..).rev() {
             let _ = write!(text, "</{tag}>");
         }
-        if web && let Some((start, _)) = timing {
-            let time = cue.start + start;
+        let mut timestamp = |time: f64, text: &mut String| {
+            let time = cue.start + time;
             let ms = (time * 1000.).round();
             if ms > last_time && ms < (cue.end * 1000.).round() {
                 let _ = write!(text, "<{}>", timecode(time, '.', 3));
                 last_time = ms;
             }
+        };
+        if boundary {
+            if let Some((_, end)) = active.take() {
+                text.push_str("</c>");
+                timestamp(end, &mut text);
+            }
+            if timing.is_some()
+                && let Some((_, to, start, end)) = words.next()
+            {
+                timestamp(start, &mut text);
+                text.push_str("<c.karaoke>");
+                active = Some((to, end));
+            }
         }
+        character += part.chars().count();
         for &tag in &enabled[common..] {
             let _ = write!(text, "<{tag}>");
             open.push(tag);
@@ -316,6 +404,14 @@ fn markup(project: &Project, cue: &Cue, web: bool, warnings: &mut Vec<&'static s
     }
     for tag in open.iter().rev() {
         let _ = write!(text, "</{tag}>");
+    }
+    if let Some((_, end)) = active {
+        text.push_str("</c>");
+        let time = cue.start + end;
+        let ms = (time * 1000.).round();
+        if ms > last_time && ms < (cue.end * 1000.).round() {
+            let _ = write!(text, "<{}>", timecode(time, '.', 3));
+        }
     }
     if voice {
         text.push_str("</v>");
@@ -393,7 +489,7 @@ fn render_row(project: &Project, cue: &Cue, web: bool, warnings: &mut Vec<&'stat
         note(
             warnings,
             if web {
-                "WebVTT retains word starts without sweep effects or exact end times"
+                "WebVTT stores word timestamps and text ranges. Players may omit highlighting or gaps"
             } else {
                 "SubRip omits word timing"
             },

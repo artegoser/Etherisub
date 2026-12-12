@@ -460,7 +460,9 @@ pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
             let time = cue.start + key.at;
             if time > cue.start && time < cue.end {
                 let rounded = (time * 100.).round() / 100.;
-                if close(time, rounded) {
+                if close(key.at * 100., (key.at * 100.).round()) {
+                    cuts.push(time);
+                } else if close(time, rounded) {
                     cuts.push(rounded);
                 } else {
                     // Only the single centisecond containing the turn needs a chord.
@@ -469,11 +471,14 @@ pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
             }
         }
     }
-    if cuts.iter().any(|&t| !close(t * 100., (t * 100.).round())) {
-        return None;
-    }
+    // Round only at the ASS boundary. Keep the true endpoints for track
+    // sampling, and never emit two segments in the same centisecond.
+    let stamp = |t: f64| (t * 100.).round();
+    cuts.retain(|&t| {
+        t == cue.start || t == cue.end || (stamp(t) > stamp(cue.start) && stamp(t) < stamp(cue.end))
+    });
     cuts.sort_by(f64::total_cmp);
-    cuts.dedup_by(|a, b| close(*a, *b));
+    cuts.dedup_by(|a, b| stamp(*a) == stamp(*b));
     (cuts.len() > 2).then_some(cuts)
 }
 
@@ -579,6 +584,15 @@ mod tests {
         let ass = std::str::from_utf8(&bytes)?;
         assert_eq!(ass.matches("Dialogue:").count(), 2);
         assert_eq!(ass.matches(r"\move(").count(), 2);
+        for start in [0.001, 1. / 24., 0.04] {
+            p.cues[0].start = start;
+            p.cues[0].end = start + 2.;
+            bytes.clear();
+            assert!(encode(&p, &mut bytes, false)?.is_empty());
+            let text = std::str::from_utf8(&bytes)?;
+            assert_eq!(text.matches(r"\move(").count(), 2);
+            assert_eq!(text.matches("Dialogue:").count(), 2);
+        }
         Ok(())
     }
 

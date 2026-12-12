@@ -66,7 +66,8 @@ pub(super) fn read(text: &str) -> Result<(Project, Vec<&'static str>)> {
         let mut words = Vec::new();
         let mut chars = 0;
         while let Some((before, tail)) = rest.split_once('<') {
-            cue.text.push_str(before);
+            let before = before.replace("[\u{2060}", "[");
+            cue.text.push_str(&before);
             chars += before.chars().count();
             if let Some((tag, after)) = tail.split_once('>')
                 && let Some(at) = timestamp(tag)
@@ -84,10 +85,10 @@ pub(super) fn read(text: &str) -> Result<(Project, Vec<&'static str>)> {
             } else {
                 cue.text.push('<');
                 chars += 1;
-                rest = tail;
+                rest = tail.strip_prefix('\u{2060}').unwrap_or(tail);
             }
         }
-        cue.text.push_str(rest);
+        cue.text.push_str(&rest.replace("[\u{2060}", "["));
         timed_text::apply_words(&mut cue, &words);
         if !cue.text.is_empty() {
             project.cues.push(cue);
@@ -154,15 +155,48 @@ pub(super) fn write(
                 );
             }
             write!(out, "[{}]", stamp(cue.start))?;
-            let mut last_end = None;
-            for (part, _, word) in timed_text::runs(&project, cue) {
-                if let Some((start, end)) = word {
-                    write!(out, "<{}>", stamp(cue.start + start))?;
-                    last_end = Some(end);
+            let mut words = timed_text::word_ranges(cue).peekable();
+            let mut active = None;
+            let mut ended = None;
+            for (i, (byte, ch)) in cue.text.char_indices().enumerate() {
+                if active.is_some_and(|(to, _)| to == i)
+                    && let Some((_, end)) = active.take()
+                {
+                    write!(out, "<{}>", stamp(cue.start + end))?;
+                    ended = Some((i, end));
                 }
-                write!(out, "{}", part.replace(['\r', '\n'], " "))?;
+                if let Some((_, to, start, end)) = words.next_if(|w| w.0 == i) {
+                    if let Some((from, prev)) = ended
+                        && from < i
+                    {
+                        write!(out, "<{}>", stamp(cue.start + prev))?;
+                    }
+                    write!(out, "<{}>", stamp(cue.start + start))?;
+                    ended = None;
+                    active = Some((to, end));
+                }
+                write!(out, "{}", if matches!(ch, '\r' | '\n') { ' ' } else { ch })?;
+                if matches!(ch, '<' | '[') {
+                    let rest = &cue.text[byte + 1..];
+                    let close = if ch == '<' { '>' } else { ']' };
+                    if !rest.starts_with('\u{2060}')
+                        && !rest
+                            .split_once(close)
+                            .is_some_and(|(tag, _)| timestamp(tag).is_some())
+                    {
+                        continue;
+                    }
+                    write!(out, "\u{2060}")?;
+                    note(
+                        &mut issues,
+                        "Literal LRC tag delimiters were protected using a word joiner",
+                    );
+                }
             }
-            if let Some(end) = last_end {
+            if let Some(end) = active
+                .map(|(_, end)| end)
+                .or_else(|| ended.map(|(_, end)| end))
+            {
                 write!(out, "<{}>", stamp(cue.start + end))?;
             }
             writeln!(out)?;

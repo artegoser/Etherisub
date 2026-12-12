@@ -539,6 +539,31 @@ mod tests {
     }
 
     #[test]
+    fn word_ranges_and_literal_timestamps_survive_lyric_exports() -> Result<()> {
+        let (source, _) = ass::decode(
+            "[Script Info]\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,One {\\kf100}two{\\kt0\\k0} three",
+        )?;
+        for format in [Format::Vtt, Format::Lrc] {
+            let mut out = Vec::new();
+            encode(&source, format, &mut out)?;
+            let (p, _) = decode(format, std::str::from_utf8(&out)?)?;
+            p.validate()?;
+            assert_eq!(
+                timed_text::word_ranges(&p.cues[0]).collect::<Vec<_>>(),
+                [(4, 7, 0., 1.)]
+            );
+        }
+        let mut p = Project::default();
+        p.add(0., 2., "[00:45.00]hello <00:12.000>cue");
+        let mut bytes = Vec::new();
+        encode(&p, Format::Lrc, &mut bytes)?;
+        let (q, _) = decode(Format::Lrc, std::str::from_utf8(&bytes)?)?;
+        assert_eq!(q.cues.len(), 1);
+        assert_eq!(q.cues[0].text, p.cues[0].text);
+        Ok(())
+    }
+
+    #[test]
     fn partial_karaoke_survives_ass_and_native_save() -> Result<()> {
         let (source, _) = ass::decode(
             "[Script Info]\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,One {\\kf100}two{\\kt0\\k0} three",
