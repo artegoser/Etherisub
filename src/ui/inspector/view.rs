@@ -49,7 +49,7 @@ impl Editor {
                                     )
                             })
                             .children(self.animate_selection(cue, cx))
-                            .when(self.has_selected_text() && !cue.has_karaoke(), |row| {
+                            .when(self.has_selected_text(), |row| {
                                 row.child(self.start_word_button(cue, cx))
                             })
                             .child(section("Typography", p).child(self.properties(

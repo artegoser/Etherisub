@@ -120,6 +120,7 @@ pub(super) struct HorizontalDrag {
     initial: f64,
     cue: Option<u64>,
     update: DragUpdate,
+    karaoke_view: Option<(f64, f64)>,
 }
 impl Editor {
     pub(super) fn begin_adjustment(
@@ -140,6 +141,7 @@ impl Editor {
             initial,
             cue: self.selected,
             update: std::rc::Rc::new(update),
+            karaoke_view: None,
         });
         window.prevent_default();
         cx.stop_propagation();
@@ -171,6 +173,7 @@ pub(super) struct FormattingEditor {
     point: Option<(Address, (usize, usize))>,
     pub(super) inline_key: Option<(Address, usize)>,
     karaoke: Option<(u64, usize)>,
+    karaoke_zoom: bool,
 }
 
 impl FormattingEditor {

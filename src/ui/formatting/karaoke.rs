@@ -17,6 +17,7 @@ use crate::ui::{
 struct Word<'a> {
     address: Address,
     text: &'a str,
+    bytes: std::ops::Range<usize>,
     mode: Highlight,
     start: f64,
     end: f64,
@@ -42,6 +43,7 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
             if let Some(previous) = result.last_mut()
                 && let Some(from) = previous_byte.take()
             {
+                previous.bytes.end = byte;
                 previous.text = cue.text.get(from..byte).unwrap_or_default().trim();
             }
             let Change::Highlight { mode, start, end } = *change else {
@@ -52,6 +54,7 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
             result.push(Word {
                 address,
                 text: "",
+                bytes: byte..cue.text.len(),
                 mode,
                 start,
                 end,
@@ -64,6 +67,14 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
         last.text = cue.text[previous_byte..].trim();
     }
     result
+}
+
+fn insertion_index(words: &[Word<'_>], range: &std::ops::Range<usize>) -> Option<usize> {
+    let i = words.partition_point(|word| word.bytes.end <= range.start);
+    words
+        .get(i)
+        .is_none_or(|word| range.end <= word.bytes.start)
+        .then_some(i)
 }
 
 fn start_karaoke(cue: &mut Cue, selection: Option<std::ops::Range<usize>>) -> bool {
@@ -83,13 +94,38 @@ fn start_karaoke(cue: &mut Cue, selection: Option<std::ops::Range<usize>>) -> bo
             character
         })
         .collect();
-    if starts.is_empty() || !words(cue).is_empty() {
+    let existing = words(cue);
+    let Some(index) = insertion_index(&existing, &range) else {
+        return false;
+    };
+    if starts.is_empty() {
         return false;
     }
     let count = starts.len() as f64;
-    let duration = cue.end - cue.start;
+    let prev = index.checked_sub(1).map(|i| &existing[i]);
+    let next = existing.get(index);
+    let restore = range.end < cue.text.len() && next.is_none_or(|w| w.bytes.start != range.end);
+    let mut from = prev.map_or(0., |w| w.end);
+    let mut to = next.map_or(cue.end - cue.start, |w| w.start);
+    // Use a free interval first. If it is closed, share only the adjacent
+    // word's interval so unrelated taps and intentional pauses stay intact.
+    if from >= to {
+        if let Some(word) = prev.filter(|w| w.start < to) {
+            from = word.start + (to - word.start) / (count + 1.);
+            if !resize_word(cue, index - 1, from, true, true) {
+                return false;
+            }
+        } else if let Some(word) = next.filter(|w| w.end > from) {
+            to = word.end - (word.end - from) / (count + 1.);
+            if !resize_word(cue, index, to, false, true) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
     let timing = starts.into_iter().enumerate().map(|(index, character)| {
-        let edge = |index| duration * index as f64 / count;
+        let edge = |index| from + (to - from) * index as f64 / count;
         FormatChange {
             character,
             changes: vec![Change::Highlight {
@@ -100,7 +136,7 @@ fn start_karaoke(cue: &mut Cue, selection: Option<std::ops::Range<usize>>) -> bo
         }
     });
     cue.layout.formatting.extend(timing);
-    if range.end < cue.text.len() {
+    if restore {
         cue.layout.formatting.push(FormatChange {
             character: limit,
             changes: vec![Change::Inherit(
@@ -372,7 +408,20 @@ impl Editor {
         let id = cue.id;
         let duration = cue.end - cue.start;
         let start = cue.start;
-        let fraction = |t: f64| relative((t / duration).clamp(0.0, 1.0) as f32);
+        let current = &words[selected];
+        let span = if self.formatting_editor.karaoke_zoom {
+            ((current.end - current.start) * 2.).clamp(duration.min(0.4), duration)
+        } else {
+            duration
+        };
+        let offset = ((current.start + current.end - span) / 2.).clamp(0., duration - span);
+        let (offset, span) = self
+            .formatting_editor
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.karaoke_view)
+            .unwrap_or((offset, span));
+        let fraction = |t: f64| relative(((t - offset) / span).clamp(0.0, 1.0) as f32);
         let width = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
         let measure = width.clone();
         let handle = |index: usize, at: f64, end: bool, cx: &Context<Self>| {
@@ -402,7 +451,7 @@ impl Editor {
                         editor.begin_adjustment(
                             event.position.x,
                             at,
-                            duration / pixels,
+                            span / pixels,
                             window,
                             cx,
                             move |local, editor, window, cx| {
@@ -419,10 +468,12 @@ impl Editor {
                                 }
                             },
                         );
+                        if let Some(drag) = &mut editor.formatting_editor.drag {
+                            drag.karaoke_view = Some((offset, span));
+                        }
                     }),
                 )
         };
-        let current = &words[selected];
         let waveform = self.playback.waveform.clone();
         let audio = !waveform.peaks.is_empty() && waveform.bins_per_second > 0.;
         let height = if audio { 74. } else { 38. };
@@ -441,10 +492,11 @@ impl Editor {
                             return;
                         }
                         let width = f32::from(bounds.size.width).floor() as usize;
-                        let samples = duration * waveform.bins_per_second / width.max(1) as f64;
+                        let samples = span * waveform.bins_per_second / width.max(1) as f64;
                         let center = bounds.top() + px(18.);
                         for x in 0..width {
-                            let from = start * waveform.bins_per_second + x as f64 * samples;
+                            let from =
+                                (start + offset) * waveform.bins_per_second + x as f64 * samples;
                             if from >= waveform.peaks.len() as f64 {
                                 break;
                             }
@@ -465,48 +517,61 @@ impl Editor {
                 .absolute()
                 .size_full(),
             )
-            .children(words.iter().enumerate().map(|(index, word)| {
-                let t = (start + word.start).clamp(cue.start, cue.end);
-                div()
-                    .id(("timed-word", index))
-                    .absolute()
-                    .left(fraction(word.start))
-                    .right(fraction(duration - word.end))
-                    .top(px(height - 35.))
-                    .bottom(px(3.0))
-                    .overflow_hidden()
-                    .bg(rgb(if selected == index {
-                        p.selection()
-                    } else {
-                        p.panel
-                    }))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(
+            .children(
+                words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| w.end > offset && w.start < offset + span)
+                    .map(|(index, word)| {
+                        let t = (start + word.start).clamp(cue.start, cue.end);
                         div()
-                            .text_size(px(12.0))
-                            .truncate()
-                            .child(word.text.to_owned()),
+                            .id(("timed-word", index))
+                            .absolute()
+                            .left(fraction(word.start))
+                            .right(relative(
+                                ((offset + span - word.end) / span).clamp(0., 1.) as f32
+                            ))
+                            .top(px(height - 35.))
+                            .bottom(px(3.0))
+                            .overflow_hidden()
+                            .bg(rgb(if selected == index {
+                                p.selection()
+                            } else {
+                                p.panel
+                            }))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .truncate()
+                                    .child(word.text.to_owned()),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |editor, _, window, cx| {
+                                    editor.formatting_editor.karaoke = Some((id, index));
+                                    editor.seek(t, window, cx);
+                                }),
+                            )
+                    }),
+            )
+            .when(
+                (offset..=offset + span).contains(&cue.local(self.playback.time)),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .h_full()
+                            .left(fraction(cue.local(self.playback.time)))
+                            .w(px(1.0))
+                            .bg(rgb(p.playhead)),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |editor, _, window, cx| {
-                            editor.formatting_editor.karaoke = Some((id, index));
-                            editor.seek(t, window, cx);
-                        }),
-                    )
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .h_full()
-                    .left(fraction(cue.local(self.playback.time)))
-                    .w(px(1.0))
-                    .bg(rgb(p.playhead)),
+                },
             )
             .child(handle(selected, current.start, false, cx))
             .child(handle(selected, current.end, true, cx))
@@ -523,7 +588,10 @@ impl Editor {
             .and_then(|r| cue.text.get(r.clone()))
             .unwrap_or(&cue.text);
         let id = cue.id;
-        let label = if selection.is_some() {
+        let index = insertion_index(&words(cue), &selection.clone().unwrap_or(0..cue.text.len()));
+        let label = if index.is_none() {
+            "Already timed"
+        } else if selection.is_some() {
             "Time selected words"
         } else {
             "Time words"
@@ -535,9 +603,10 @@ impl Editor {
             false,
             cx.listener(move |editor, _, window, cx| {
                 if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
+                    && let Some(index) = index
                     && start_karaoke(cue, selection.clone())
                 {
-                    editor.formatting_editor.karaoke = Some((id, 0));
+                    editor.formatting_editor.karaoke = Some((id, index));
                     editor.select_inspector_tab(
                         crate::ui::inspector::InspectorTab::Caption,
                         window,
@@ -549,7 +618,7 @@ impl Editor {
             }),
             cx,
         )
-        .disabled(text.unicode_words().next().is_none())
+        .disabled(index.is_none() || text.unicode_words().next().is_none())
         .w_full()
         .justify_start()
         .border_1()
@@ -652,6 +721,13 @@ impl Editor {
             }));
         Some(
             section
+                .when(self.has_selected_text(), |s| s.child(self.start_word_button(cue,cx)))
+                .child(value_field::row()
+                    .child(value_field::label(format!("{:.3} – {:.3} s",word.start,word.end),cx))
+                    .child(crate::ui::button("zoom-word", if self.formatting_editor.karaoke_zoom {"Fit cue"} else {"Zoom to word"},self.formatting_editor.karaoke_zoom,cx.listener(|editor,_,_,cx| {
+                        editor.formatting_editor.karaoke_zoom = !editor.formatting_editor.karaoke_zoom;
+                        cx.notify();
+                    }),cx)))
                 .child(self.word_timeline(cue, &words, selected, cx))
                 .child(value_field::label(
                     "Drag edges · Alt-drag for a gap · K to tap ends",
@@ -691,10 +767,7 @@ impl Editor {
                         .items_center()
                         .justify_between()
                         .gap(px(4.0))
-                        .child(value_field::label(
-                            format!("{:.2}–{:.2} s", word.start, word.end),
-                            cx,
-                        ))
+                        .child(value_field::label("Highlight",cx))
                         .child(
                             Selector::new(
                                 "karaoke-highlight",
@@ -795,6 +868,23 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{Change, Cue, move_boundary, set_word_end, start_karaoke, words};
+
+    #[test]
+    fn adding_disjoint_ranges_preserves_pauses_and_rejects_overlap() {
+        let mut cue = Cue::new(1, 0., 6., "one / два / end");
+        let mid = "one / ".len().."one / два".len();
+        let end = cue.text.len() - 3..cue.text.len();
+        assert!(start_karaoke(&mut cue, Some(mid.clone())));
+        assert!(super::resize_word(&mut cue, 0, 2., false, true));
+        assert!(start_karaoke(&mut cue, Some(0..3)));
+        assert!(start_karaoke(&mut cue, Some(end)));
+        assert!(!start_karaoke(&mut cue, Some(mid)));
+        let actual: Vec<_> = words(&cue)
+            .into_iter()
+            .map(|w| (w.text, w.start, w.end))
+            .collect();
+        assert_eq!(actual, [("one", 0., 2.), ("два", 2., 4.), ("end", 4., 6.)]);
+    }
 
     #[test]
     fn selected_words_can_be_separated_and_redistributed() {
