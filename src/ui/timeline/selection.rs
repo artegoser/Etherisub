@@ -170,6 +170,7 @@ pub(in crate::ui) struct GroupDrag {
     target: DragTarget,
     press: Point<Pixels>,
     mouse_time: f64,
+    playhead: f64,
     row: usize,
     active: bool,
 }
@@ -373,7 +374,7 @@ fn clip_move(
             playhead,
             &sources,
             |id| ids.contains(&id),
-            false,
+            None,
         ) {
             let cue = moving[from / 2];
             let at = if from % 2 == 0 { cue.start } else { cue.end };
@@ -466,11 +467,18 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn begin_group_drag(&mut self, target: DragTarget, axis: Axis, at: Point<Pixels>) {
+    pub(super) fn begin_group_drag(
+        &mut self,
+        target: DragTarget,
+        axis: Axis,
+        at: Point<Pixels>,
+        playhead: f64,
+    ) {
         self.timeline_drag = Some(TimelineDrag::Group(GroupDrag {
             target,
             press: at,
             mouse_time: axis.time(at.x),
+            playhead,
             row: axis.cue_lane_at(at.y).unwrap_or(0),
             active: false,
         }));
@@ -505,7 +513,7 @@ impl Editor {
                     row,
                     drag,
                     raw,
-                    super::snapping::enabled(window, self.playback.time),
+                    super::snapping::enabled(window, drag.playhead),
                 )
             }
             DragTarget::Keys(anchor) => {
@@ -513,20 +521,19 @@ impl Editor {
                 let project = &self.document.project;
                 let keys = &self.timeline_selection.keys;
                 let at = cue.start + anchor.at(cue).unwrap_or_default();
-                let snap =
-                    super::snapping::enabled(window, self.playback.time).and_then(|playhead| {
-                        super::snapping::targets(
-                            project,
-                            axis,
-                            playhead,
-                            &[at + raw],
-                            |id| id == cue.id,
-                            true,
-                        )
-                        .find_map(|(_, edge)| {
-                            shift_keys(project, cue, keys, edge - at).map(|p| (p, edge))
-                        })
-                    });
+                let snap = super::snapping::enabled(window, drag.playhead).and_then(|playhead| {
+                    super::snapping::targets(
+                        project,
+                        axis,
+                        playhead,
+                        &[at + raw],
+                        |id| id == cue.id,
+                        Some(&keys.iter().filter_map(|k| k.at(cue)).collect::<Vec<_>>()),
+                    )
+                    .find_map(|(_, edge)| {
+                        shift_keys(project, cue, keys, edge - at).map(|p| (p, edge))
+                    })
+                });
                 match snap {
                     Some((p, edge)) => (Some(p), false, Some(edge)),
                     None => (key_move(project, cue, keys, anchor, raw), false, None),
@@ -665,6 +672,7 @@ mod tests {
             target: DragTarget::Clips(first),
             press: bounds.origin,
             mouse_time: 1.0,
+            playhead: 0.,
             row: 0,
             active: true,
         };
@@ -692,6 +700,7 @@ mod tests {
             target: DragTarget::Clips(first),
             press: bounds.origin,
             mouse_time: 1.0,
+            playhead: 0.,
             row: 0,
             active: true,
         };

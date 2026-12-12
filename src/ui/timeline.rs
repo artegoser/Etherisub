@@ -537,14 +537,9 @@ impl ClipPlacement {
             .filter(|(index, _)| edge == 0 || (*index == 0) == (edge < 0))
             .map(|(_, t)| t)
             .collect::<Vec<_>>();
-        for (position, time) in snapping::targets(
-            project,
-            axis,
-            playhead,
-            &sources,
-            |other| other == id,
-            false,
-        ) {
+        for (position, time) in
+            snapping::targets(project, axis, playhead, &sources, |other| other == id, None)
+        {
             let left = sources[position] == raw[0];
             let (start, end) = match edge {
                 -1 => (time, self.end),
@@ -620,6 +615,7 @@ pub(super) enum TimelineDrag {
         press: Pixels,
     },
     Key {
+        playhead: f64,
         index: usize,
         range: Range,
         press: Option<Point<Pixels>>,
@@ -1308,6 +1304,31 @@ mod tests {
         assert_eq!((moved.start, moved.end), (0.070, 0.180));
         moved.retime(&project, axis, id, 1, -0.10, None);
         assert_eq!((moved.start, moved.end), (0.070, 0.100));
+    }
+
+    #[test]
+    fn drag_excludes_moving_keys_and_prefers_the_original_playhead() {
+        use super::{Property, snapping};
+        let mut p = Project::default();
+        p.add(0., 2., "x");
+        let cue = &mut p.cues[0];
+        let id = cue.id;
+        let t = cue.track_mut(Property::X);
+        for at in [0.5, 0.51] {
+            t.set_key(at, crate::model::Value::Scalar(0.));
+        }
+        p.markers.push(0.501);
+        let axis = Axis::new(
+            View {
+                start: 0.,
+                span: 2.,
+            },
+            Bounds::new(point(px(0.), px(0.)), size(px(1126.), px(200.))),
+        );
+        let targets = snapping::targets(&p, axis, 0.52, &[0.5], |c| c == id, Some(&[0.5]))
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>();
+        assert_eq!(targets, vec![0.52, 0.51, 0.501]);
     }
 
     #[test]

@@ -201,6 +201,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let axis = self.timeline_axis();
+        let playhead = self.playback.time;
         let at = event.position;
         if !contains(self.timeline_viewport.get(), at) {
             return;
@@ -285,7 +286,7 @@ impl Editor {
             if let Some(key) = nearest {
                 self.select_timeline_key(key, toggle, window, cx);
                 if !toggle {
-                    self.begin_group_drag(DragTarget::Keys(key), axis, at);
+                    self.begin_group_drag(DragTarget::Keys(key), axis, at, playhead);
                 }
             } else if event.click_count > 1 {
                 let time = self.document.project.snap(axis.time(at.x));
@@ -384,6 +385,7 @@ impl Editor {
                         self.select_inline_key(address, index);
                         self.seek(time, window, cx);
                         self.timeline_drag = Some(TimelineDrag::Key {
+                            playhead,
                             index,
                             range,
                             press: Some(at),
@@ -396,9 +398,10 @@ impl Editor {
                         self.select_timeline_key(key, toggle, window, cx);
                         if !toggle {
                             if self.timeline_selection.keys.len() > 1 {
-                                self.begin_group_drag(DragTarget::Keys(key), axis, at);
+                                self.begin_group_drag(DragTarget::Keys(key), axis, at, playhead);
                             } else {
                                 self.timeline_drag = Some(TimelineDrag::Key {
+                                    playhead,
                                     index,
                                     range,
                                     press: Some(at),
@@ -458,7 +461,7 @@ impl Editor {
                     self.report("Zoom in to move all selected clips", cx);
                     return;
                 }
-                self.begin_group_drag(DragTarget::Clips(clip.id), axis, at);
+                self.begin_group_drag(DragTarget::Clips(clip.id), axis, at, playhead);
                 return;
             }
             self.select(clip.id, false, window, cx);
@@ -665,6 +668,7 @@ impl Editor {
                 cx.notify();
             }
             TimelineDrag::Key {
+                playhead,
                 index,
                 range,
                 press,
@@ -674,6 +678,7 @@ impl Editor {
                         return;
                     }
                     self.timeline_drag = Some(TimelineDrag::Key {
+                        playhead,
                         index,
                         range,
                         press: None,
@@ -697,28 +702,25 @@ impl Editor {
                 let previous = index.checked_sub(1).map(|i| graph.keys[i].at);
                 let next = graph.keys.get(index + 1).map(|key| key.at);
                 let project = &self.document.project;
-                let snapped =
-                    super::snapping::enabled(window, self.playback.time).and_then(|playhead| {
-                        super::snapping::targets(
-                            project,
-                            axis,
-                            playhead,
-                            &[at],
-                            |id| id == cue.id,
-                            true,
-                        )
-                        .map(|(_, t)| t)
-                        .find(|&t| {
-                            (cue.start..=cue.end).contains(&t)
-                                && previous.is_none_or(|v| t - cue.start > v + 1e-5)
-                                && next.is_none_or(|v| t - cue.start < v - 1e-5)
-                        })
-                    });
-                let Some(to) =
-                    snapped.or_else(|| retime_key(project, cue, at, previous, next, 0.00002))
-                else {
-                    return;
-                };
+                let snapped = super::snapping::enabled(window, playhead).and_then(|playhead| {
+                    super::snapping::targets(
+                        project,
+                        axis,
+                        playhead,
+                        &[at],
+                        |id| id == cue.id,
+                        Some(&[graph.keys[index].at]),
+                    )
+                    .map(|(_, t)| t)
+                    .find(|&t| {
+                        (cue.start..=cue.end).contains(&t)
+                            && previous.is_none_or(|v| t - cue.start > v + 1e-5)
+                            && next.is_none_or(|v| t - cue.start < v - 1e-5)
+                    })
+                });
+                let to = snapped
+                    .or_else(|| retime_key(project, cue, at, previous, next, 0.00002))
+                    .unwrap_or(cue.start + graph.keys[index].at);
                 let local = to - cue.start;
                 let channel = self.graph_channel;
                 let Some(track) = self.cue_mut().and_then(|cue| target.editable(cue)) else {

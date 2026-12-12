@@ -182,6 +182,8 @@ impl Editor {
             keys.insert(index);
             self.formatting_editor.inline_keys = keys.clone();
             self.formatting_editor.inline_key = Some((address.clone(), index));
+            let last_delta = std::cell::Cell::new(0.);
+            let playhead = self.playback.time;
             self.seek(start + t, window, cx);
             self.begin_adjustment(
                 x,
@@ -191,7 +193,7 @@ impl Editor {
                 cx,
                 move |time, editor, window, cx| {
                     let project = &editor.document.project;
-                    let time = super::snapping::enabled(window, editor.playback.time)
+                    let time = super::snapping::enabled(window, playhead)
                         .and_then(|playhead| {
                             super::snapping::targets(
                                 project,
@@ -199,7 +201,12 @@ impl Editor {
                                 playhead,
                                 &[time],
                                 |id| id == cue_id,
-                                true,
+                                Some(
+                                    &keys
+                                        .iter()
+                                        .map(|&i| lane.times[i] + last_delta.get())
+                                        .collect::<Vec<_>>(),
+                                ),
                             )
                             .map(|(_, t)| t)
                             .find(|&at| can_shift(&lane.times, &keys, at - start - t, end - start))
@@ -238,6 +245,7 @@ impl Editor {
                         *change = original;
                         return;
                     }
+                    last_delta.set(delta);
                     editor.note_change(cx);
                     editor.seek(time, window, cx);
                 },

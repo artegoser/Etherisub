@@ -568,24 +568,7 @@ impl Project {
             if changes().any(|c| matches!(c, Change::Highlight{start,end,..} if start >= end || *end > duration + 1e-6)) {
                 add("Word timing outside cue or empty");
             }
-            let inline = changes().filter_map(|c| {
-                if let Change::Animated { track, .. } = c {
-                    Some(track)
-                } else {
-                    None
-                }
-            });
-            if cue
-                .tracks
-                .values()
-                .chain(inline)
-                .flat_map(|t| &t.keys)
-                .any(|k| k.at > duration + 1e-6)
-                || cue
-                    .paths()
-                    .flat_map(|p| p.keys.iter())
-                    .any(|k| k.at > duration + 1e-6)
-            {
+            if cue.key_times().any(|at| at > duration + 1e-6) {
                 add("Keyframe after cue end");
             }
             if cue.is_drawing() {

@@ -243,6 +243,33 @@ impl super::Cue {
         )
     }
 
+    pub(crate) fn animated_values(&self) -> impl Iterator<Item = (&Property, &super::Track)> {
+        self.tracks.iter().chain(
+            self.layout
+                .formatting
+                .iter()
+                .flat_map(|block| &block.changes)
+                .filter_map(|change| match change {
+                    Change::Animated { property, track } => Some((property, track)),
+                    _ => None,
+                }),
+        )
+    }
+
+    pub(crate) fn key_times(&self) -> impl Iterator<Item = f64> + '_ {
+        let values = self
+            .animated_values()
+            .flat_map(|(_, track)| &track.keys)
+            .map(|k| (k.at, &k.channels));
+        let paths = self
+            .paths()
+            .flat_map(|p| p.keys.iter())
+            .map(|k| (k.at, &k.channels));
+        values
+            .chain(paths)
+            .flat_map(|(at, channels)| std::iter::once(at).chain(channels.iter().map(|c| c.at)))
+    }
+
     pub(crate) fn paths(&self) -> impl Iterator<Item = &super::vector::AnimatedPath> {
         self.shape.iter().map(|shape| &shape.geometry).chain(
             self.layout

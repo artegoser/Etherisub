@@ -1293,16 +1293,7 @@ impl Project {
                 cue.id
             );
         }
-        let inline = cue
-            .layout
-            .formatting
-            .iter()
-            .flat_map(|block| &block.changes)
-            .filter_map(|change| match change {
-                formatting::Change::Animated { property, track } => Some((property, track)),
-                _ => None,
-            });
-        for (&property, track) in cue.tracks.iter().chain(inline).chain(
+        for (&property, track) in cue.animated_values().chain(
             cue.original_placement
                 .iter()
                 .flat_map(|placement| placement.tracks.iter()),

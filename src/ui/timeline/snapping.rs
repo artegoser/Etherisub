@@ -1,4 +1,4 @@
-use super::{Axis, CLIP_SNAP_DISTANCE, Project, path_keys};
+use super::{Axis, CLIP_SNAP_DISTANCE, Project};
 use gpui::Window;
 
 pub(super) fn enabled(window: &Window, playhead: f64) -> Option<f64> {
@@ -14,7 +14,7 @@ pub(super) fn targets(
     playhead: f64,
     sources: &[f64],
     moving: impl Fn(u64) -> bool,
-    include_own_edges: bool,
+    moving_keys: Option<&[f64]>,
 ) -> impl Iterator<Item = (usize, f64)> {
     let radius = (CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
     let mut matches = Vec::new();
@@ -34,48 +34,23 @@ pub(super) fn targets(
             continue;
         }
         let own = moving(cue.id);
-        if !own || include_own_edges {
+        if !own || moving_keys.is_some() {
             add(0, cue.start);
             add(0, cue.end);
         }
-        if own && !include_own_edges {
+        if own && moving_keys.is_none() {
             continue;
         }
-        let mut key = |offset: f64| {
+        for offset in cue.key_times() {
+            if own
+                && moving_keys
+                    .is_some_and(|times| times.iter().any(|&at| (offset - at).abs() < 1e-6))
+            {
+                continue;
+            }
             let time = cue.start + offset;
-            if time <= cue.end && !(own && (time - playhead).abs() < 1e-6) {
-                add(2, time)
-            }
-        };
-        for track in cue.tracks.values() {
-            for k in &track.keys {
-                key(k.at)
-            }
-        }
-        for k in path_keys(cue) {
-            key(k.at)
-        }
-        for block in &cue.layout.formatting {
-            use crate::model::formatting::Change;
-            for change in &block.changes {
-                match change {
-                    Change::Animated { track, .. } => {
-                        for k in &track.keys {
-                            key(k.at)
-                        }
-                    }
-                    Change::Mask(mask) => {
-                        for k in mask.keys.iter() {
-                            key(k.at)
-                        }
-                    }
-                    Change::Graphic(shape) => {
-                        for k in shape.keys.iter() {
-                            key(k.at)
-                        }
-                    }
-                    _ => {}
-                }
+            if time <= cue.end {
+                add(2, time);
             }
         }
     }
