@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "etherisub"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyhow",
  "ashpd 0.11.1",
