@@ -1,4 +1,5 @@
 use super::*;
+use track_sync::Method;
 
 #[derive(Debug)]
 pub(crate) enum Estimate {
@@ -25,9 +26,10 @@ impl Source {
         &self,
         reference: usize,
         cues: Vec<(f64, f64)>,
+        method: Method,
     ) -> Result<track_sync::Alignment> {
         self.check_source()?;
-        let audio = crate::media::audio_activity(&self.path, reference)?;
+        let audio = crate::media::audio_activity(&self.path, reference, method)?;
         let alignment = audio
             .align_sections(cues)
             .context("No reliable match. Try another audio track or enter an offset.")?;
@@ -44,7 +46,11 @@ impl Source {
     }
 }
 
-pub(crate) fn analyze(source: &Source, reference: usize) -> Result<BTreeMap<usize, Estimate>> {
+pub(crate) fn analyze(
+    source: &Source,
+    reference: usize,
+    method: Method,
+) -> Result<BTreeMap<usize, Estimate>> {
     ff::init()?;
     source.check_source()?;
     let input = open(&source.path)?;
@@ -53,14 +59,14 @@ pub(crate) fn analyze(source: &Source, reference: usize) -> Result<BTreeMap<usiz
         audio.iter().any(|track| track.index == reference),
         "Choose a reference audio track"
     );
-    let reference_audio =
-        crate::media::audio_activity(&source.path, reference).context("Read reference audio")?;
+    let reference_audio = crate::media::audio_activity(&source.path, reference, method)
+        .context("Read reference audio")?;
     let mut tracks = BTreeMap::new();
     for track in audio {
         let estimate = if track.index == reference {
             Estimate::Reference
         } else {
-            match crate::media::audio_activity(&source.path, track.index) {
+            match crate::media::audio_activity(&source.path, track.index, method) {
                 Ok(audio) => estimate(reference_audio.align_audio(&audio)),
                 Err(error) => Estimate::Failed(format!("{error:#}")),
             }
@@ -268,7 +274,7 @@ mod tests {
     ];
 
     fn wav(path: &Path, delay: f64) -> Result<()> {
-        let rate = track_sync::SAMPLE_RATE;
+        let rate = Method::Subaligner.sample_rate();
         let mut samples = vec![0_i16; 20 * rate as usize];
         for (start, end) in PHRASES {
             let start = ((start + delay) * f64::from(rate)).round() as usize;
@@ -349,27 +355,29 @@ mod tests {
         assert!(export(&media, &BTreeMap::from([(1, -30_000)]), &destination).is_err());
         assert!(export(&media, &BTreeMap::from([(999, 13)]), &destination).is_err());
 
-        let plan = analyze(&media, 0)?;
-        assert!(matches!(plan[&1], Estimate::Offset(ms) if (ms + 1600).abs() <= 20));
-        assert!(matches!(plan[&2], Estimate::Offset(ms) if (ms + 800).abs() <= 40));
-        let offsets = plan
-            .iter()
-            .filter_map(|(&i, result)| match result {
-                Estimate::Offset(ms) => Some((i, *ms)),
-                _ => None,
-            })
-            .collect();
-        assert!(export(&media, &offsets, &source).is_err());
-        export(&media, &offsets, &destination)?;
+        for method in [Method::Classic, Method::Subaligner] {
+            let plan = analyze(&media, 0, method)?;
+            assert!(matches!(plan[&1], Estimate::Offset(ms) if (ms + 1600).abs() <= 20));
+            assert!(matches!(plan[&2], Estimate::Offset(ms) if (ms + 800).abs() <= 40));
+            let offsets = plan
+                .iter()
+                .filter_map(|(&i, result)| match result {
+                    Estimate::Offset(ms) => Some((i, *ms)),
+                    _ => None,
+                })
+                .collect();
+            assert!(export(&media, &offsets, &source).is_err());
+            export(&media, &offsets, &destination)?;
 
-        let synced = analyze(&Source::capture(&destination)?, 0)?;
-        assert!(matches!(synced[&1], Estimate::Offset(ms) if ms.abs() <= 20));
-        assert!((extract(&destination, 2)?.0.cues[0].start - PHRASES[0].0).abs() <= 0.04);
-        assert_eq!(
-            open(&destination)?.stream(1).unwrap().parameters().id(),
-            codec::Id::PCM_S16LE
-        );
-        assert_eq!(fs::read(&source)?, original);
+            let synced = analyze(&Source::capture(&destination)?, 0, method)?;
+            assert!(matches!(synced[&1], Estimate::Offset(ms) if ms.abs() <= 20));
+            assert!((extract(&destination, 2)?.0.cues[0].start - PHRASES[0].0).abs() <= 0.04);
+            assert_eq!(
+                open(&destination)?.stream(1).unwrap().parameters().id(),
+                codec::Id::PCM_S16LE
+            );
+            assert_eq!(fs::read(&source)?, original);
+        }
         Ok(())
     }
 }

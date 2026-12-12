@@ -5,12 +5,13 @@ use std::{
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, Sizable,
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputState},
 };
 
+use super::settings::Settings;
 use super::{
     Editor, button, file_picker,
     media_workflows::MediaJob,
@@ -23,7 +24,7 @@ use crate::subtitle_tracks::{
     Container,
     sync::{self, Estimate, Source},
 };
-use track_sync::Alignment;
+use track_sync::{Alignment, Method};
 
 struct Row {
     index: usize,
@@ -56,6 +57,7 @@ fn read_ms(input: &Entity<InputState>, cx: &App) -> Result<i32, String> {
         .read(cx)
         .value()
         .trim()
+        .replace('−', "-")
         .parse()
         .map_err(|_| "Enter a whole number of milliseconds, such as −125 or 37.".to_owned())
 }
@@ -64,6 +66,14 @@ fn write_ms(input: &Entity<InputState>, value: i32, window: &mut Window, cx: &mu
     input.update(cx, |input, cx| {
         input.set_value(value.to_string(), window, cx)
     });
+}
+
+fn sync_method(cx: &App) -> Method {
+    if cx.global::<Settings>().classic_sync {
+        Method::Classic
+    } else {
+        Method::Subaligner
+    }
 }
 
 impl TrackSync {
@@ -209,6 +219,7 @@ impl Editor {
             return;
         }
         dialog.error = None;
+        let method = sync_method(cx);
         let cues = (!dialog.media).then(|| {
             self.document
                 .project
@@ -224,9 +235,11 @@ impl Editor {
         cx.notify();
         let work = cx.background_spawn(async move {
             if let Some(cues) = cues {
-                source.align_cues(reference, cues).map(Analysis::Editor)
+                source
+                    .align_cues(reference, cues, method)
+                    .map(Analysis::Editor)
             } else {
-                sync::analyze(&source, reference).map(Analysis::Media)
+                sync::analyze(&source, reference, method).map(Analysis::Media)
             }
         });
         cx.spawn_in(window, async move |target, cx| {
@@ -498,6 +511,41 @@ impl Editor {
         .selected(dialog.reference)
         .width(px(275.))
         .disabled(working);
+        let method = div().flex().gap(px(5.)).w(px(275.)).children(
+            [
+                (
+                    Method::Subaligner,
+                    "Subaligner AI",
+                    "Use the embedded neural speech model",
+                ),
+                (
+                    Method::Classic,
+                    "Classic",
+                    "Compare signal levels and frequency bands",
+                ),
+            ]
+            .map(|(method, label, hint)| {
+                Button::new(label)
+                    .small()
+                    .outline()
+                    .flex_1()
+                    .label(label)
+                    .selected(method == sync_method(cx))
+                    .disabled(working)
+                    .tooltip(hint)
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        if method != sync_method(cx)
+                            && let Some(dialog) = &mut editor.track_sync
+                        {
+                            dialog.reset_analysis();
+                            editor.update_preferences(cx, |s| {
+                                s.classic_sync = method == Method::Classic
+                            });
+                            cx.notify();
+                        }
+                    }))
+            }),
+        );
         let can_analyze = dialog.reference.is_some()
             && dialog.source.is_some()
             && (!media || dialog.rows.len() > 1);
@@ -635,25 +683,34 @@ impl Editor {
                     panel.child(heading)
                 })
                 .when(can_analyze, |panel| {
-                    panel.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child("Reference")
-                            .child(reference)
-                            .child(
-                                Button::new("analyze-tracks")
-                                    .label("Auto Sync")
-                                    .small()
-                                    .outline()
-                                    .tooltip("Calculate editable offsets from audio activity")
-                                    .disabled(working)
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.analyze_tracks(window, cx)
-                                    })),
-                            ),
-                    )
+                    panel
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().w(px(74.)).child("Reference"))
+                                .child(reference),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().w(px(74.)).child("Method"))
+                                .child(method)
+                                .child(
+                                    Button::new("analyze-tracks")
+                                        .label("Auto Sync")
+                                        .small()
+                                        .outline()
+                                        .tooltip("Calculate editable offsets from audio activity")
+                                        .disabled(working)
+                                        .on_click(cx.listener(|editor, _, window, cx| {
+                                            editor.analyze_tracks(window, cx)
+                                        })),
+                                ),
+                        )
                 })
                 .child(
                     div()

@@ -25,6 +25,7 @@ pub(super) struct Settings {
     custom_themes: Vec<CustomTheme>,
     snap_grid_inset: Option<u8>,
     embedded_fonts_workflow: bool,
+    pub(super) classic_sync: bool,
     pub(super) percent: std::collections::BTreeSet<super::number_input::Length>,
     pub(super) library: std::collections::BTreeMap<String, crate::model::track_tools::CueStyle>,
 }
@@ -38,6 +39,7 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             snap_grid_inset: Some(5),
             embedded_fonts_workflow: false,
+            classic_sync: false,
             percent: Default::default(),
             library: Default::default(),
         }

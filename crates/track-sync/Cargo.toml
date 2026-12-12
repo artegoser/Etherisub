@@ -3,3 +3,8 @@ name = "track-sync"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
+
+[dependencies]
+burn-ndarray = "0.21"
+burn-tensor = "0.21"
+rustfft = "6.4"

@@ -1,8 +1,27 @@
 //! Align audio and subtitle activity, with optional local subtitle corrections.
 
-pub const SAMPLE_RATE: u32 = 8_000;
+mod network;
+mod speech;
+
+const SAMPLE_RATE: u32 = 16_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Method {
+    #[default]
+    Subaligner,
+    Classic,
+}
+
+impl Method {
+    pub fn sample_rate(self) -> u32 {
+        match self {
+            Self::Subaligner => SAMPLE_RATE,
+            Self::Classic => 8_000,
+        }
+    }
+}
+
 const FRAMES_PER_SECOND: usize = 50;
-const SAMPLES_PER_FRAME: usize = SAMPLE_RATE as usize / FRAMES_PER_SECOND;
 const COARSE_STEP: usize = 10;
 const MAX_SHIFT: isize = 120 * FRAMES_PER_SECOND as isize;
 const MIN_OVERLAP: usize = 3 * FRAMES_PER_SECOND;
@@ -18,8 +37,9 @@ impl Offset {
 }
 
 /// Collects compact audio features in the media timeline's sample coordinates.
-#[derive(Default)]
 pub struct AudioFeatures {
+    speech: Option<speech::SpeechFeatures>,
+    stride: usize,
     bands: Vec<[f32; 3]>,
     energy: [f32; 3],
     low: f32,
@@ -28,7 +48,19 @@ pub struct AudioFeatures {
 }
 
 impl AudioFeatures {
-    /// Samples are interleaved stereo at [`SAMPLE_RATE`], with zero at the media origin.
+    pub fn new(method: Method) -> Self {
+        Self {
+            speech: (method == Method::Subaligner).then(speech::SpeechFeatures::default),
+            stride: method.sample_rate() as usize / FRAMES_PER_SECOND,
+            bands: Vec::new(),
+            energy: [0.; 3],
+            low: 0.,
+            mid: 0.,
+            cursor: 0,
+        }
+    }
+
+    /// Interleaved stereo at the method's sample rate, with zero at the media origin.
     pub fn push(&mut self, start: i64, samples: &[[f32; 2]]) {
         let skip = (self.cursor as i64).saturating_sub(start);
         let skip = skip.max(0).min(samples.len() as i64) as usize;
@@ -36,13 +68,16 @@ impl AudioFeatures {
             return;
         }
         let start = (start + skip as i64) as usize;
-        while self.cursor < start && !self.cursor.is_multiple_of(SAMPLES_PER_FRAME) {
+        while self.cursor < start && !self.cursor.is_multiple_of(self.stride) {
             self.sample(0.0);
         }
         if self.cursor < start {
-            let first = start / SAMPLES_PER_FRAME;
+            let first = start / self.stride;
             self.bands.resize(first, [0.0; 3]);
-            self.cursor = first * SAMPLES_PER_FRAME;
+            if let Some(speech) = &mut self.speech {
+                speech.silence(first * self.stride - self.cursor);
+            }
+            self.cursor = first * self.stride;
             self.low = 0.0;
             self.mid = 0.0;
             while self.cursor < start {
@@ -60,6 +95,9 @@ impl AudioFeatures {
     }
 
     fn sample(&mut self, center: f32) {
+        if let Some(speech) = &mut self.speech {
+            speech.push(center);
+        }
         self.low += (center - self.low) * 0.13;
         self.mid += (center - self.mid) * 0.62;
         for (sum, band) in
@@ -70,17 +108,42 @@ impl AudioFeatures {
             *sum += band * band;
         }
         self.cursor += 1;
-        if self.cursor.is_multiple_of(SAMPLES_PER_FRAME) {
+        if self.cursor.is_multiple_of(self.stride) {
             self.bands
-                .push(self.energy.map(|sum| sum / SAMPLES_PER_FRAME as f32));
+                .push(self.energy.map(|sum| sum / self.stride as f32));
             self.energy = [0.0; 3];
         }
     }
 
     pub fn finish(mut self) -> AudioActivity {
-        if !self.cursor.is_multiple_of(SAMPLES_PER_FRAME) {
+        if !self.cursor.is_multiple_of(self.stride) {
             self.bands
-                .push(self.energy.map(|sum| sum / SAMPLES_PER_FRAME as f32));
+                .push(self.energy.map(|sum| sum / self.stride as f32));
+        }
+        if let Some(speech) = self.speech {
+            // The network emits one score per 40 ms. Keep both alignment grids at
+            // 20 ms and mask digital silence (a centered MFCC can score as speech).
+            let scores = speech.probabilities();
+            let dialogue = self
+                .bands
+                .iter()
+                .enumerate()
+                .map(|(i, bands)| {
+                    if bands.iter().sum::<f32>() < 1e-9 {
+                        0.
+                    } else {
+                        scores
+                            .get(i / 2)
+                            .or_else(|| scores.last())
+                            .copied()
+                            .unwrap_or_default()
+                    }
+                })
+                .collect();
+            return AudioActivity {
+                spectrum: None,
+                dialogue,
+            };
         }
         let mut dialogue = self
             .bands
@@ -99,7 +162,10 @@ impl AudioFeatures {
             .into_iter()
             .map(|bands| bands.map(|band| (band * 1e5).ln_1p()))
             .collect();
-        AudioActivity { spectrum, dialogue }
+        AudioActivity {
+            spectrum: Some(spectrum),
+            dialogue,
+        }
     }
 }
 
@@ -112,7 +178,7 @@ fn percentile(values: &mut [f32], percent: usize) -> f32 {
 }
 
 pub struct AudioActivity {
-    spectrum: Vec<[f32; 3]>,
+    spectrum: Option<Vec<[f32; 3]>>,
     dialogue: Vec<f32>,
 }
 
@@ -131,7 +197,10 @@ pub struct Section {
 
 impl AudioActivity {
     pub fn align_audio(&self, target: &Self) -> Option<Offset> {
-        estimate(&self.spectrum, &target.spectrum, 0.43)
+        self.spectrum
+            .as_ref()
+            .zip(target.spectrum.as_ref())
+            .and_then(|(a, b)| estimate(a, b, 0.43))
             .or_else(|| estimate(&self.dialogue, &target.dialogue, 0.52))
     }
 
@@ -364,7 +433,7 @@ mod tests {
     use super::*;
 
     fn audio(delay: usize, pitch: f32) -> AudioActivity {
-        let mut features = AudioFeatures::default();
+        let mut features = AudioFeatures::new(Method::Subaligner);
         let mut frames = vec![[0.0; 2]; 18 * SAMPLE_RATE as usize];
         for (start, end) in [
             (0.8, 1.4),
@@ -402,7 +471,7 @@ mod tests {
             }
         }
         let audio = AudioActivity {
-            spectrum: vec![],
+            spectrum: None,
             dialogue,
         };
         let alignment = audio.align_sections(cues).unwrap();
@@ -425,7 +494,7 @@ mod tests {
             delayed.align_audio(&reference).unwrap().milliseconds(),
             2000
         );
-        let mut silence = AudioFeatures::default();
+        let mut silence = AudioFeatures::new(Method::Subaligner);
         silence.push(0, &vec![[0.0; 2]; 6 * SAMPLE_RATE as usize]);
         assert!(reference.align_audio(&silence.finish()).is_none());
     }

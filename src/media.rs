@@ -1131,13 +1131,17 @@ struct AudioReader {
     eof: bool,
 }
 
-pub(crate) fn audio_activity(path: &Path, index: usize) -> Result<track_sync::AudioActivity> {
-    let mut reader = AudioReader::open(path, index, track_sync::SAMPLE_RATE)?;
-    let mut activity = track_sync::AudioFeatures::default();
+pub(crate) fn audio_activity(
+    path: &Path,
+    index: usize,
+    method: track_sync::Method,
+) -> Result<track_sync::AudioActivity> {
+    let mut reader = AudioReader::open(path, index, method.sample_rate())?;
+    let mut activity = track_sync::AudioFeatures::new(method);
     let duration = reader.input.info.duration;
     while let Some((start, samples)) = reader.next()? {
         ensure!(
-            duration <= 0.0 || start as f64 / f64::from(track_sync::SAMPLE_RATE) <= duration + 1.0,
+            duration <= 0.0 || start as f64 / f64::from(method.sample_rate()) <= duration + 1.0,
             "An audio frame timestamp is outside the media duration"
         );
         activity.push(start, &samples);
