@@ -158,6 +158,14 @@ impl Editor {
         let cue = self.cue()?;
         let frame = self.document.project.frame(time);
         let keys = &cue.tracks.get(&property)?.keys;
+        if property == self.property
+            && let Some(index) = self.key
+            && let Some(selected) = keys.get(index)
+            && selected.at <= cue.end - cue.start
+            && self.document.project.frame(cue.start + selected.at) == frame
+        {
+            return Some(index);
+        }
         keys.iter()
             .enumerate()
             .filter(|(_, key)| {

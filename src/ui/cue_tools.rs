@@ -162,6 +162,18 @@ impl Editor {
         }
     }
 
+    pub(super) fn toggle_marker(&mut self, cx: &mut Context<Self>) {
+        let t = self.playback.time;
+        let markers = &mut self.document.project.markers;
+        let index = markers.partition_point(|&at| at < t - 1e-6);
+        if markers.get(index).is_some_and(|at| (*at - t).abs() <= 1e-6) {
+            markers.remove(index);
+        } else {
+            markers.insert(index, t);
+        }
+        self.note_change(cx);
+    }
+
     pub(super) fn quantize_cues(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_inline(false, window, cx);

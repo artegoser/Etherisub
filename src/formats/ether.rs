@@ -21,6 +21,8 @@ struct ProjectFile {
     media: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     playhead: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    markers: Vec<f64>,
     fps: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canvas: Option<[u32; 2]>,
@@ -39,6 +41,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
             .collect(),
         media: project.media.clone(),
         playhead: project.playhead,
+        markers: project.markers.clone(),
         fps: project.fps,
         canvas: (!project.canvas_from_video
             && project.canvas_size() != crate::model::DEFAULT_CANVAS)
@@ -78,6 +81,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
     ensure!(file.placements.is_empty(), "Placement for an unknown cue");
     project.media = file.media;
     project.playhead = file.playhead;
+    project.markers = file.markers;
     project.fps = file.fps;
     project.validate()?;
     Ok(project)
@@ -97,6 +101,7 @@ mod tests {
             fps: 25.0,
             media: Some("video.mkv".into()),
             playhead: Some(1.5),
+            markers: vec![1.5],
             ..Project::default()
         };
         let rendering = Arc::make_mut(&mut project.rendering);
@@ -129,6 +134,8 @@ mod tests {
         );
         assert_eq!(restored.media, project.media);
         assert_eq!(restored.playhead, project.playhead);
+        assert_eq!(restored.markers, project.markers);
+        assert!(track.markers.is_empty());
         assert_eq!(restored.fps, project.fps);
         assert_eq!(restored.canvas_size(), project.canvas_size());
         assert_eq!(restored.rendering, project.rendering);

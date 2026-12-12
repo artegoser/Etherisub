@@ -110,6 +110,7 @@ impl Editor {
         let view = self.view;
         let time = self.timeline_position(self.playback.time);
         let frames = self.document.project.frames.clone();
+        let markers = self.document.project.markers.clone();
         let selected = project
             .cues
             .iter()
@@ -211,6 +212,7 @@ impl Editor {
                 names,
                 active_layer,
                 frames,
+                markers,
                 fps,
                 clip_draft,
                 new_layer,
@@ -259,6 +261,7 @@ struct TimelineCanvas {
     names: Vec<String>,
     active_layer: Option<i32>,
     frames: FrameGrid,
+    markers: Vec<f64>,
     fps: f64,
     clip_draft: Option<(Clip, bool)>,
     new_layer: Option<NewLayer>,
@@ -305,6 +308,7 @@ impl RenderOnce for TimelineCanvas {
             names,
             active_layer,
             frames,
+            markers,
             fps,
             clip_draft,
             new_layer,
@@ -575,6 +579,14 @@ impl RenderOnce for TimelineCanvas {
                         }),
                         |window| {
                             grid(axis, &frames, fps, window, p);
+                            for &at in &markers {
+                                if (view.start..=view.end()).contains(&at) {
+                                    let x = axis.x(at);
+                                    let y = viewport.top()+px(5.);
+                                    pixel_line(window,point(x,y),point(x,viewport.bottom()),p.accent,1.);
+                                    diamond(window,point(x,y),4.,p.accent);
+                                }
+                            }
                             for row in first_row..last_row {
                                 let y = axis.y((row + 1) as f32 * lane);
                                 pixel_line(
@@ -646,11 +658,12 @@ impl RenderOnce for TimelineCanvas {
                                     position_of(clip)
                                 };
                                 if row_visible(row) {
+                                    let rect=clip_bounds_at(axis,clip,row);
                                     cue_rect(
                                         window,
                                         cx,
                                         axis,
-                                        clip_bounds_at(axis, clip, row),
+                                        rect,
                                         clip,
                                         if blocked {
                                             ClipStyle::Blocked
@@ -660,6 +673,14 @@ impl RenderOnce for TimelineCanvas {
                                             ClipStyle::Selected
                                         },
                                     );
+                                    for at in [clip.start,clip.end] {
+                                        let frame = frames.frame_at(at,fps);
+                                        let effective = frames.time_at(frame+u64::from(frames.time_at(frame,fps)<at-1e-6),fps);
+                                        let x=axis.x(effective);
+                                        if (axis.x(at)-x).abs()>px(1.) {
+                                            pixel_line(window,point(x,rect.top()),point(x,rect.bottom()),p.playhead,1.);
+                                        }
+                                    }
                                 }
                             }
                             if let Some((clip, allowed)) = &clip_draft
@@ -710,6 +731,7 @@ impl RenderOnce for TimelineCanvas {
                                             1.0,
                                         );
                                     }
+                                    paint_key_counts(window,cx,axis,center,animation.keys.iter().map(|k|cue.start+k.at),p);
                                     for (index, k) in animation.keys.iter().enumerate() {
                                         let at = cue.start + k.at;
                                         let x = axis.x(at);
@@ -741,6 +763,7 @@ impl RenderOnce for TimelineCanvas {
                                         .y(axis.key_lane_top(super::inline::first_row(cue) + row)
                                             + KEY_LANE / 2.0);
                                     let selected_lane = matches!(&target, super::graph::Target::Inline(address) if address == &lane.address);
+                                    paint_key_counts(window,cx,axis,center,lane.times.iter().map(|t|cue.start+t),p);
                                     for (index,local) in lane.times.into_iter().enumerate() {
                                         let at = cue.start + local;
                                         let x = axis.x(at);
@@ -760,6 +783,7 @@ impl RenderOnce for TimelineCanvas {
                                 }
                                 let row = animated_tracks(cue).count();
                                 let y = axis.y(axis.key_lane_top(row) + KEY_LANE / 2.0);
+                                paint_key_counts(window,cx,axis,y,path_keys(cue).iter().map(|k|cue.start+k.at),p);
                                 for (index, key) in path_keys(cue).iter().enumerate() {
                                     let at = cue.start + key.at;
                                     let x = axis.x(at);
@@ -913,6 +937,37 @@ enum ClipStyle {
     Selected,
     Trim,
     Blocked,
+}
+
+fn paint_key_counts(
+    window: &mut Window,
+    cx: &mut App,
+    axis: Axis,
+    y: Pixels,
+    times: impl Iterator<Item = f64>,
+    p: Palette,
+) {
+    let mut xs = times
+        .map(|at| axis.x(at))
+        .filter(|x| (axis.start_x()..=axis.end_x()).contains(x))
+        .peekable();
+    while let Some(x) = xs.next() {
+        let mut count = 1;
+        while xs.next_if(|next| *next - x <= px(4.)).is_some() {
+            count += 1;
+        }
+        if count > 1 {
+            label(
+                window,
+                cx,
+                point(x + px(8.), y - px(8.)),
+                format!("×{count}"),
+                10.,
+                p.accent_text(),
+                true,
+            );
+        }
+    }
 }
 
 fn cue_rect(

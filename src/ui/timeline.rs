@@ -4,6 +4,7 @@ mod interaction;
 mod motion;
 mod ruler;
 mod selection;
+mod snapping;
 mod view;
 
 use std::time::{Duration, Instant};
@@ -457,10 +458,12 @@ impl ClipPlacement {
         id: u64,
         edge: i8,
         raw_delta: f64,
-        snap: bool,
+        magnets: Option<f64>,
     ) {
         let (start, end) = (self.start, self.end);
-        (self.start, self.end) = if project.frames.starts().is_empty() {
+        (self.start, self.end) = if raw_delta.abs() < 1e-8 {
+            (start, end)
+        } else if project.frames.starts().is_empty() {
             let interval = 1.0 / project.fps;
             let min_length = interval.min(end - start);
             let delta = (raw_delta / interval).round() * interval;
@@ -473,25 +476,30 @@ impl ClipPlacement {
                 }
             }
         } else {
-            let first = project.frame(start);
-            let last = project.frame(end).max(first.saturating_add(1));
+            let first = project.effective_frame(start);
+            let last = project.effective_frame(end).max(first.saturating_add(1));
             let from = project.frame(project.snap(start + raw_delta));
             let to = project.frame(project.snap(end + raw_delta));
-            let (first, last) = match edge {
-                -1 => (from.min(last - 1), last),
-                1 => (first, to.max(first.saturating_add(1))),
-                _ => (from, from.saturating_add(last - first)),
-            };
-            (project.frame_time(first), project.frame_time(last))
+            match edge {
+                -1 => (project.frame_time(from.min(last - 1)), end),
+                1 => (start, project.frame_time(to.max(first.saturating_add(1)))),
+                _ => (
+                    project.frame_time(from),
+                    project.frame_time(from.saturating_add(last - first)),
+                ),
+            }
         };
         // Compare unsnapped pointer positions so nearby edges remain reachable.
-        if snap && raw_delta.abs() > 1e-8 {
+        if let Some(playhead) = magnets
+            && raw_delta.abs() > 1e-8
+        {
             self.snap_to_edges(
                 project,
                 axis,
                 id,
                 edge,
                 [start + raw_delta, end + raw_delta],
+                playhead,
             );
         }
         if edge == 0
@@ -507,55 +515,56 @@ impl ClipPlacement {
         self.allowed = project.can_place_cue(id, self.layer, self.start, self.end);
     }
 
-    fn snap_to_edges(&mut self, project: &Project, axis: Axis, id: u64, edge: i8, raw: [f64; 2]) {
-        let tolerance = (CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
+    fn snap_to_edges(
+        &mut self,
+        project: &Project,
+        axis: Axis,
+        id: u64,
+        edge: i8,
+        raw: [f64; 2],
+        playhead: f64,
+    ) {
         let length = self.end - self.start;
         let frame_length = project
-            .frame(self.end)
-            .saturating_sub(project.frame(self.start));
+            .effective_frame(self.end)
+            .saturating_sub(project.effective_frame(self.start))
+            .max(1);
         let indexed = !project.frames.starts().is_empty();
-        let mut closest = tolerance;
-        for cue in project.cues.iter().filter(|cue| cue.id != id) {
-            for mut time in [cue.start, cue.end] {
-                if indexed {
-                    time = project.snap(time);
-                }
-                if !(axis.view.start..=axis.view.end()).contains(&time) {
-                    continue;
-                }
-                for (left, position) in [(true, raw[0]), (false, raw[1])] {
-                    if (left && edge > 0) || (!left && edge < 0) {
+        let sources = raw
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| edge == 0 || (*index == 0) == (edge < 0))
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>();
+        for (position, time) in snapping::targets(
+            project,
+            axis,
+            playhead,
+            &sources,
+            |other| other == id,
+            false,
+        ) {
+            let left = sources[position] == raw[0];
+            let (start, end) = match edge {
+                -1 => (time, self.end),
+                1 => (self.start, time),
+                _ if indexed => {
+                    let frame = project.effective_frame(time);
+                    if left {
+                        (time, project.frame_time(frame.saturating_add(frame_length)))
+                    } else if let Some(first) = frame.checked_sub(frame_length) {
+                        (project.frame_time(first), time)
+                    } else {
                         continue;
                     }
-                    let distance = (position - time).abs();
-                    if distance >= closest {
-                        continue;
-                    }
-                    let (start, end) = match edge {
-                        -1 => (time, self.end),
-                        1 => (self.start, time),
-                        _ if indexed => {
-                            let frame = project.frame(time);
-                            if left {
-                                (time, project.frame_time(frame.saturating_add(frame_length)))
-                            } else if let Some(first) = frame.checked_sub(frame_length) {
-                                (project.frame_time(first), time)
-                            } else {
-                                continue;
-                            }
-                        }
-                        _ if left => (time, time + length),
-                        _ => (time - length, time),
-                    };
-                    if start >= 0.0
-                        && end > start
-                        && project.can_place_cue(id, self.layer, start, end)
-                    {
-                        closest = distance;
-                        self.snap = Some(time);
-                        (self.start, self.end) = (start, end);
-                    }
                 }
+                _ if left => (time, time + length),
+                _ => (time - length, time),
+            };
+            if start >= 0.0 && end > start && project.can_place_cue(id, self.layer, start, end) {
+                self.snap = Some(time);
+                (self.start, self.end) = (start, end);
+                break;
             }
         }
     }
@@ -575,7 +584,7 @@ fn retime_key(
         return (first <= last).then(|| project.snap(at).clamp(first, last));
     }
     let first = previous.map_or_else(
-        || project.frame(cue.start),
+        || project.effective_frame(cue.start),
         |time| project.frame(cue.start + time).saturating_add(1),
     );
     let last = project.frame(cue.end);
@@ -1047,17 +1056,17 @@ mod tests {
             snap: None,
         };
         let mut trim = draft(1.0, 3.2);
-        trim.snap_to_edges(&project, axis, id, 1, [1.0, 3.2]);
+        trim.snap_to_edges(&project, axis, id, 1, [1.0, 3.2], 0.);
         assert_eq!((trim.start, trim.end, trim.snap), (1.0, 3.25, Some(3.25)));
         let mut moved = draft(2.2, 3.2);
-        moved.snap_to_edges(&project, axis, id, 0, [2.2, 3.2]);
+        moved.snap_to_edges(&project, axis, id, 0, [2.2, 3.2], 0.);
         assert_eq!(
             (moved.start, moved.end, moved.snap),
             (2.25, 3.25, Some(3.25))
         );
         project.add(3.24, 3.30, "Blocked on the destination lane");
         let mut blocked = draft(1.0, 3.2);
-        blocked.snap_to_edges(&project, axis, id, 1, [1.0, 3.2]);
+        blocked.snap_to_edges(&project, axis, id, 1, [1.0, 3.2], 0.);
         assert_eq!((blocked.end, blocked.snap), (3.24, Some(3.24)));
     }
 
@@ -1080,12 +1089,12 @@ mod tests {
             snap: None,
         };
         let mut moved = original;
-        moved.retime(&project, axis, id, 0, 1.04, true);
+        moved.retime(&project, axis, id, 0, 1.04, Some(0.));
         assert_eq!((moved.start, moved.end, moved.snap), (2.0, 3.0, Some(3.0)));
         assert_eq!(moved.swap_cue, None);
 
         let mut free = original;
-        free.retime(&project, axis, id, 0, 1.04, false);
+        free.retime(&project, axis, id, 0, 1.04, None);
         assert_eq!(free.snap, None);
         assert!(free.swap_cue.is_some());
     }
@@ -1118,14 +1127,14 @@ mod tests {
             snap: None,
         };
         let mut clicked = original;
-        clicked.retime(&project, axis, id, 1, 0.0, true);
+        clicked.retime(&project, axis, id, 1, 0.0, Some(0.));
         assert!(clicked == original);
         let mut dragged = original;
-        dragged.retime(&project, axis, id, 1, 0.0005, true);
+        dragged.retime(&project, axis, id, 1, 0.0005, Some(0.));
         assert_eq!(dragged.end, 1226.33);
         assert_eq!(dragged.snap, Some(1226.33));
         let mut free = original;
-        free.retime(&project, axis, id, 1, 0.0005, false);
+        free.retime(&project, axis, id, 1, 0.0005, None);
         assert!(free == original);
     }
 
@@ -1294,10 +1303,44 @@ mod tests {
             new_layer: None,
             snap: None,
         };
-        moved.retime(&project, axis, id, 0, 0.064, false);
+        moved.retime(&project, axis, id, 0, 0.064, None);
         assert_eq!((moved.start, moved.end), (0.070, 0.180));
-        moved.retime(&project, axis, id, 1, -0.10, false);
+        moved.retime(&project, axis, id, 1, -0.10, None);
         assert_eq!((moved.start, moved.end), (0.070, 0.100));
+    }
+
+    #[test]
+    fn vfr_trim_keeps_the_other_boundary_and_respects_exact_magnets() {
+        let mut project = Project::default();
+        project.apply_frame_grid(crate::model::FrameGrid::new(
+            vec![0., 0.04, 0.12, 0.19, 0.25, 0.3],
+            0.4,
+            24.,
+        ));
+        let id = project.add(0.013, 0.16, "First");
+        project.add(0.213, 0.31, "Neighbor");
+        let axis = Axis::new(
+            View {
+                start: 0.,
+                span: 0.4,
+            },
+            Bounds::new(point(px(0.), px(0.)), size(px(1126.), px(200.))),
+        );
+        let mut clip = ClipPlacement {
+            start: 0.013,
+            end: 0.16,
+            layer: 0,
+            allowed: true,
+            swap_cue: None,
+            new_layer: None,
+            snap: None,
+        };
+        clip.retime(&project, axis, id, 1, 0., None);
+        assert_eq!((clip.start, clip.end), (0.013, 0.16));
+        clip.retime(&project, axis, id, 1, 0.052, Some(0.212));
+        assert_eq!((clip.start, clip.end), (0.013, 0.213));
+        clip.retime(&project, axis, id, 1, -0.002, None);
+        assert_eq!((clip.start, clip.end), (0.013, 0.19));
     }
 
     #[test]

@@ -212,6 +212,26 @@ impl<'a> Timing<'a> {
     }
 }
 
+fn shift_keys(project: &Project, cue: &Cue, keys: &BTreeSet<KeyId>, delta: f64) -> Option<Project> {
+    let mut edited = cue.clone();
+    for &id in keys {
+        let at = id.at(cue)? + delta;
+        if at < -1e-8 || at > cue.end - cue.start + 1e-8 {
+            return None;
+        }
+        let at = at.clamp(0., cue.end - cue.start);
+        if let Some(property) = id.property {
+            edited.tracks.get_mut(&property)?.keys[id.index].at = at;
+        } else {
+            edited.shape.as_mut()?.retime_key(id.index, at);
+        }
+    }
+    project.validate_cue(&edited).ok()?;
+    let mut scene = project.clone();
+    *scene.cues.iter_mut().find(|c| c.id == cue.id)? = edited;
+    Some(scene)
+}
+
 fn key_move(
     project: &Project,
     cue: &Cue,
@@ -222,6 +242,20 @@ fn key_move(
     let timing = Timing::new(project);
     let anchor = cue.start + anchor.at(cue)?;
     let delta = timing.delta(anchor, raw);
+    if timing.frames
+        && keys.iter().any(|&a| {
+            let b = KeyId {
+                index: a.index + 1,
+                ..a
+            };
+            keys.contains(&b)
+                && a.at(cue).zip(b.at(cue)).is_some_and(|(x, y)| {
+                    project.frame(cue.start + x) == project.frame(cue.start + y)
+                })
+        })
+    {
+        return shift_keys(project, cue, keys, project.snap(anchor + raw) - anchor);
+    }
     let start = timing.units(cue.start);
     let end = timing.units(cue.end);
     let separation = if timing.frames { 1.0 } else { 0.00002 };
@@ -261,6 +295,7 @@ fn key_move(
             edited.shape.as_mut()?.retime_key(id.index, moved);
         }
     }
+    project.validate_cue(edited).ok()?;
     Some(scene)
 }
 
@@ -271,7 +306,7 @@ fn clip_move(
     pointer_row: usize,
     drag: GroupDrag,
     raw: f64,
-    snap: bool,
+    magnets: Option<f64>,
 ) -> (Option<Project>, bool, Option<f64>) {
     let DragTarget::Clips(anchor) = drag.target else {
         return (None, false, None);
@@ -304,44 +339,60 @@ fn clip_move(
         .map(|cue| timing.units(cue.start))
         .fold(f64::INFINITY, f64::min);
     let delta = timing.delta(anchor.start, raw).max(minimum);
-    let placements = |delta| {
+    let placements = |delta, offset| {
         moving
             .iter()
             .map(|cue| CuePlacement {
                 id: cue.id,
                 layer: layers[(layer_index(cue.layer) as isize + rows) as usize],
-                start: timing.seconds(timing.units(cue.start) + delta),
-                end: timing.seconds(timing.units(cue.end) + delta),
+                start: if delta == 0. {
+                    cue.start
+                } else {
+                    timing.seconds(timing.units(cue.start) + delta)
+                } + offset,
+                end: if delta == 0. {
+                    cue.end
+                } else {
+                    timing.seconds(timing.units(cue.end) + delta)
+                } + offset,
             })
             .collect::<Vec<_>>()
     };
 
-    if snap && raw.abs() > 1e-8 {
-        let tolerance = (super::CLIP_SNAP_DISTANCE * axis.view.span / axis.width()).min(0.5);
-        let mut targets = Vec::new();
-        for other in project.cues.iter().filter(|cue| !ids.contains(&cue.id)) {
-            for edge in [other.start, other.end] {
-                if !(axis.view.start..=axis.view.end()).contains(&edge) {
-                    continue;
-                }
-                for cue in &moving {
-                    for moved_edge in [cue.start, cue.end] {
-                        let distance = (edge - (moved_edge + raw)).abs();
-                        let align = timing.units(edge) - timing.units(moved_edge);
-                        if distance < tolerance && align >= minimum {
-                            targets.push((distance, align, edge));
-                        }
-                    }
-                }
+    if let Some(playhead) = magnets
+        && raw.abs() > 1e-8
+    {
+        let sources = moving
+            .iter()
+            .flat_map(|cue| [cue.start + raw, cue.end + raw])
+            .collect::<Vec<_>>();
+        let mut scene = None;
+        for (from, edge) in super::snapping::targets(
+            project,
+            axis,
+            playhead,
+            &sources,
+            |id| ids.contains(&id),
+            false,
+        ) {
+            let cue = moving[from / 2];
+            let at = if from % 2 == 0 { cue.start } else { cue.end };
+            let aligned = timing.units(edge) - timing.units(at);
+            if aligned < minimum {
+                continue;
             }
-        }
-        if !targets.is_empty() {
-            targets.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut scene = project.clone();
-            for (_, aligned, edge) in targets {
-                if scene.place_cues(&placements(aligned)).is_ok() {
-                    return (Some(scene), false, Some(edge));
-                }
+            let offset = edge
+                - if aligned == 0. {
+                    at
+                } else {
+                    timing.seconds(timing.units(at) + aligned)
+                };
+            if scene
+                .get_or_insert_with(|| project.clone())
+                .place_cues(&placements(aligned, offset))
+                .is_ok()
+            {
+                return (scene, false, Some(edge));
             }
         }
     }
@@ -349,7 +400,7 @@ fn clip_move(
         return (None, false, None);
     }
     let mut scene = project.clone();
-    match scene.place_cues(&placements(delta)) {
+    match scene.place_cues(&placements(delta, 0.)) {
         Ok(()) => (Some(scene), false, None),
         Err(_) => (None, true, None),
     }
@@ -454,22 +505,33 @@ impl Editor {
                     row,
                     drag,
                     raw,
-                    !window.modifiers().alt,
+                    super::snapping::enabled(window, self.playback.time),
                 )
             }
-            DragTarget::Keys(anchor) => (
-                self.cue().and_then(|cue| {
-                    key_move(
-                        &self.document.project,
-                        cue,
-                        &self.timeline_selection.keys,
-                        anchor,
-                        raw,
-                    )
-                }),
-                false,
-                None,
-            ),
+            DragTarget::Keys(anchor) => {
+                let Some(cue) = self.cue() else { return };
+                let project = &self.document.project;
+                let keys = &self.timeline_selection.keys;
+                let at = cue.start + anchor.at(cue).unwrap_or_default();
+                let snap =
+                    super::snapping::enabled(window, self.playback.time).and_then(|playhead| {
+                        super::snapping::targets(
+                            project,
+                            axis,
+                            playhead,
+                            &[at + raw],
+                            |id| id == cue.id,
+                            true,
+                        )
+                        .find_map(|(_, edge)| {
+                            shift_keys(project, cue, keys, edge - at).map(|p| (p, edge))
+                        })
+                    });
+                match snap {
+                    Some((p, edge)) => (Some(p), false, Some(edge)),
+                    None => (key_move(project, cue, keys, anchor, raw), false, None),
+                }
+            }
         };
         self.timeline_selection.blocked = blocked;
         self.timeline_selection.snap = snap;
@@ -608,11 +670,11 @@ mod tests {
         };
         let ids = BTreeSet::from([first, second]);
 
-        let (moved, blocked, _) = clip_move(&project, &ids, axis, 0, group, 1.0, false);
+        let (moved, blocked, _) = clip_move(&project, &ids, axis, 0, group, 1.0, None);
         assert!(!blocked);
         let moved = moved.unwrap();
         assert_eq!((moved.cues[0].start, moved.cues[1].start), (2.0, 3.0));
-        let (moved, blocked, _) = clip_move(&project, &ids, axis, 0, group, 2.0, false);
+        let (moved, blocked, _) = clip_move(&project, &ids, axis, 0, group, 2.0, None);
         assert!(blocked && moved.is_none());
         assert_eq!((project.cues[0].start, project.cues[1].start), (1.0, 2.0));
     }
@@ -635,7 +697,7 @@ mod tests {
         };
         let ids = BTreeSet::from([first, second]);
 
-        let (moved, blocked, snap) = clip_move(&project, &ids, axis, 0, group, 1.02, true);
+        let (moved, blocked, snap) = clip_move(&project, &ids, axis, 0, group, 1.02, Some(0.));
         assert_eq!((blocked, snap), (false, Some(4.0)));
         let moved = moved.unwrap();
         assert_eq!((moved.cues[0].start, moved.cues[1].end), (2.0, 4.0));

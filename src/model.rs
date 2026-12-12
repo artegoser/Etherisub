@@ -917,6 +917,7 @@ pub struct Project {
     pub(crate) frames: FrameGrid,
     pub media: Option<PathBuf>,
     pub playhead: Option<f64>,
+    pub markers: Vec<f64>,
     pub cues: Vec<Cue>,
     pub layers: std::collections::BTreeMap<i32, String>,
     pub speakers: std::collections::BTreeSet<String>,
@@ -954,6 +955,7 @@ impl Default for Project {
             frames: FrameGrid::default(),
             media: None,
             playhead: None,
+            markers: Vec::new(),
             cues: Vec::new(),
             layers: Default::default(),
             speakers: Default::default(),
@@ -983,6 +985,12 @@ impl Project {
 
     pub fn snap(&self, time: f64) -> f64 {
         self.frames.nearest_time(time, self.fps)
+    }
+
+    /// First displayed frame whose presentation time is at or after this boundary.
+    pub fn effective_frame(&self, time: f64) -> u64 {
+        let f = self.frame(time);
+        f.saturating_add(u64::from(self.frame_time(f) < time - 1e-6))
     }
 
     pub fn frame(&self, time: f64) -> u64 {
@@ -1034,6 +1042,11 @@ impl Project {
             "Invalid canvas dimensions"
         );
         ensure!((0.01..=480.0).contains(&self.fps), "Invalid frame rate");
+        ensure!(
+            self.markers.iter().all(|t| t.is_finite() && *t >= 0.)
+                && self.markers.windows(2).all(|pair| pair[0] < pair[1]),
+            "Invalid timeline markers"
+        );
         ensure!(
             self.playhead
                 .is_none_or(|time| time.is_finite() && time >= 0.0),

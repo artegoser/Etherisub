@@ -22,6 +22,8 @@ pub(crate) struct Document {
     pub media: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playhead: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<f64>,
     pub cues: Vec<StoredCue>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layers: std::collections::BTreeMap<i32, String>,
@@ -329,6 +331,7 @@ impl From<Project> for Document {
             fps: p.fps,
             media: p.media,
             playhead: p.playhead,
+            markers: p.markers,
             cues: p
                 .cues
                 .into_iter()
@@ -351,6 +354,7 @@ impl TryFrom<Document> for Project {
             fps: p.fps,
             media: p.media,
             playhead: p.playhead,
+            markers: p.markers,
             cues: p
                 .cues
                 .into_iter()

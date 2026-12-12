@@ -53,7 +53,29 @@ pub(super) fn lanes(cue: &Cue) -> impl Iterator<Item = Lane> + '_ {
             };
             Some(Lane {
                 address: Address::root(cue.id, i, j),
-                label: format!("{label} · {number}"),
+                label: {
+                    let end = cue
+                        .layout
+                        .formatting
+                        .iter()
+                        .skip(i + 1)
+                        .find(|b| b.character > character)
+                        .map_or(usize::MAX, |b| b.character);
+                    let text = cue
+                        .text
+                        .chars()
+                        .skip(character)
+                        .take((end - character).min(12))
+                        .collect::<String>()
+                        .replace('\n', " ");
+                    if text.trim().is_empty()
+                        || matches!(change, Change::Mask(_) | Change::Graphic(_))
+                    {
+                        format!("{label} · {number}")
+                    } else {
+                        format!("{label} · “{}”", text.trim())
+                    }
+                },
                 times,
                 tab,
             })
@@ -100,7 +122,7 @@ impl Editor {
         let x = event.position.x;
         let address = lane.address;
         let mask = matches!(address.get(cue), Some(Change::Mask(_)));
-        let nearest = lane
+        let hits = lane
             .times
             .iter()
             .enumerate()
@@ -108,8 +130,22 @@ impl Editor {
                 let d = (axis.x(start + t) - x).abs();
                 (d <= px(7.0) && start + t <= end).then_some((d, i))
             })
-            .min_by_key(|(d, _)| *d)
-            .map(|(_, i)| i);
+            .collect::<Vec<_>>();
+        let nearest = hits.iter().map(|(d, _)| *d).min().map(|best| {
+            let group = hits
+                .iter()
+                .filter(|(d, _)| *d <= best + px(2.))
+                .map(|(_, i)| *i)
+                .collect::<Vec<_>>();
+            let last = self
+                .formatting_editor
+                .inline_key
+                .as_ref()
+                .filter(|(a, _)| a == &address)
+                .and_then(|(_, j)| group.iter().position(|i| i == j));
+            group[last.map_or(0, |i| (i + 1) % group.len())]
+        });
+        let cue_id = cue.id;
         let toggle = event.modifiers.control || event.modifiers.platform;
         let mut keys = std::collections::BTreeSet::new();
         if let Some((previous, anchor)) = &self.formatting_editor.inline_key
@@ -154,11 +190,21 @@ impl Editor {
                 window,
                 cx,
                 move |time, editor, window, cx| {
-                    let time = editor
-                        .document
-                        .project
-                        .snap(time.clamp(start, end))
-                        .clamp(start, end);
+                    let project = &editor.document.project;
+                    let time = super::snapping::enabled(window, editor.playback.time)
+                        .and_then(|playhead| {
+                            super::snapping::targets(
+                                project,
+                                axis,
+                                playhead,
+                                &[time],
+                                |id| id == cue_id,
+                                true,
+                            )
+                            .map(|(_, t)| t)
+                            .find(|&at| can_shift(&lane.times, &keys, at - start - t, end - start))
+                        })
+                        .unwrap_or_else(|| project.snap(time.clamp(start, end)).clamp(start, end));
                     let delta = time - start - t;
                     if !can_shift(&lane.times, &keys, delta, end - start) {
                         return;

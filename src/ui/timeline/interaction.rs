@@ -260,13 +260,23 @@ impl Editor {
                 return;
             }
             let nearest = self.cue().and_then(|cue| {
-                key_points(cue, axis)
+                let hits = key_points(cue, axis)
                     .filter(|(_, position)| {
                         (position.y - at.y).abs() <= px(KEY_LANE / 2.0)
                             && (position.x - at.x).abs() <= px(7.0)
                     })
-                    .min_by_key(|(_, position)| (position.x - at.x).abs())
-                    .map(|(key, _)| key)
+                    .map(|(key, position)| (key, (position.x - at.x).abs()))
+                    .collect::<Vec<_>>();
+                let best = hits.iter().map(|(_, d)| *d).min()?;
+                let group = hits
+                    .iter()
+                    .filter(|(_, d)| *d <= best + px(2.))
+                    .map(|(id, _)| *id)
+                    .collect::<Vec<_>>();
+                let last = group
+                    .iter()
+                    .position(|key| self.timeline_selection.keys.contains(key));
+                Some(group[last.map_or(0, |i| (i + 1) % group.len())])
             });
             self.focus.focus(window);
             if self.playback.clock.is_some() {
@@ -600,7 +610,7 @@ impl Editor {
                     id,
                     edge,
                     at - mouse_at,
-                    !window.modifiers().alt,
+                    super::snapping::enabled(window, self.playback.time),
                 );
                 let draft = ((layer, start, end) != (target, placement.start, placement.end))
                     .then_some(placement);
@@ -686,7 +696,26 @@ impl Editor {
                 }
                 let previous = index.checked_sub(1).map(|i| graph.keys[i].at);
                 let next = graph.keys.get(index + 1).map(|key| key.at);
-                let Some(to) = retime_key(&self.document.project, cue, at, previous, next, 0.00002)
+                let project = &self.document.project;
+                let snapped =
+                    super::snapping::enabled(window, self.playback.time).and_then(|playhead| {
+                        super::snapping::targets(
+                            project,
+                            axis,
+                            playhead,
+                            &[at],
+                            |id| id == cue.id,
+                            true,
+                        )
+                        .map(|(_, t)| t)
+                        .find(|&t| {
+                            (cue.start..=cue.end).contains(&t)
+                                && previous.is_none_or(|v| t - cue.start > v + 1e-5)
+                                && next.is_none_or(|v| t - cue.start < v - 1e-5)
+                        })
+                    });
+                let Some(to) =
+                    snapped.or_else(|| retime_key(project, cue, at, previous, next, 0.00002))
                 else {
                     return;
                 };

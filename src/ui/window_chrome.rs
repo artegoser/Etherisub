@@ -539,6 +539,11 @@ impl Editor {
                             .separator()
                             .item(menu_item(
                                 &edit_menu,
+                                "Toggle marker at playhead",
+                                |editor, _, cx| editor.toggle_marker(cx),
+                            ))
+                            .item(menu_item(
+                                &edit_menu,
                                 "Quantize selected cues to frames",
                                 |editor, window, cx| editor.quantize_cues(false, window, cx),
                             ))
