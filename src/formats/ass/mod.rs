@@ -716,7 +716,7 @@ pub(super) fn encode_mapped(
     project: &Project,
     out: &mut impl Write,
     preview: bool,
-    mut groups: Option<&mut Vec<(u64, usize)>>,
+    mut report: Option<&mut super::Report>,
 ) -> Result<Vec<&'static str>> {
     let mut warnings = Vec::new();
     if project.media.is_some() {
@@ -726,7 +726,14 @@ pub(super) fn encode_mapped(
         );
     }
     if let Some(document) = &project.ass {
-        encode_document(project, document, out, preview, &mut warnings, groups)?;
+        encode_document(
+            project,
+            document,
+            out,
+            preview,
+            &mut warnings,
+            report.map(|r| &mut r.groups),
+        )?;
         return Ok(warnings);
     }
     writeln!(
@@ -753,10 +760,20 @@ pub(super) fn encode_mapped(
         out,
         "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     )?;
+    let mut issues = Vec::new();
     for cue in &project.cues {
-        record_cue(out, &mut groups, cue.id, |out| {
-            encode_cue(project, cue, out, preview, &mut warnings, fallback_styles)
-        })?;
+        record_cue(
+            out,
+            &mut report.as_deref_mut().map(|r| &mut r.groups),
+            cue.id,
+            |out| encode_cue(project, cue, out, preview, &mut issues, fallback_styles),
+        )?;
+        for issue in issues.drain(..) {
+            if let Some(report) = &mut report {
+                report.issue(cue.id, issue);
+            }
+            note(&mut warnings, issue);
+        }
     }
     if !preview && !project.rendering.fonts.is_empty() {
         writeln!(out, "\n[Fonts]")?;

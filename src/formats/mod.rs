@@ -2,11 +2,14 @@ pub(crate) mod ass;
 pub(crate) use ass::automatic_placement;
 mod ether;
 mod eths;
+mod export;
+pub(crate) use export::PreparedExport;
+use export::Report;
 mod native;
 mod timed_text;
 
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -94,11 +97,11 @@ pub(crate) struct AssSource {
 
 pub(crate) fn ass_source(project: &Project) -> Result<AssSource> {
     let mut buffer = Vec::new();
-    let mut groups = Vec::new();
-    ass::encode_mapped(project, &mut buffer, false, Some(&mut groups))?;
+    let mut report = Report::default();
+    ass::encode_mapped(project, &mut buffer, false, Some(&mut report))?;
     Ok(AssSource {
         text: String::from_utf8(buffer)?,
-        groups,
+        groups: report.groups,
     })
 }
 
@@ -244,31 +247,7 @@ fn decode_bytes(format: Format, bytes: &[u8]) -> Result<(Project, Vec<&'static s
 }
 
 pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
-    let format = Format::from_path(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    let warnings;
-    {
-        let mut out = BufWriter::new(file.as_file_mut());
-        warnings = if is_project_json(path) {
-            project.validate()?;
-            let (project, warnings) = native::project(project);
-            project.validate()?;
-            serde_json::to_writer_pretty(&mut out, project.with_storage_canvas().as_ref())?;
-            writeln!(out)?;
-            warnings
-        } else {
-            encode(project, format, &mut out)?
-        };
-        out.flush()?;
-    }
-    file.as_file().sync_all()?;
-    file.persist(path)
-        .with_context(|| format!("Save {}", path.display()))?;
-    Ok(warnings)
+    PreparedExport::new(project, path, false)?.save()
 }
 
 fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
@@ -292,7 +271,7 @@ pub(crate) fn encode(
         Format::Project => ether::write(project, out),
         Format::Eths => eths::write(project, out),
         Format::Ass => ass::encode(project, out, false),
-        Format::Srt | Format::Vtt => timed_text::write(project, format, out),
+        Format::Srt | Format::Vtt => timed_text::write(project, format, out, None),
     }
 }
 

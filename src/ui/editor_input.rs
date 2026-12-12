@@ -18,6 +18,7 @@ impl Editor {
             )
             .on_action(cx.listener(|this, _: &FindCues, window, cx| {
                 if this.unsaved.is_none()
+                    && this.export_review.is_none()
                     && this.ass_source.is_none()
                     && this.file_picker.is_none()
                     && !this.render_settings_open
@@ -358,6 +359,17 @@ impl Editor {
         }
         if self.unsaved.is_some() {
             self.unsaved_shortcut(key, window, cx);
+            return true;
+        }
+        if self.export_review.is_some() {
+            match key.key.as_str() {
+                "escape" => self.finish_export(false, window, cx),
+                "enter" if self.unsaved_focus.is_focused(window) => {
+                    self.finish_export(true, window, cx)
+                }
+                _ => return true,
+            }
+            cx.stop_propagation();
             return true;
         }
         if self.render_settings_open || self.mux_settings_open || self.track_settings.is_some() {

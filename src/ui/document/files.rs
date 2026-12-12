@@ -12,6 +12,11 @@ use crate::ui::{
     Editor, Open, Save, button_label, file_picker, icon, media_workflows, palette, session, unsaved,
 };
 
+enum WriteOutcome {
+    Saved(Vec<&'static str>),
+    Review(formats::PreparedExport),
+}
+
 impl Editor {
     pub(in crate::ui) fn install_project(
         &mut self,
@@ -388,6 +393,113 @@ impl Editor {
         );
     }
 
+    pub(in crate::ui) fn finish_export(
+        &mut self,
+        commit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(export) = self.export_review.take() else {
+            return;
+        };
+        self.focus.focus(window);
+        cx.notify();
+        if !commit {
+            return;
+        }
+        self.media_job = Some(media_workflows::MediaJob::new("Exporting subtitles…"));
+        let task = cx.background_spawn(async move {
+            let name = export
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            export.save().map(|_| name)
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let result = task.await;
+            let _ = editor.update_in(cx, |editor, _, cx| {
+                editor.media_job = None;
+                match result {
+                    Ok(name) => editor.status(format!("Exported {name}"), cx),
+                    Err(error) => editor.report(format!("{error:#}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn export_review_dialog(
+        &self,
+        review: &formats::PreparedExport,
+        corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = palette(cx);
+        let name = review
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        unsaved::modal_backdrop(corners).child(
+            unsaved::modal_panel(480., cx)
+                .id("export-review")
+                .track_focus(&self.unsaved_focus)
+                .tab_group()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(format!("Export {name}")),
+                )
+                .child(div().text_color(rgb(p.text)).child(review.summary.clone()))
+                .when(!review.details.is_empty(), |panel| {
+                    panel.child(
+                        div()
+                            .id("export-details")
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .max_h(px(210.))
+                            .overflow_y_scroll()
+                            .children(review.details.iter().map(|line| {
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(p.muted))
+                                    .line_height(px(19.))
+                                    .child(line.clone())
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("cancel-export")
+                                .label("Cancel")
+                                .ghost()
+                                .on_click(cx.listener(|editor, _, window, cx| {
+                                    editor.finish_export(false, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-export")
+                                .label("Export")
+                                .primary()
+                                .on_click(cx.listener(|editor, _, window, cx| {
+                                    editor.finish_export(true, window, cx)
+                                })),
+                        ),
+                ),
+        )
+    }
+
     fn write_project(
         &mut self,
         path: PathBuf,
@@ -406,7 +518,7 @@ impl Editor {
         let description = if saving_project {
             "Saving project…"
         } else {
-            "Exporting subtitles…"
+            "Preparing export…"
         };
         self.media_job = Some(media_workflows::MediaJob::new(description));
         let mut snapshot = self.document.project.clone();
@@ -418,7 +530,12 @@ impl Editor {
                     actual == format,
                     "Choose the file extension for the selected format"
                 );
-                formats::write(&snapshot, &path)
+                let file = formats::PreparedExport::new(&snapshot, &path, !saving_project)?;
+                if saving_project {
+                    file.save().map(WriteOutcome::Saved)
+                } else {
+                    Ok(WriteOutcome::Review(file))
+                }
             });
             let playhead = snapshot.playhead.take();
             (path, snapshot, playhead, result)
@@ -428,21 +545,23 @@ impl Editor {
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 match result {
-                    Ok(warnings) => {
-                        if saving_project {
-                            editor.document.path = Some(path.clone());
-                            editor.remember_project(playhead);
-                            editor.document.mark_saved(&snapshot);
-                            if !editor.document.dirty {
-                                editor.discard_current_recovery(cx);
-                            }
+                    Ok(WriteOutcome::Review(export)) => {
+                        editor.export_review = Some(export);
+                        editor.unsaved_focus.focus(window);
+                        cx.notify();
+                    }
+                    Ok(WriteOutcome::Saved(warnings)) => {
+                        editor.document.path = Some(path.clone());
+                        editor.remember_project(playhead);
+                        editor.document.mark_saved(&snapshot);
+                        if !editor.document.dirty {
+                            editor.discard_current_recovery(cx);
                         }
                         let file = path
                             .file_name()
                             .unwrap_or(path.as_os_str())
                             .to_string_lossy();
-                        let verb = if saving_project { "Saved" } else { "Exported" };
-                        let mut message = format!("{verb} {file}");
+                        let mut message = format!("Saved {file}");
                         if !warnings.is_empty() {
                             message.push_str(&format!(" · {}", warnings.join(" · ")));
                         }

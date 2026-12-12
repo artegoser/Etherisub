@@ -251,6 +251,9 @@ impl Editor {
             .when(self.recovery.open, |editor| {
                 editor.child(self.recovery_dialog(corners, cx))
             })
+            .when_some(self.export_review.as_ref(), |editor, review| {
+                editor.child(self.export_review_dialog(review, corners, cx))
+            })
             .when_some(self.unsaved.as_ref(), |editor, confirmation| {
                 editor.child(self.unsaved_dialog(confirmation, corners, cx))
             })

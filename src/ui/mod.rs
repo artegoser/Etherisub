@@ -210,6 +210,7 @@ struct Editor {
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     portal_parent: Option<file_picker::PortalParent>,
+    export_review: Option<crate::formats::PreparedExport>,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     recovery: recovery::Recovery,
@@ -332,6 +333,7 @@ impl Editor {
             file_picker: None,
             #[cfg(target_os = "linux")]
             portal_parent: None,
+            export_review: None,
             unsaved: None,
             unsaved_focus: cx.focus_handle(),
             recovery,
@@ -410,7 +412,7 @@ impl Editor {
                 .unwrap_or(true)
         });
         cx.on_focus_lost(window, |editor, window, cx| {
-            if editor.unsaved.is_some() || editor.recovery.open {
+            if editor.unsaved.is_some() || editor.recovery.open || editor.export_review.is_some() {
                 editor.unsaved_focus.focus(window);
             } else if !editor.speakers.has_focus(window, cx) {
                 editor.focus.focus(window);

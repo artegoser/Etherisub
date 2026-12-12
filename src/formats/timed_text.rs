@@ -355,10 +355,91 @@ fn placement(cue: &Cue, out: &mut String, warnings: &mut Vec<&'static str>) {
     );
 }
 
+fn render_row(
+    project: &Project,
+    cue: &Cue,
+    web: bool,
+    warnings: &mut Vec<&'static str>,
+) -> Option<String> {
+    if cue.shape.is_some()
+        || cue
+            .layout
+            .formatting
+            .iter()
+            .flat_map(|b| &b.changes)
+            .any(|c| matches!(c, Change::Graphic(_)))
+    {
+        note(warnings, "The target format omits vector drawings");
+    }
+    if cue.text.is_empty() {
+        return None;
+    }
+    if cue.has_karaoke() {
+        note(
+            warnings,
+            if web {
+                "WebVTT retains word starts without sweep effects or exact end times"
+            } else {
+                "SubRip omits word timing"
+            },
+        );
+    }
+    if cue.layer != 0
+        || !cue.font.is_empty()
+        || (!web && !cue.layout.actor.is_empty())
+        || cue
+            .layout
+            .formatting
+            .iter()
+            .flat_map(|b| &b.changes)
+            .any(|c| {
+                !matches!(
+                    c,
+                    Change::FontWeight(_)
+                        | Change::Italic(_)
+                        | Change::Underline(_)
+                        | Change::Strikethrough(_)
+                        | Change::Highlight { .. }
+                        | Change::Inherit(_)
+                )
+            })
+        || cue.tracks.iter().any(|(&p, t)| {
+            !t.keys.is_empty()
+                || ((!web || !matches!(p, Property::X | Property::Y | Property::Width))
+                    && t.value != p.default_value())
+        })
+    {
+        note(
+            warnings,
+            "The target format omits some styling, placement or animation",
+        );
+    }
+    let sep = if web { '.' } else { ',' };
+    let end = cue.end.max(((cue.start * 1000.).round() + 1.) / 1000.);
+    let mut row = format!(
+        "{} --> {}",
+        timecode(cue.start, sep, 3),
+        timecode(end, sep, 3)
+    );
+    if web
+        && (cue.layout.alignment != 5
+            || [Property::X, Property::Y, Property::Width]
+                .iter()
+                .any(|p| cue.tracks.contains_key(p)))
+    {
+        placement(cue, &mut row, warnings);
+    }
+    row.push('\n');
+    row.push_str(&markup(project, cue, web, warnings));
+
+    Some(row)
+}
+
 pub(super) fn write(
     project: &Project,
     format: Format,
     out: &mut impl Write,
+    mut report: Option<&mut super::Report>,
 ) -> Result<Vec<&'static str>> {
     let (project, mut warnings) = super::native::project(project);
     let web = format == Format::Vtt;
@@ -372,89 +453,33 @@ pub(super) fn write(
         );
     }
     let mut seen = HashSet::new();
+    let mut issues = Vec::new();
     for cue in project.sorted() {
-        if cue.shape.is_some()
-            || cue
-                .layout
-                .formatting
-                .iter()
-                .flat_map(|b| &b.changes)
-                .any(|c| matches!(c, Change::Graphic(_)))
-        {
-            note(&mut warnings, "The target format omits vector drawings");
+        let mut row_written = false;
+        if let Some(row) = render_row(&project, cue, web, &mut issues) {
+            if seen.contains(&row) {
+                note(
+                    &mut issues,
+                    "Identical text cues with the same timing and placement were combined",
+                );
+            } else {
+                if !web {
+                    writeln!(out, "{}", seen.len() + 1)?;
+                }
+                writeln!(out, "{row}\n")?;
+                seen.insert(row);
+                row_written = true;
+            }
         }
-        if cue.text.is_empty() {
-            continue;
+        if let Some(report) = &mut report {
+            report.groups.push((cue.id, usize::from(row_written)));
         }
-        if cue.has_karaoke() {
-            note(
-                &mut warnings,
-                if web {
-                    "WebVTT retains word starts without sweep effects or exact end times"
-                } else {
-                    "SubRip omits word timing"
-                },
-            );
+        for issue in issues.drain(..) {
+            if let Some(report) = &mut report {
+                report.issue(cue.id, issue);
+            }
+            note(&mut warnings, issue);
         }
-        if cue.layer != 0
-            || !cue.font.is_empty()
-            || (!web && !cue.layout.actor.is_empty())
-            || cue
-                .layout
-                .formatting
-                .iter()
-                .flat_map(|b| &b.changes)
-                .any(|c| {
-                    !matches!(
-                        c,
-                        Change::FontWeight(_)
-                            | Change::Italic(_)
-                            | Change::Underline(_)
-                            | Change::Strikethrough(_)
-                            | Change::Highlight { .. }
-                            | Change::Inherit(_)
-                    )
-                })
-            || cue.tracks.iter().any(|(&p, t)| {
-                !t.keys.is_empty()
-                    || ((!web || !matches!(p, Property::X | Property::Y | Property::Width))
-                        && t.value != p.default_value())
-            })
-        {
-            note(
-                &mut warnings,
-                "The target format omits some styling, placement or animation",
-            );
-        }
-        let sep = if web { '.' } else { ',' };
-        let end = cue.end.max(((cue.start * 1000.).round() + 1.) / 1000.);
-        let mut row = format!(
-            "{} --> {}",
-            timecode(cue.start, sep, 3),
-            timecode(end, sep, 3)
-        );
-        if web
-            && (cue.layout.alignment != 5
-                || [Property::X, Property::Y, Property::Width]
-                    .iter()
-                    .any(|p| cue.tracks.contains_key(p)))
-        {
-            placement(cue, &mut row, &mut warnings);
-        }
-        row.push('\n');
-        row.push_str(&markup(&project, cue, web, &mut warnings));
-        if seen.contains(&row) {
-            note(
-                &mut warnings,
-                "Identical text cues with the same timing and placement were combined",
-            );
-            continue;
-        }
-        if !web {
-            writeln!(out, "{}", seen.len() + 1)?;
-        }
-        writeln!(out, "{row}\n")?;
-        seen.insert(row);
     }
     Ok(warnings)
 }
@@ -477,7 +502,7 @@ mod tests {
             copy.id = 2;
             project.cues.push(copy);
             let mut out = Vec::new();
-            let warnings = write(&project, format, &mut out)?;
+            let warnings = write(&project, format, &mut out, None)?;
             assert!(warnings.iter().any(|w| w.contains("combined")));
             let (data, _) = read(format, std::str::from_utf8(&out)?)?;
             assert_eq!(data.cues.len(), 1);
