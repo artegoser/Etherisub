@@ -169,7 +169,17 @@ impl Editor {
             let workflow = cx.global::<Settings>().embedded_fonts_workflow();
             self.inspector.font.list.update(cx, |list, cx| {
                 let fonts = list.delegate_mut();
-                fonts.rows = font_rows(&self.document.project, &fonts.families, workflow);
+                let attachments = self
+                    .playback
+                    .info
+                    .as_ref()
+                    .map_or(&[][..], |info| info.fonts.as_slice());
+                fonts.rows = font_rows(
+                    &self.document.project,
+                    attachments,
+                    &fonts.families,
+                    workflow,
+                );
                 if !fonts.rows.iter().any(|row| row.family.as_ref() == selected) {
                     let unavailable = FontRow::unavailable(selected.clone().into());
                     let index = if workflow {
@@ -451,8 +461,17 @@ impl FontRow {
     }
 }
 
-fn font_rows(project: &Project, families: &[SharedString], workflow: bool) -> Vec<FontRow> {
-    let embedded = embedded_rows(project, workflow);
+fn font_rows(
+    project: &Project,
+    attachments: &[FontResource],
+    families: &[SharedString],
+    workflow: bool,
+) -> Vec<FontRow> {
+    let mut embedded = embedded_rows(&project.rendering.fonts, workflow);
+    for mut row in embedded_rows(attachments, workflow) {
+        row.label = format!("{} · Video", row.label).into();
+        embedded.push(row);
+    }
     if workflow {
         embedded
             .into_iter()
@@ -470,8 +489,8 @@ fn font_rows(project: &Project, families: &[SharedString], workflow: bool) -> Ve
     }
 }
 
-fn embedded_rows(project: &Project, workflow: bool) -> Vec<FontRow> {
-    let mut fonts = project.rendering.fonts.iter().collect::<Vec<_>>();
+fn embedded_rows(resources: &[FontResource], workflow: bool) -> Vec<FontRow> {
+    let mut fonts = resources.iter().collect::<Vec<_>>();
     fonts.sort_by_cached_key(|font| font.name.to_lowercase());
     fonts
         .into_iter()

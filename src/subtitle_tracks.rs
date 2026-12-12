@@ -4,7 +4,6 @@ mod timed_text;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::{fs, io};
 
 use anyhow::{Context, Result, ensure};
@@ -14,6 +13,7 @@ use ffmpeg_next as ff;
 
 use crate::formats::{self, Format};
 use crate::model::Project;
+pub use crate::model::formatting::FontResource as Font;
 
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
 
@@ -253,33 +253,34 @@ pub fn inspect(input: &format::context::Input) -> Vec<Track> {
         .collect()
 }
 
-#[derive(Clone, Debug)]
-pub struct Font {
-    pub filename: String,
-    pub data: Arc<[u8]>,
-}
-
 pub fn fonts(input: &format::context::Input) -> Vec<Font> {
     input
         .streams()
         .filter_map(|stream| {
             let parameters = stream.parameters();
-            if !matches!(parameters.id(), codec::Id::TTF | codec::Id::OTF) {
+            if parameters.medium() != ff::media::Type::Attachment {
                 return None;
             }
-            let filename = stream.metadata().get("filename")?.to_owned();
             // SAFETY: The attachment is owned by this live input and copied before it closes.
             let data = unsafe {
                 let raw = &*parameters.as_ptr();
                 if raw.extradata.is_null() || raw.extradata_size <= 0 {
                     return None;
                 }
-                Arc::from(std::slice::from_raw_parts(
-                    raw.extradata,
-                    raw.extradata_size as usize,
-                ))
+                std::slice::from_raw_parts(raw.extradata, raw.extradata_size as usize)
             };
-            Some(Font { filename, data })
+            // Some Matroska muxers use font/ttf or font/otf, which FFmpeg
+            // can expose as attachments without a recognized codec.
+            if !matches!(parameters.id(), codec::Id::TTF | codec::Id::OTF)
+                && ttf_parser::Face::parse(data, 0).is_err()
+            {
+                return None;
+            }
+            let filename = stream
+                .metadata()
+                .get("filename")
+                .map_or_else(|| format!("attachment-{}", stream.index()), str::to_owned);
+            Some(Font::new(filename, data.to_vec()))
         })
         .collect()
 }

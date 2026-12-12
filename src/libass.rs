@@ -50,6 +50,26 @@ struct Api {
 }
 
 impl Api {
+    unsafe fn add_fonts(&self, library: NonNull<c_void>, fonts: &[FontResource]) {
+        for font in fonts {
+            let (Ok(name), Ok(size)) = (
+                CString::new(font.name.as_str()),
+                c_int::try_from(font.bytes.len()),
+            ) else {
+                continue;
+            };
+            // SAFETY: The caller owns a live library. libass copies the data during this call.
+            unsafe {
+                (self.add_font)(
+                    library.as_ptr(),
+                    name.as_ptr(),
+                    font.bytes.as_ptr().cast(),
+                    size,
+                )
+            };
+        }
+    }
+
     fn load() -> Result<Self> {
         let candidates: &[&str] = if cfg!(target_os = "macos") {
             &["libass.9.dylib", "libass.dylib"]
@@ -110,7 +130,7 @@ pub struct Renderer {
     script: Vec<u8>,
     size: (i32, i32),
     overlay: Option<Overlay>,
-    attached_fonts: Vec<crate::subtitle_tracks::Font>,
+    attached_fonts: Vec<FontResource>,
     project_fonts: Option<Arc<Vec<FontResource>>>,
     track_coverage: bool,
     video_matrix: Option<ColorMatrix>,
@@ -126,7 +146,7 @@ impl Renderer {
         true
     }
 
-    pub fn new(fonts: &[crate::subtitle_tracks::Font]) -> Result<Self> {
+    pub fn new(fonts: &[FontResource]) -> Result<Self> {
         let api = Api::load()?;
         // SAFETY: The library is live and each successful constructor is matched by its destructor.
         unsafe {
@@ -138,20 +158,7 @@ impl Renderer {
             {
                 set_messages(library.as_ptr(), discard_log, std::ptr::null_mut());
             }
-            for font in fonts {
-                let (Ok(name), Ok(size)) = (
-                    CString::new(font.filename.as_str()),
-                    c_int::try_from(font.data.len()),
-                ) else {
-                    continue;
-                };
-                (api.add_font)(
-                    library.as_ptr(),
-                    name.as_ptr(),
-                    font.data.as_ptr().cast(),
-                    size,
-                );
-            }
+            api.add_fonts(library, fonts);
             let Some(renderer) = NonNull::new((api.renderer_init)(library.as_ptr())) else {
                 (api.library_done)(library.as_ptr());
                 anyhow::bail!("Initialize libass renderer");
@@ -180,7 +187,7 @@ impl Renderer {
         }
     }
 
-    pub fn for_export(fonts: &[crate::subtitle_tracks::Font]) -> Result<Self> {
+    pub fn for_export(fonts: &[FontResource]) -> Result<Self> {
         let mut renderer = Self::new(fonts)?;
         renderer.track_coverage = true;
         Ok(renderer)
@@ -307,25 +314,9 @@ impl Renderer {
             *self = self.fork()?;
         }
         if let Some(fonts) = fonts {
-            for font in fonts.iter() {
-                let (Ok(name), Ok(size)) = (
-                    CString::new(font.name.as_str()),
-                    c_int::try_from(font.bytes.len()),
-                ) else {
-                    continue;
-                };
-                // SAFETY: libass copies the font data while the project resource is live.
-                unsafe {
-                    (self.api.add_font)(
-                        self.library.as_ptr(),
-                        name.as_ptr(),
-                        font.bytes.as_ptr().cast(),
-                        size,
-                    )
-                };
-            }
-            // SAFETY: the live renderer and library now contain the new font set.
+            // SAFETY: The renderer and its library stay live for both calls.
             unsafe {
+                self.api.add_fonts(self.library, fonts);
                 (self.api.set_fonts)(
                     self.renderer.as_ptr(),
                     null(),
