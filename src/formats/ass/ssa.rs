@@ -11,12 +11,16 @@ pub(super) fn alignment(n: u8) -> u8 {
     }
 }
 
-pub(super) fn styles(out: &mut impl Write, project: &Project, names: [&str; 2]) -> Result<()> {
+pub(super) fn styles<'a>(
+    out: &mut impl Write,
+    project: &Project,
+    fallbacks: impl Iterator<Item = (&'a str, u8)>,
+) -> Result<()> {
     writeln!(
         out,
         "[V4 Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding"
     )?;
-    for (name, border) in names.into_iter().zip([1, 3]) {
+    for (name, border) in fallbacks {
         writeln!(
             out,
             "Style: {name},sans-serif,54,16777215,16777215,1184274,0,0,0,{border},3,0,10,0,0,0,0,1"
@@ -80,6 +84,7 @@ mod tests {
         assert!(text.contains("TertiaryColour"));
         assert_eq!(text.matches("Dialogue: Marked=0,").count(), 9);
         let restored = formats::decode(Format::Ssa, text)?.0;
+        assert_eq!(restored.styles.len(), 9);
         for (i, cue) in restored.cues.iter().enumerate() {
             assert_eq!(cue.layout.alignment, i as u8 + 1);
             assert_eq!(

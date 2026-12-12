@@ -860,10 +860,21 @@ pub(super) fn encode_mapped(
             .expect("finite style catalog")
     });
     let fallback_styles = fallback_styles.each_ref().map(String::as_str);
+    let mut needed = [false; 2];
+    for cue in &project.cues {
+        if linked_style(project, cue).is_none() {
+            needed[fallback_index(cue)] = true;
+        }
+    }
+    let fallbacks = fallback_styles
+        .into_iter()
+        .zip([1, 3])
+        .zip(needed)
+        .filter_map(|(style, used)| used.then_some(style));
     if ssa {
-        ssa::styles(out, project, fallback_styles)?;
+        ssa::styles(out, project, fallbacks)?;
     } else {
-        write_editor_styles(out, fallback_styles)?;
+        write_editor_styles(out, fallbacks)?;
         for (name, style) in &project.styles {
             write_native_style(out, name, style)?;
         }
@@ -1050,12 +1061,26 @@ fn record_cue<W: Write, T>(
     Ok(result)
 }
 
-fn write_editor_styles(out: &mut impl Write, names: [&str; 2]) -> Result<()> {
+fn linked_style<'a>(project: &'a Project, cue: &'a Cue) -> Option<(&'a str, &'a CueStyle)> {
+    let name = cue.style.as_deref()?;
+    let style = project.styles.get(name)?;
+    (style.border_style == cue.layout.border_style && !name.contains([',', '\n', '\r']))
+        .then_some((name, style))
+}
+
+fn fallback_index(cue: &Cue) -> usize {
+    usize::from(cue.layout.border_style == 3)
+}
+
+fn write_editor_styles<'a>(
+    out: &mut impl Write,
+    fallbacks: impl Iterator<Item = (&'a str, u8)>,
+) -> Result<()> {
     writeln!(
         out,
         "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
     )?;
-    for (name, border) in names.into_iter().zip([1, 3]) {
+    for (name, border) in fallbacks {
         writeln!(
             out,
             "Style: {name}, sans-serif,54,&H00FFFFFF,&H00FFFFFF,&H00121212,&H00000000,0,0,0,0,100,100,0,0,{border},3,0,5,0,0,0,1"
@@ -1167,19 +1192,8 @@ fn encode_cue(
     let has_clip_override =
         changes().any(|change| matches!(change, Change::RectangleClip { .. } | Change::Mask(_)));
     let has_alignment_override = changes().any(|change| matches!(change, Change::Alignment(_)));
-    let linked = cue.style.as_deref().and_then(|name| {
-        project
-            .styles
-            .get(name)
-            .filter(|s| {
-                s.border_style == cue.layout.border_style && !name.contains([',', '\n', '\r'])
-            })
-            .map(|s| (name, s))
-    });
-    let style = linked.map_or(
-        fallback_styles[usize::from(cue.layout.border_style == 3)],
-        |(name, _)| name,
-    );
+    let linked = linked_style(project, cue);
+    let style = linked.map_or(fallback_styles[fallback_index(cue)], |(name, _)| name);
     let compound = mask::compound(cue);
     let feathered = cue.feathered();
     let fixed_layers = (compound
@@ -1637,6 +1651,43 @@ mod tests {
         encode(&project, &mut bytes, false)?;
         let text = std::str::from_utf8(&bytes)?;
         assert!(text.contains(r"b{\fs88}cd"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn ass_round_trips_keep_unused_styles_without_growing_the_catalog() -> Result<()> {
+        let mut project = Project::default();
+        let id = project.add(0., 2., "Sign");
+        assert!(project.save_style(id, "Default", 0.));
+        assert!(project.save_style(id, "Caption", 0.));
+        for _ in 0..3 {
+            let mut bytes = vec![];
+            encode(&project, &mut bytes, false)?;
+            project = decode(std::str::from_utf8(&bytes)?)?.0;
+            assert_eq!(project.styles.len(), 2);
+            assert!(project.styles.contains_key("Default"));
+            assert_eq!(project.cues[0].style.as_deref(), Some("Caption"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ass_only_adds_the_required_fallback_without_shadowing_a_named_style() -> Result<()> {
+        for (border, name) in [(1, "Default"), (3, "Box")] {
+            let mut project = Project::default();
+            let id = project.add(0., 1., "Linked");
+            assert!(project.save_style(id, name, 0.));
+            project.add(1., 2., "Local");
+            project.cues[1].layout.border_style = border;
+            let mut bytes = vec![];
+            encode(&project, &mut bytes, false)?;
+            let restored = decode(std::str::from_utf8(&bytes)?)?.0;
+            assert_eq!(restored.styles.len(), 2);
+            assert_eq!(restored.cues[0].style.as_deref(), Some(name));
+            let fallback = restored.cues[1].style.as_ref().unwrap();
+            assert_ne!(fallback, name);
+            assert_eq!(restored.styles[fallback].border_style, border);
+        }
         Ok(())
     }
 
