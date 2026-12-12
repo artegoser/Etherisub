@@ -158,11 +158,14 @@ impl Editor {
         } else {
             layout.properties_width < 358.
         };
-        let properties = if let Some(sync) = &self.track_sync {
-            self.timing_panel(sync, cx).into_any_element()
-        } else {
-            self.inspector_view(cx).into_any_element()
-        };
+        let properties = div()
+            .relative()
+            .size_full()
+            .child(self.inspector_view(cx))
+            .when(self.track_sync.is_some(), |panel| {
+                panel.child(div().absolute().inset_0().occlude().bg(rgba(0x00000042)))
+            })
+            .into_any_element();
         Workspace {
             layout,
             preview,
@@ -180,6 +183,7 @@ impl Editor {
             self.tab
         };
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -194,6 +198,10 @@ impl Editor {
             .when(self.track_sync.is_none(), |panel| {
                 panel.child(self.workspace_tabs(cx))
             })
+            .when_some(
+                self.track_sync.as_ref().filter(|s| !s.analyzing()),
+                |panel, sync| panel.child(self.offset_popup(sync, cx)),
+            )
     }
 
     fn status_bar(&self, corners: Corners<Pixels>) -> StatusBar {
@@ -238,6 +246,10 @@ impl Editor {
 
     fn with_dialogs(&self, surface: Div, corners: Corners<Pixels>, cx: &mut Context<Self>) -> Div {
         surface
+            .when_some(
+                self.track_sync.as_ref().filter(|s| s.analyzing()),
+                |editor, sync| editor.child(self.auto_sync_dialog(sync, corners, cx)),
+            )
             .when_some(self.track_settings.as_ref(), |editor, settings| {
                 editor.child(self.track_settings_dialog(settings, corners, cx))
             })

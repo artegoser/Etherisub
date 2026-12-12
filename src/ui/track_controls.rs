@@ -107,14 +107,16 @@ impl Editor {
         let mut bar = div().flex().min_w_0().items_center().gap(px(4.0));
         if supported {
             let committed = self.document.embedded.as_ref().map(|track| track.index);
-            let width = px(if committed.is_none() || compact {
+            let width = px(if compact {
+                62.
+            } else if committed.is_none() {
                 98.0
             } else {
                 136.0
             });
             let select = Selector::new(
                 "subtitle-track-select",
-                "Subtitles",
+                if compact { "CC" } else { "Subtitles" },
                 target.clone(),
                 |index, editor, window, cx| {
                     let track = editor
@@ -138,7 +140,11 @@ impl Editor {
                         } else {
                             track.metadata.title.clone()
                         };
-                        Choice::new(track.index, track.label()).display(format!("CC {name}"))
+                        Choice::new(track.index, track.label()).display(if compact {
+                            format!("S{}", track.index)
+                        } else {
+                            format!("CC {name}")
+                        })
                     })
                     .collect(),
             )
@@ -202,7 +208,7 @@ impl Editor {
             let current = info.selected_audio;
             let select = Selector::new(
                 "audio-track-select",
-                "Audio",
+                if compact { "A" } else { "Audio" },
                 target.clone(),
                 |index, editor, window, cx| {
                     if let Some(info) = &mut editor.playback.info
@@ -226,15 +232,23 @@ impl Editor {
                         } else {
                             track.index.to_string()
                         };
-                        Choice::new(track.index, track.label()).display(format!("Audio {name}"))
+                        Choice::new(track.index, track.label()).display(if compact {
+                            format!("A{}", track.index)
+                        } else {
+                            format!("Audio {name}")
+                        })
                     })
                     .collect(),
             )
             .selected(current)
-            .fit_width(px(if compact { 158.0 } else { 280.0 }))
             .height(px(24.0))
             .menu_width(px(385.0))
             .disabled(working);
+            let select = if compact {
+                select.width(px(62.))
+            } else {
+                select.fit_width(px(280.))
+            };
             bar = bar.child(
                 div()
                     .flex()

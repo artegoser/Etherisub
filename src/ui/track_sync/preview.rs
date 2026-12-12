@@ -43,7 +43,7 @@ impl Editor {
     }
 
     fn monitored_offset(&self, cx: &App) -> i32 {
-        let Some(sync) = self.track_sync.as_ref().filter(|s| s.media) else {
+        let Some(sync) = self.track_sync.as_ref().filter(|s| s.target.media()) else {
             return 0;
         };
         let audio = self.playback.info.as_ref().and_then(|i| i.selected_audio);
@@ -69,7 +69,7 @@ impl Editor {
             return;
         };
         let mut scene = sync.preview.take();
-        if sync.media {
+        if sync.target.media() {
             if let Some(preview) = &mut scene
                 && let Some(index) = preview.stream
             {
@@ -89,7 +89,7 @@ impl Editor {
                 scene
                     .get_or_insert_with(|| TimingPreview::new(self.document.project.clone(), None))
                     .shift(|cue| {
-                        if sync.includes(cue) {
+                        if sync.includes(sync.target, cue) {
                             sync.cue_delta(cue, ms)
                         } else {
                             0.
@@ -117,29 +117,27 @@ impl Editor {
         }
     }
 
-    pub(super) fn switch_timing_target(
+    pub(super) fn select_timing_target(
         &mut self,
-        media: bool,
+        target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(sync) = &mut self.track_sync else {
             return;
         };
-        if sync.media == media {
-            return;
+        if target.media() != sync.target.media() {
+            sync.preview = None;
+            sync.loading = None;
         }
-        sync.media = media;
-        sync.preview = None;
-        sync.loading = None;
+        sync.target = target;
         sync.error = None;
         sync.drag = None;
-        sync.scroll.set_offset(Point::default());
         self.focus.focus(window);
-        if media && let Some(index) = sync.active {
+        if let Target::Track(index) = target {
             self.preview_stream(index, window, cx);
         } else {
-            if let Some(index) = sync.original_audio {
+            if let Some(index) = sync.reference {
                 self.monitor_audio(index, window, cx);
             }
             self.refresh_timing_preview(cx);
@@ -152,13 +150,12 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(sync) = self.track_sync.as_mut().filter(|s| s.media) else {
+        let Some(sync) = self.track_sync.as_mut().filter(|s| s.target.media()) else {
             return;
         };
         let Some(row) = sync.rows.iter().find(|r| r.index == index) else {
             return;
         };
-        sync.active = Some(index);
         sync.error = None;
         self.focus.focus(window);
         if row.audio {

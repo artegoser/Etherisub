@@ -3,13 +3,19 @@ use gpui_component::Disableable;
 
 use crate::model::timecode;
 
-use crate::ui::{Editor, IconLabel, MONO, icon_button, palette, timeline};
+use crate::ui::{Editor, IconLabel, MONO, button, icon_button, palette, timeline};
 
 pub(super) const HEIGHT: f32 = 42.0;
 
 impl Editor {
     pub(super) fn transport(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let width_px = self.ruler_bounds.get().size.width;
+        let compact = if width_px > px(0.) {
+            width_px < px(750.)
+        } else {
+            compact
+        };
         let playing = self.playback.clock.is_some();
         let time = self.timeline_position(self.playback.time);
         let duration = self.duration();
@@ -22,6 +28,29 @@ impl Editor {
             .as_ref()
             .filter(|_| !compact)
             .map(|info| format!("{} × {}  ·  {:.3} fps", info.width, info.height, info.fps));
+        let clock = div()
+            .flex_none()
+            .flex()
+            .font_family(MONO)
+            .when_else(
+                compact,
+                |d| d.flex_col().justify_center(),
+                |d| d.items_center().gap(px(6.)),
+            )
+            .child(
+                div()
+                    .w(clock_width)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.playhead))
+                    .child(timecode(time, '.', 3)),
+            )
+            .child(
+                div()
+                    .w(frame_width)
+                    .text_color(rgb(p.muted))
+                    .text_size(px(11.))
+                    .child(format!("F {}", self.document.project.frame(time))),
+            );
         div()
             .flex()
             .items_center()
@@ -81,51 +110,45 @@ impl Editor {
                         .when(self.cue().is_none(), |button| button.opacity(0.55)),
                     ),
             )
-            .child(
-                div()
-                    .w(clock_width)
-                    .flex_none()
-                    .truncate()
-                    .font_family(MONO)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.playhead))
-                    .child(timecode(time, '.', 3)),
-            )
-            .child(
-                div()
-                    .w(frame_width)
-                    .flex_none()
-                    .truncate()
-                    .font_family(MONO)
-                    .text_color(rgb(p.muted))
-                    .text_size(px(11.0))
-                    .child(format!("F {}", self.document.project.frame(time))),
-            )
+            .child(clock)
             .when(
                 !self.document.project.cues.is_empty()
                     || self.playback.info.as_ref().is_some_and(|info| {
                         !info.audio_tracks.is_empty() || !info.subtitles.is_empty()
                     }),
                 |bar| {
+                    let busy = self.media_job.is_some()
+                        || (self.playback.loading && self.track_sync.is_none());
                     bar.child(
                         icon_button(
                             "sync-tracks",
                             "wave-sine",
-                            IconLabel::Text("Sync"),
-                            self.track_sync.is_some(),
-                            cx.listener(|editor, _, window, cx| editor.open_track_sync(window, cx)),
+                            if compact && width_px < px(600.) {
+                                IconLabel::Hint("Auto Sync")
+                            } else {
+                                IconLabel::Text("Auto Sync")
+                            },
+                            self.track_sync.as_ref().is_some_and(|s| s.analyzing()),
+                            cx.listener(|editor, _, window, cx| editor.open_auto_sync(window, cx)),
                             cx,
                         )
-                        .tooltip("Timing and Auto Sync · D to adjust with the mouse")
-                        .disabled(
-                            self.media_job.is_some()
-                                || (self.playback.loading && self.track_sync.is_none()),
-                        ),
+                        .disabled(busy),
+                    )
+                    .child(
+                        button(
+                            "offset-tracks",
+                            "Offset",
+                            self.track_sync.as_ref().is_some_and(|s| !s.analyzing()),
+                            cx.listener(|editor, _, window, cx| editor.open_offset(window, cx)),
+                            cx,
+                        )
+                        .tooltip("Manual timing offset · D")
+                        .disabled(busy),
                     )
                 },
             )
             .when(self.track_sync.is_none(), |bar| {
-                bar.child(self.track_selectors(compact, cx))
+                bar.child(self.track_selectors(width_px < px(690.), cx))
             })
             .child(
                 div()

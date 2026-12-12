@@ -31,8 +31,17 @@ impl TrackSync {
     fn field(&self) -> &Entity<InputState> {
         self.rows
             .iter()
-            .find(|r| self.media && Some(r.index) == self.active)
+            .find(|r| self.target == Target::Track(r.index))
             .map_or(&self.offset, |r| &r.offset)
+    }
+
+    fn update_drag(&mut self, x: Pixels, fine: bool, window: &mut Window, cx: &mut App) {
+        if let Some(drag) = &mut self.drag {
+            let value = drag.advance(x, fine);
+            if read_ms(self.field(), cx) != Ok(value) {
+                write_ms(self.field(), value, window, cx);
+            }
+        }
     }
 
     pub(super) fn quick(&self) -> bool {
@@ -43,13 +52,15 @@ impl TrackSync {
 impl Editor {
     pub(in crate::ui) fn quick_offset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.track_sync.is_none() {
-            self.open_track_sync(window, cx);
+            self.open_offset(window, cx);
         }
         if self.media_job.is_some() {
             return;
         }
         if let Some(sync) = &mut self.track_sync {
-            sync.auto = false;
+            if sync.auto.is_some() {
+                return;
+            }
             sync.drag = if sync.quick() {
                 None
             } else {
@@ -95,8 +106,8 @@ impl Editor {
             return true;
         }
         if key.key == "escape" {
-            if sync.auto {
-                self.toggle_analysis(window, cx);
+            if sync.auto.is_some() {
+                self.cancel_analysis(window, cx);
             } else {
                 self.close_track_sync(window, cx);
             }
@@ -114,6 +125,12 @@ impl Editor {
             } else {
                 return true;
             }
+        } else if sync.auto.is_some() {
+            if key.key == "enter" && !event.is_held {
+                self.analyze_tracks(window, cx);
+            } else {
+                return true;
+            }
         } else if sync.field().focus_handle(cx).is_focused(window) {
             return true;
         } else {
@@ -122,9 +139,7 @@ impl Editor {
                 "space" if !event.is_held => self.toggle_play(window, cx),
                 "left" | "right" => self.step_frame(key.key == "right", window, cx),
                 "enter" if !event.is_held && self.media_job.is_none() => {
-                    if sync.auto {
-                        self.analyze_tracks(window, cx);
-                    } else if sync.has_changes(cx) {
+                    if sync.has_changes(cx) {
                         self.apply_offsets(window, cx);
                     }
                 }
@@ -136,47 +151,76 @@ impl Editor {
         true
     }
 
-    pub(in crate::ui) fn freeze_quick_offset(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(sync) = &mut self.track_sync
-            && sync.quick()
-        {
-            sync.drag = None;
-            cx.notify();
-            return true;
-        }
-        false
-    }
-
-    pub(in crate::ui) fn release_offset_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(sync) = &mut self.track_sync
-            && !sync.quick()
-            && sync.drag.take().is_some()
-        {
-            cx.notify();
-        }
-    }
-
-    pub(in crate::ui) fn drag_offset(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(sync) = &mut self.track_sync else {
-            return false;
-        };
-        let Some(drag) = &mut sync.drag else {
-            return false;
-        };
-        if !drag.quick && event.pressed_button != Some(MouseButton::Left) {
-            sync.drag = None;
-            return false;
-        }
-        let value = drag.advance(event.position.x, event.modifiers.shift);
-        if read_ms(sync.field(), cx) != Ok(value) {
-            write_ms(sync.field(), value, window, cx);
-        }
-        true
+    // The popup occludes the tracks. Capture motion across both surfaces so
+    // scrubbing continues when the pointer crosses their boundary.
+    fn offset_capture(&self, cx: &Context<Self>) -> impl IntoElement {
+        let target = cx.entity().downgrade();
+        let dragging = self
+            .track_sync
+            .as_ref()
+            .is_some_and(|sync| sync.drag.is_some());
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                if dragging {
+                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                }
+                let press = target.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = press.update(cx, |editor, cx| {
+                        if let Some(sync) = &mut editor.track_sync
+                            && sync.quick()
+                        {
+                            sync.drag = None;
+                            if event.button == MouseButton::Left {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                            }
+                            cx.notify();
+                        }
+                    });
+                });
+                let movement = target.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = movement.update(cx, |editor, cx| {
+                        let Some(sync) = &mut editor.track_sync else {
+                            return;
+                        };
+                        let Some(drag) = &mut sync.drag else { return };
+                        if !drag.quick && event.pressed_button != Some(MouseButton::Left) {
+                            sync.drag = None;
+                            cx.notify();
+                            return;
+                        }
+                        sync.update_drag(event.position.x, event.modifiers.shift, window, cx);
+                        cx.stop_propagation();
+                    });
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = target.update(cx, |editor, cx| {
+                        if let Some(sync) = &mut editor.track_sync
+                            && !sync.quick()
+                            && sync.drag.is_some()
+                        {
+                            sync.update_drag(event.position.x, event.modifiers.shift, window, cx);
+                            sync.drag = None;
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     pub(super) fn offset_control(&self, sync: &TrackSync, cx: &Context<Self>) -> Div {
@@ -284,19 +328,9 @@ impl Editor {
             .flex()
             .gap(px(6.))
             .items_center()
+            .child(self.offset_target(sync, cx))
             .child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(if sync.media {
-                        format!("Track {} offset", sync.active.unwrap_or_default())
-                    } else {
-                        "Offset".to_owned()
-                    }),
-            )
-            .child(
-                div().w(px(120.)).child(
+                div().w(px(96.)).child(
                     input
                         .view(
                             "offset-ms",
@@ -314,6 +348,7 @@ impl Editor {
                                     });
                                     window.prevent_default();
                                     cx.stop_propagation();
+                                    cx.notify();
                                 }
                             }),
                             cx,
@@ -344,7 +379,7 @@ impl Editor {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .child(self.offset_capture(cx))
             .child(row)
             .child(slider)
             .child(legend)

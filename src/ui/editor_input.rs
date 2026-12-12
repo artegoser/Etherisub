@@ -64,11 +64,6 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.freeze_quick_offset(cx) {
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
         if self.formatting_editor.drag.take().is_some() {
             self.finish_history();
         }
@@ -107,8 +102,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag_offset(event, window, cx) || self.drag_adjustment(event.position.x, window, cx)
-        {
+        if self.drag_adjustment(event.position.x, window, cx) {
             return;
         }
         self.move_preview(event.position, window, cx);
@@ -131,7 +125,6 @@ impl Editor {
         self.finish_preview_pan(button, cx);
         self.release_timeline_drag(event, window, cx);
         if button == MouseButton::Left {
-            self.release_offset_drag(cx);
             if self.formatting_editor.drag.take().is_some() {
                 self.finish_history();
             }

@@ -594,12 +594,12 @@ impl Editor {
                                     Editor::review_cue_issues,
                                 ))
                                 .item(
-                                    menu_item(
-                                        &project,
-                                        "Track timing and Auto Sync…",
-                                        Editor::open_track_sync,
-                                    )
-                                    .icon(icon("wave-sine")),
+                                    menu_item(&project, "Manual offset…", Editor::open_offset)
+                                        .icon(icon("adjustments")),
+                                )
+                                .item(
+                                    menu_item(&project, "Auto Sync…", Editor::open_auto_sync)
+                                        .icon(icon("wave-sine")),
                                 );
                             if let Some(container) = container {
                                 menu = menu.separator().item(menu_item(

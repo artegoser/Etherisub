@@ -3,9 +3,7 @@ use std::{
     path::Path,
 };
 
-use super::{
-    Editor, file_picker, media_workflows::MediaJob, scrolling::ScrollThumb, settings::Settings,
-};
+use super::{Editor, file_picker, media_workflows::MediaJob, settings::Settings};
 use crate::model::{Cue, Project};
 use crate::subtitle_tracks::{
     Container,
@@ -32,25 +30,40 @@ enum Analysis {
     Media(BTreeMap<usize, Estimate>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    All,
+    Selected,
+    Media,
+    Track(usize),
+}
+
+impl Target {
+    fn media(self) -> bool {
+        matches!(self, Self::Media | Self::Track(_))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AutoSync {
+    target: Target,
+    reference: Option<usize>,
+    return_to_offset: bool,
+}
+
 pub(super) struct TrackSync {
-    scroll: ScrollHandle,
-    thumb: ScrollThumb,
-    tracks_scroll: ScrollHandle,
-    tracks_thumb: ScrollThumb,
-    auto: bool,
+    auto: Option<AutoSync>,
     drag: Option<offset::OffsetDrag>,
-    active: Option<usize>,
+    target: Target,
     original_audio: Option<usize>,
+    reference: Option<usize>,
     preview: Option<preview::TimingPreview>,
     loading: Option<usize>,
     _subscriptions: Vec<Subscription>,
     source: Option<Source>,
-    reference: Option<usize>,
-    media: bool,
     rows: Vec<Row>,
     offset: Entity<InputState>,
     selection: Option<BTreeSet<u64>>,
-    selected_only: bool,
     alignment: Option<Alignment>,
     refine: bool,
     error: Option<String>,
@@ -81,8 +94,8 @@ fn sync_method(cx: &App) -> Method {
 }
 
 impl TrackSync {
-    fn includes(&self, cue: &Cue) -> bool {
-        !self.selected_only
+    fn includes(&self, target: Target, cue: &Cue) -> bool {
+        target != Target::Selected
             || self
                 .selection
                 .as_ref()
@@ -112,15 +125,6 @@ impl TrackSync {
         }
         Ok(offsets)
     }
-
-    fn reset_analysis(&mut self) {
-        self.alignment = None;
-        self.refine = false;
-        self.error = None;
-        for row in &mut self.rows {
-            row.estimate = None;
-        }
-    }
 }
 
 fn section_delta(alignment: &Alignment, time: f64) -> i32 {
@@ -135,11 +139,57 @@ fn section_delta(alignment: &Alignment, time: f64) -> i32 {
 }
 
 impl Editor {
-    pub(super) fn open_track_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_offset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.track_sync.is_some() {
             self.close_track_sync(window, cx);
+        } else {
+            self.start_timing(window, cx);
+        }
+    }
+
+    pub(super) fn open_auto_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
             return;
         }
+        let return_to_offset = self.track_sync.is_some();
+        if !return_to_offset {
+            self.start_timing(window, cx);
+        }
+        if let Some(sync) = &mut self.track_sync {
+            let target = match sync.target {
+                Target::Track(_) if sync.rows.len() > 1 => Target::Media,
+                Target::Track(_) if !self.document.project.cues.is_empty() => Target::All,
+                target => target,
+            };
+            sync.auto = Some(AutoSync {
+                target,
+                reference: sync.reference,
+                return_to_offset,
+            });
+            sync.drag = None;
+            sync.error = None;
+            self.focus.focus(window);
+            cx.notify();
+        }
+    }
+
+    fn cancel_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_job.is_some() {
+            return;
+        }
+        if let Some(sync) = &mut self.track_sync
+            && sync.auto.is_some_and(|auto| auto.return_to_offset)
+        {
+            sync.auto = None;
+            sync.error = None;
+            self.focus.focus(window);
+            cx.notify();
+        } else {
+            self.close_track_sync(window, cx);
+        }
+    }
+
+    fn start_timing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.media_job.is_some()
             || self.playback.loading
             || self.timeline_drag.is_some()
@@ -217,33 +267,29 @@ impl Editor {
         let selection = (!ids.is_empty() && ids.len() < count).then_some(ids);
         let offset = field();
         self.focus.focus(window);
-        let active = reference.or_else(|| rows.first().map(|r| r.index));
+        let target = if count == 0 {
+            Target::Track(reference.unwrap_or(rows[0].index))
+        } else {
+            Target::All
+        };
         self.track_sync = Some(TrackSync {
-            active,
+            target,
             original_audio: reference,
+            reference,
             loading: None,
-            scroll: ScrollHandle::new(),
-            thumb: ScrollThumb::default(),
-            tracks_scroll: ScrollHandle::new(),
-            tracks_thumb: ScrollThumb::default(),
             preview: None,
-            auto: false,
+            auto: None,
             drag: None,
             _subscriptions: subscriptions,
-            reference,
             source,
             rows,
             offset,
-            media: count == 0,
             selection,
-            selected_only: false,
             alignment: None,
             refine: false,
             error: None,
         });
-        if count == 0
-            && let Some(index) = active
-        {
+        if let Target::Track(index) = target {
             self.preview_stream(index, window, cx);
         } else {
             self.refresh_timing_preview(cx);
@@ -270,21 +316,24 @@ impl Editor {
         let Some(sync) = &mut self.track_sync else {
             return;
         };
-        let (Some(source), Some(reference)) = (sync.source.clone(), sync.reference) else {
+        let Some(auto) = sync.auto else { return };
+        let (Some(source), Some(reference)) = (sync.source.clone(), auto.reference) else {
             return;
         };
-        if self.media_job.is_some() {
+        if self.media_job.is_some() || !sync.can_analyze() {
             return;
         }
         sync.error = None;
         let method = sync_method(cx);
-        let cues = (!sync.media).then(|| {
+        let cues = (!auto.target.media()).then(|| {
             self.document
                 .project
                 .cues
                 .iter()
                 .filter(|cue| {
-                    sync.includes(cue) && !cue.is_drawing() && !cue.text.trim().is_empty()
+                    sync.includes(auto.target, cue)
+                        && !cue.is_drawing()
+                        && !cue.text.trim().is_empty()
                 })
                 .map(|cue| (cue.start, cue.end))
                 .collect()
@@ -304,32 +353,43 @@ impl Editor {
             let result = work.await;
             let _ = target.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
-                if let Some(sync) = &mut editor.track_sync {
-                    match result {
-                        Ok(Analysis::Editor(alignment)) => {
-                            sync.auto = false;
-                            write_ms(&sync.offset, alignment.global.milliseconds(), window, cx);
-                            sync.alignment = Some(alignment);
-                            sync.refine = false;
-                        }
-                        Ok(Analysis::Media(mut estimates)) => {
-                            sync.auto = false;
-                            for row in &mut sync.rows {
-                                row.estimate = estimates.remove(&row.index);
-                                match row.estimate {
-                                    Some(Estimate::Offset(ms)) => {
-                                        write_ms(&row.offset, ms, window, cx)
-                                    }
-                                    Some(Estimate::Reference) => {
-                                        write_ms(&row.offset, 0, window, cx)
-                                    }
-                                    _ => {}
-                                }
+                let Some(sync) = &mut editor.track_sync else {
+                    return;
+                };
+                let target = match result {
+                    Ok(Analysis::Editor(alignment)) => {
+                        write_ms(&sync.offset, alignment.global.milliseconds(), window, cx);
+                        sync.alignment = Some(alignment);
+                        sync.refine = false;
+                        auto.target
+                    }
+                    Ok(Analysis::Media(mut estimates)) => {
+                        for row in &mut sync.rows {
+                            row.estimate = estimates.remove(&row.index);
+                            match row.estimate {
+                                Some(Estimate::Offset(ms)) => write_ms(&row.offset, ms, window, cx),
+                                Some(Estimate::Reference) => write_ms(&row.offset, 0, window, cx),
+                                _ => {}
                             }
                         }
-                        Err(error) => sync.error = Some(format!("{error:#}")),
+                        let first = sync
+                            .rows
+                            .iter()
+                            .find(
+                                |row| matches!(row.estimate, Some(Estimate::Offset(ms)) if ms != 0),
+                            )
+                            .or_else(|| sync.rows.iter().find(|row| row.index != reference));
+                        Target::Track(first.map_or(reference, |row| row.index))
                     }
-                }
+                    Err(error) => {
+                        sync.error = Some(format!("{error:#}"));
+                        cx.notify();
+                        return;
+                    }
+                };
+                sync.reference = auto.reference;
+                sync.auto = None;
+                editor.select_timing_target(target, window, cx);
                 editor.refresh_timing_preview(cx);
             });
         })
@@ -340,7 +400,7 @@ impl Editor {
         let Some(sync) = &mut self.track_sync else {
             return;
         };
-        if sync.media {
+        if sync.target.media() {
             match sync.media_offsets(cx) {
                 Ok(offsets) => self.save_synced_tracks(offsets, window, cx),
                 Err(message) => {
@@ -364,7 +424,7 @@ impl Editor {
             .project
             .cues
             .iter()
-            .filter(|cue| sync.includes(cue))
+            .filter(|cue| sync.includes(sync.target, cue))
             .map(|cue| (cue.id, sync.cue_delta(cue, ms)))
             .collect();
         match self.document.project.shift_offsets(&offsets) {
