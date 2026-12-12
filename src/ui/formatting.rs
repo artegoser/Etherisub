@@ -27,6 +27,14 @@ pub(super) struct Address {
 }
 
 impl Address {
+    pub(super) fn mask_index(&self, cue: &Cue) -> Option<usize> {
+        let Change::Mask(mask) = self.get(cue)? else {
+            return None;
+        };
+        cue.masks()
+            .position(|candidate| std::ptr::eq(candidate, mask))
+    }
+
     pub(super) fn set_color(
         &self,
         index: usize,
@@ -165,9 +173,28 @@ pub(super) struct FormattingEditor {
     karaoke: Option<(u64, usize)>,
 }
 
+impl FormattingEditor {
+    pub(super) fn mask_index(&self, cue: &Cue) -> usize {
+        self.selected
+            .as_ref()
+            .and_then(|address| address.mask_index(cue))
+            .unwrap_or(0)
+    }
+}
+
 pub(super) enum ColorSample {
     Property(Property),
     Inline(Address, usize),
+}
+
+pub(super) fn mask_operations() -> Vec<Choice<crate::model::vector::MaskOperation>> {
+    use crate::model::vector::MaskOperation::*;
+    vec![
+        Choice::new(Add, "Add"),
+        Choice::new(Subtract, "Subtract"),
+        Choice::new(Intersect, "Intersect"),
+        Choice::new(Exclude, "Exclude overlap"),
+    ]
 }
 
 fn change_presentation(change: &Change) -> (&'static str, &'static str) {
@@ -184,6 +211,7 @@ fn change_presentation(change: &Change) -> (&'static str, &'static str) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
+    Masks,
     Text,
     Layout,
 }
@@ -192,10 +220,10 @@ impl Section {
     fn for_change(change: &Change) -> Option<Self> {
         match change {
             Change::Animated { .. } => Some(Self::Text),
+            Change::Mask(_) => Some(Self::Masks),
             Change::Origin(_)
             | Change::Wrapping(_)
             | Change::RectangleClip { .. }
-            | Change::Mask(_)
             | Change::Graphic(_) => Some(Self::Layout),
             _ => None,
         }
@@ -359,13 +387,22 @@ impl Editor {
 
     fn remove_format_change(&mut self, address: &Address, cx: &mut Context<Self>) {
         let Some(cue) = self.cue_mut() else { return };
+        let removing_base = address.mask_index(cue) == Some(0);
         let Some((list, index)) = address.list(cue) else {
             return;
         };
         if index >= list.len() {
             return;
         }
-        list.remove(index);
+        let removed = list.remove(index);
+        if removing_base
+            && let Change::Mask(base) = removed
+            && let Some(next) = cue.masks_mut().next()
+        {
+            next.operation = Default::default();
+            next.inverse ^= base.inverse;
+            next.feather = base.feather;
+        }
         if cue.layout.formatting[address.block].changes.is_empty() {
             cue.layout.formatting.remove(address.block);
         }
@@ -439,11 +476,11 @@ impl Editor {
             .iter()
             .find(|(address, _, _)| self.formatting_editor.selected.as_ref() == Some(address))
             .or_else(|| list.first())?;
-        let (heading, glyph) = match section {
-            Section::Text => ("Text range keys", "keyframe"),
-            Section::Layout => ("Layout overrides", "adjustments"),
+        let mut form = match section {
+            Section::Text => effect_section("Text range keys", "keyframe", true, p),
+            Section::Layout => effect_section("Layout overrides", "adjustments", true, p),
+            Section::Masks => div().flex().flex_col().gap(px(8.)),
         };
-        let mut form = effect_section(heading, glyph, true, p);
         let list_view = div()
             .id("formatting-list")
             .flex()
@@ -460,6 +497,19 @@ impl Editor {
                     .enumerate()
                     .map(|(index, (row, character, change))| {
                         let (label, glyph) = change_presentation(change);
+                        let position = if let Change::Mask(mask) = change {
+                            use crate::model::vector::MaskOperation::*;
+                            let mode = match mask.operation {
+                                _ if index == 0 => "Base",
+                                Add => "Add",
+                                Subtract => "Subtract",
+                                Intersect => "Intersect",
+                                Exclude => "Exclude",
+                            };
+                            format!("{mode} · {}", index + 1)
+                        } else {
+                            position_label(cue, change, *character)
+                        };
                         let active = row == address;
                         let foreground = if active { p.accent_text() } else { p.text };
                         let row = row.clone();
@@ -504,7 +554,7 @@ impl Editor {
                                             .truncate()
                                             .text_size(px(11.0))
                                             .text_color(rgb(p.muted))
-                                            .child(position_label(cue, change, *character)),
+                                            .child(position),
                                     ),
                             )
                     }),
@@ -512,7 +562,9 @@ impl Editor {
         let (label, glyph) = change_presentation(change);
         let remove = address.clone();
         form = form
-            .child(list_view)
+            .when(list.len() > 1 || section != Section::Masks, |form| {
+                form.child(list_view)
+            })
             .child(
                 div()
                     .flex()

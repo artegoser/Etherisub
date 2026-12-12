@@ -245,7 +245,10 @@ impl CanvasScale {
                     [*left, *top] = self.point([*left, *top]);
                     [*right, *bottom] = self.point([*right, *bottom]);
                 }
-                Change::Mask(mask) => self.animated_path(&mut mask.geometry, 1.0),
+                Change::Mask(mask) => {
+                    self.animated_path(&mut mask.geometry, 1.0);
+                    mask.feather *= self.pixels[1];
+                }
                 Change::Graphic(shape) => self.shape(
                     shape,
                     self.ratio_factor / self.factor(Property::ScaleX, text),

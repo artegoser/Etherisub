@@ -15,36 +15,47 @@ pub(super) struct Lane {
 }
 
 pub(super) fn lanes(cue: &Cue) -> impl Iterator<Item = Lane> + '_ {
+    let mut mask = 0;
     cue.layout
         .formatting
         .iter()
         .enumerate()
-        .flat_map(move |(i, b)| {
-            b.changes.iter().enumerate().filter_map(move |(j, change)| {
-                let (label, times, tab) = match change {
-                    Change::Animated { property, track } if !track.keys.is_empty() => (
-                        property.label(),
-                        track.keys.iter().map(|k| k.at).collect(),
-                        InspectorTab::Style,
-                    ),
-                    Change::Graphic(s) if !s.keys.is_empty() => (
-                        "Drawing",
-                        s.keys.iter().map(|k| k.at).collect(),
-                        InspectorTab::Layout,
-                    ),
-                    Change::Mask(m) if !m.keys.is_empty() => (
-                        "Mask",
-                        m.keys.iter().map(|k| k.at).collect(),
-                        InspectorTab::Layout,
-                    ),
-                    _ => return None,
-                };
-                Some(Lane {
-                    address: Address::root(cue.id, i, j),
-                    label: format!("{label} · {}", b.character + 1),
-                    times,
-                    tab,
-                })
+        .flat_map(|(i, b)| {
+            b.changes
+                .iter()
+                .enumerate()
+                .map(move |(j, change)| (i, j, b.character, change))
+        })
+        .filter_map(move |(i, j, character, change)| {
+            let number = if matches!(change, Change::Mask(_)) {
+                mask += 1;
+                mask
+            } else {
+                character + 1
+            };
+            let (label, times, tab) = match change {
+                Change::Animated { property, track } if !track.keys.is_empty() => (
+                    property.label(),
+                    track.keys.iter().map(|k| k.at).collect(),
+                    InspectorTab::Style,
+                ),
+                Change::Graphic(s) if !s.keys.is_empty() => (
+                    "Drawing",
+                    s.keys.iter().map(|k| k.at).collect(),
+                    InspectorTab::Layout,
+                ),
+                Change::Mask(m) if !m.keys.is_empty() => (
+                    "Mask",
+                    m.keys.iter().map(|k| k.at).collect(),
+                    InspectorTab::Layout,
+                ),
+                _ => return None,
+            };
+            Some(Lane {
+                address: Address::root(cue.id, i, j),
+                label: format!("{label} · {number}"),
+                times,
+                tab,
             })
         })
 }
@@ -71,6 +82,7 @@ impl Editor {
         let end = cue.end;
         let x = event.position.x;
         let address = lane.address;
+        let mask = matches!(address.get(cue), Some(Change::Mask(_)));
         let nearest = lane
             .times
             .iter()
@@ -88,6 +100,9 @@ impl Editor {
             self.deselect_subtitle_text(window, cx);
         }
         self.select_inspector_tab(lane.tab, window, cx);
+        if mask {
+            self.inspector.show_clipping();
+        }
         self.formatting_editor.selected = Some(address.clone());
         let target = self.document.project.snap(axis.time(x)).clamp(start, end);
         if let Some(index) = nearest {

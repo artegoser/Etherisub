@@ -722,6 +722,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn composed_masks_preserve_opacity_inside_holes_and_feather_both_directions() -> Result<()> {
+        use crate::model::{
+            Property,
+            formatting::{Change, FormatChange},
+            vector::{Geometry, Kind, Mask, MaskOperation, Shape},
+        };
+        let Ok(mut renderer) = Renderer::new(&[]) else {
+            return Ok(());
+        };
+        let mut project = Project {
+            width: 200,
+            height: 100,
+            ..Default::default()
+        };
+        project.add(0., 2., "");
+        let cue = &mut project.cues[0];
+        cue.layout.alignment = 7;
+        cue.layout.automatic_placement = Some(false);
+        cue.shape = Some(Shape::primitive(Kind::Rectangle, 200., 100.));
+        for property in [Property::X, Property::Y, Property::Outline] {
+            cue.set_value(property, 0., 0.);
+        }
+        cue.set_value(Property::Opacity, 0., 0.5);
+        let rect = |x, y, w, h| {
+            Mask::new(
+                Geometry::polygon(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h]]).into(),
+                false,
+            )
+        };
+        let mut base = rect(20., 10., 160., 80.);
+        base.feather = 10.;
+        let mut hole = rect(80., 30., 40., 40.);
+        hole.operation = MaskOperation::Subtract;
+        cue.layout.formatting.push(FormatChange {
+            character: 0,
+            changes: vec![Change::Mask(base), Change::Mask(hole)],
+        });
+        for inverse in [false, true] {
+            project.cues[0].masks_mut().next().unwrap().inverse = inverse;
+            renderer.render(&project, 1., (200, 100))?;
+            let ink = renderer.overlay().context("Render composed mask")?;
+            let coordinates = if inverse {
+                [40, 19, 15, 5, 85, 100]
+            } else {
+                [5, 20, 24, 40, 75, 100]
+            };
+            let [outside, edge, middle, inside, inner, center] =
+                coordinates.map(|x| ink.alpha_at(x, 50));
+            assert_eq!(outside, 0);
+            assert!(edge < middle && middle < inside, "{edge} {middle} {inside}");
+            assert!((120..=130).contains(&inside), "{inside}");
+            assert!((40..=90).contains(&inner), "{inner}");
+            assert_eq!(center, if inverse { inside } else { 0 });
+        }
+        use MaskOperation::*;
+        let cue = &mut project.cues[0];
+        *cue.masks_mut().next().unwrap() = rect(10., 10., 100., 80.);
+        for (operation, visible) in [
+            (Add, [true, true, true]),
+            (Subtract, [true, false, false]),
+            (Intersect, [false, true, false]),
+            (Exclude, [true, false, true]),
+        ] {
+            let mut operand = rect(80., 10., 100., 80.);
+            operand.operation = operation;
+            *project.cues[0].masks_mut().nth(1).unwrap() = operand;
+            renderer.render(&project, 1., (200, 100))?;
+            let ink = renderer.overlay().context("Render boolean operation")?;
+            assert_eq!(
+                [30, 90, 150].map(|x| ink.alpha_at(x, 50) > 0),
+                visible,
+                "{operation:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn resizing_a_manual_ass_caption_wraps_inside_its_box() -> Result<()> {
         let Ok(mut renderer) = Renderer::new(&[]) else {
             return Ok(());

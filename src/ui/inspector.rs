@@ -168,6 +168,10 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn show_clipping(&mut self) {
+        self.expanded[Details::Clipping as usize] = true;
+    }
+
     pub(super) fn scrubbing(&self) -> bool {
         self.value_drag.is_some()
     }

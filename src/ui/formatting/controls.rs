@@ -15,6 +15,7 @@ pub(super) struct Controls {
     at: f64,
     point: (usize, usize),
     inline_key: Option<usize>,
+    mask_operand: bool,
 }
 
 impl Controls {
@@ -34,6 +35,7 @@ impl Controls {
                 .as_ref()
                 .filter(|(owner, _)| *owner == address)
                 .map(|(_, index)| *index),
+            mask_operand: address.mask_index(cue).is_some_and(|i| i > 0),
             address,
             duration,
             at,
@@ -199,14 +201,24 @@ impl Controls {
                 )
                 .child(self.invert(*inverse, cx)),
             Change::Mask(mask) => column()
-                .child(self.invert(mask.inverse, cx))
-                .child(button(
-                    "edit-effect-mask",
-                    "Edit on video",
-                    false,
-                    cx.listener(|editor, _, window, cx| editor.toggle_mask_edit(window, cx)),
-                    cx,
-                ))
+                .when(self.mask_operand, |column| {
+                    column
+                        .child(self.selector(
+                            "mask-operation",
+                            "Combine",
+                            mask.operation,
+                            super::mask_operations(),
+                            cx,
+                            |change, next| {
+                                let Change::Mask(mask) = change else {
+                                    return false;
+                                };
+                                mask.operation = next;
+                                true
+                            },
+                        ))
+                        .child(self.invert(mask.inverse, cx))
+                })
                 .child(self.path_controls(&mask.geometry, cx))
                 .child(self.geometry(&mask.path_at(self.at), cx)),
             Change::Graphic(shape) => {
@@ -266,7 +278,12 @@ impl Controls {
     }
 
     fn invert(&self, inverse: bool, cx: &Context<Editor>) -> impl IntoElement {
-        self.toggle("Invert clip", inverse, cx, |change, next| match change {
+        let label = if self.mask_operand {
+            "Invert this path"
+        } else {
+            "Invert clip"
+        };
+        self.toggle(label, inverse, cx, |change, next| match change {
             Change::RectangleClip { inverse, .. } => {
                 *inverse = next;
                 true

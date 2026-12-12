@@ -117,6 +117,28 @@ impl super::Cue {
             .any(|c| matches!(c, Change::Highlight { .. }))
     }
 
+    pub(crate) fn masks_mut(&mut self) -> impl Iterator<Item = &mut Mask> {
+        self.layout
+            .formatting
+            .iter_mut()
+            .flat_map(|b| &mut b.changes)
+            .filter_map(|op| match op {
+                Change::Mask(mask) => Some(mask),
+                _ => None,
+            })
+    }
+
+    pub(crate) fn masks(&self) -> impl Iterator<Item = &Mask> {
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+            .filter_map(|change| match change {
+                Change::Mask(mask) => Some(mask),
+                _ => None,
+            })
+    }
+
     pub(crate) fn paths_mut(&mut self) -> impl Iterator<Item = &mut super::vector::AnimatedPath> {
         self.shape.iter_mut().map(|s| &mut s.geometry).chain(
             self.layout

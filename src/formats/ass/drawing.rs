@@ -105,10 +105,13 @@ pub(in crate::formats) fn mask_code(mask: &Mask) -> String {
     mask_code_at(mask, 0.0)
 }
 pub(in crate::formats) fn mask_code_at(mask: &Mask, time: f64) -> String {
-    let geometry = mask.path_at(time);
-    let bits = coordinate_bits(&geometry);
-    let path = compile(&geometry, 2.0_f64.powi(bits));
-    let tag = if mask.inverse { "iclip" } else { "clip" };
+    clip_code(&mask.path_at(time), mask.inverse)
+}
+
+pub(super) fn clip_code(geometry: &Geometry, inverse: bool) -> String {
+    let bits = coordinate_bits(geometry);
+    let path = compile(geometry, 2.0_f64.powi(bits));
+    let tag = if inverse { "iclip" } else { "clip" };
     if bits == 0 {
         format!(r"\{tag}({path})")
     } else {
@@ -518,10 +521,7 @@ pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
             promoted.push(AssOverride {
                 character: tag.character,
                 code: String::new(),
-                mask: Some(Mask {
-                    geometry: path.into(),
-                    inverse: name == "iclip",
-                }),
+                mask: Some(Mask::new(path.into(), name == "iclip")),
             });
         }
         if start == 0 {
@@ -621,46 +621,35 @@ pub fn clip_drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> +
 }
 
 pub fn clip_inverse(cue: &Cue) -> Option<bool> {
-    cue.layout
-        .formatting
-        .iter()
-        .flat_map(|block| &block.changes)
-        .find_map(|change| match change {
-            Change::Mask(mask) => Some(mask.inverse),
-            _ => None,
-        })
-        .or_else(|| {
-            cue.layout.ass_overrides.iter().find_map(|tag| {
-                tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
-                    tags_iter(&tag.code)
-                        .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
-                })
+    cue.masks().next().map(|mask| mask.inverse).or_else(|| {
+        cue.layout.ass_overrides.iter().find_map(|tag| {
+            tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
+                tags_iter(&tag.code)
+                    .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
             })
         })
+    })
 }
 
-pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64) -> bool {
-    if let Some(mask) = cue
-        .layout
-        .formatting
-        .iter_mut()
-        .flat_map(|b| &mut b.changes)
-        .find_map(|op| match op {
-            Change::Mask(mask) => Some(mask),
-            _ => None,
-        })
-        .or_else(|| {
-            cue.layout
-                .ass_overrides
-                .iter_mut()
-                .find_map(|tag| tag.mask.as_mut())
-        })
-    {
+pub fn set_mask(cue: &mut Cue, index: usize, path: Geometry, at: f64) -> bool {
+    let mask = if cue.ass_event.is_some() {
+        cue.layout
+            .ass_overrides
+            .iter_mut()
+            .filter_map(|tag| tag.mask.as_mut())
+            .nth(index)
+    } else {
+        cue.masks_mut().nth(index)
+    };
+    if let Some(mask) = mask {
         if !mask.keys.is_empty() && !mask.path.matches_topology(&path) {
             return false;
         }
         mask.edit_path(at, path);
         return true;
+    }
+    if index != 0 {
+        return false;
     }
     let inverse = clip_inverse(cue).unwrap_or(cue.layout.inverse_clip);
     change_clip(cue, None);
@@ -668,10 +657,7 @@ pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64) -> bool {
     for property in crate::model::Property::CLIP {
         cue.tracks.remove(property);
     }
-    let mask = Mask {
-        geometry: path.into(),
-        inverse,
-    };
+    let mask = Mask::new(path.into(), inverse);
     if cue.ass_event.is_some() {
         cue.layout.ass_overrides.insert(
             0,
@@ -694,18 +680,16 @@ pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64) -> bool {
 }
 
 pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
+    if let Some(inverse) = inverse
+        && let Some(mask) = cue.masks_mut().next()
+    {
+        mask.inverse = inverse;
+        return;
+    }
     for block in &mut cue.layout.formatting {
-        block.changes.retain_mut(|change| {
-            let Change::Mask(mask) = change else {
-                return true;
-            };
-            if let Some(inverse) = inverse {
-                mask.inverse = inverse;
-                true
-            } else {
-                false
-            }
-        });
+        block
+            .changes
+            .retain(|change| !matches!(change, Change::Mask(_)));
     }
     cue.layout
         .formatting
@@ -838,12 +822,12 @@ mod tests {
     fn redrawing_an_animated_mask_preserves_the_other_keys() {
         let mut cue = Cue::new(1, 0.0, 2.0, "Text");
         let triangle = |x| Geometry::polygon(&[[x, 0.], [10., 0.], [10., 10.]]);
-        assert!(set_mask(&mut cue, triangle(0.), 0.));
+        assert!(set_mask(&mut cue, 0, triangle(0.), 0.));
         cue.paths_mut().next().unwrap().add_key(0.);
-        assert!(set_mask(&mut cue, triangle(4.), 1.));
+        assert!(set_mask(&mut cue, 0, triangle(4.), 1.));
         let before = cue.clone();
         let quad = Geometry::polygon(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]]);
-        assert!(!set_mask(&mut cue, quad, 1.));
+        assert!(!set_mask(&mut cue, 0, quad, 1.));
         assert_eq!(cue, before);
         let change = &mut cue.layout.formatting[0].changes[0];
         assert!(change.remove_key(1));

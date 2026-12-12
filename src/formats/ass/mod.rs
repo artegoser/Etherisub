@@ -2,6 +2,7 @@ mod animation;
 pub(crate) mod drawing;
 pub(super) mod fonts;
 pub(super) mod markup;
+mod mask;
 pub(crate) mod source;
 
 use std::collections::HashMap;
@@ -1295,7 +1296,12 @@ fn encode_cue(
         fallback_styles[usize::from(cue.layout.border_style == 3)],
         |(name, _)| name,
     );
+    let compound = mask::compound(cue);
+    let feathered = cue.masks().next().is_some_and(|mask| mask.feather > 0.);
+    let fixed_layers =
+        (compound && cue.masks().all(|mask| mask.keys.len() <= 1)).then(|| mask::layers(cue, 0.));
     let inherited = linked
+        .filter(|_| !feathered)
         .map(|(_, s)| s)
         .filter(|s| !cue.layout.inverse_clip && s.matches_appearance(cue));
     let automatic = automatic_placement(cue);
@@ -1322,11 +1328,13 @@ fn encode_cue(
         );
     }
     let mut at = start;
-    let mut pending: Option<(u64, String)> = None;
-    let mut write_event = |from: u64, to: u64, body: &str| {
+    let mut pending: Option<(u64, Vec<String>)> = None;
+    let mut write_events = |from: u64, to: u64, bodies: &[String]| {
         let from = timecode(from as f64 / 100.0, '.', 2);
         let to = timecode(to as f64 / 100.0, '.', 2);
-        writeln!(out, "Dialogue: {},{from},{to},{body}", cue.render_layer())
+        bodies.iter().try_for_each(|body| {
+            writeln!(out, "Dialogue: {},{from},{to},{body}", cue.render_layer())
+        })
     };
     if dynamic {
         note(
@@ -1500,21 +1508,38 @@ fn encode_cue(
         );
         let tags = format!("{alignment}{position}{wrap}{appearance}{}", animation.tags);
         let mut body = format!("{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},");
+        let prefix = body.len();
         if !tags.is_empty() {
             write!(body, "{{{tags}}}")?;
         }
         body.push_str(&text);
+        let bodies = if compound {
+            let sampled;
+            let layers = if let Some(layers) = &fixed_layers {
+                layers
+            } else {
+                sampled = mask::layers(cue, cue.local(sample));
+                &sampled
+            };
+            let (header, content) = body.split_at(prefix);
+            layers
+                .iter()
+                .map(|layer| layer.apply(header, content))
+                .collect()
+        } else {
+            vec![body]
+        };
         if pending
             .as_ref()
-            .is_none_or(|(_, previous)| *previous != body)
-            && let Some((from, previous)) = pending.replace((at, body))
+            .is_none_or(|(_, previous)| *previous != bodies)
+            && let Some((from, previous)) = pending.replace((at, bodies))
         {
-            write_event(from, at, &previous)?;
+            write_events(from, at, &previous)?;
         }
         at = next;
     }
-    if let Some((from, body)) = pending {
-        write_event(from, end, &body)?;
+    if let Some((from, bodies)) = pending {
+        write_events(from, end, &bodies)?;
     }
     Ok(())
 }
@@ -1582,6 +1607,7 @@ fn ass_body(
             .get(&property)
             .is_some_and(|track| !track.keys.is_empty() || track.value != Value::Scalar(0.0))
     });
+    let compound = mask::compound(cue);
     let mut karaoke_cursor = 0_i64;
     let elapsed = (sample.unwrap_or_default() * 100.0).round() as i64;
     let mut current_style = None;
@@ -1606,7 +1632,9 @@ fn ass_body(
                 output.push_str(r"{\p0}");
             } else {
                 if let Change::Mask(mask) = change {
-                    code.push_str(&drawing::mask_code_at(mask, sample.unwrap_or_default()));
+                    if !compound {
+                        code.push_str(&drawing::mask_code_at(mask, sample.unwrap_or_default()));
+                    }
                     continue;
                 }
                 if let Change::Highlight { start, end, .. } = change {
@@ -1627,6 +1655,18 @@ fn ass_body(
                         && let Some(style) = current_style
                     {
                         write_style_effects(&mut code, style);
+                        if compound && cue.masks().next().is_some_and(|m| m.feather > 0.) {
+                            use Property::*;
+                            let opacity = |p: Property| {
+                                style.value(p).unwrap_or_else(|| p.default_value()).scalar()
+                            };
+                            for property in
+                                [FillOpacity, SecondaryOpacity, StrokeOpacity, ShadowOpacity]
+                            {
+                                let value = Value::Scalar(opacity(property) * opacity(Opacity));
+                                markup::write(&Change::Property { property, value }, &mut code);
+                            }
+                        }
                     }
                 }
             }
@@ -1843,10 +1883,7 @@ mod tests {
         };
         project.add(0.0, 2.0, "Text");
         let path = Geometry::polygon(&[[0., 0.], [20., 0.], [20., 20.]]);
-        let mut mask = Mask {
-            geometry: path.into(),
-            inverse: true,
-        };
+        let mut mask = Mask::new(path.into(), true);
         mask.add_key(0.);
         mask.resize(0, 60., 1.0);
         project.cues[0].layout.formatting.push(FormatChange {

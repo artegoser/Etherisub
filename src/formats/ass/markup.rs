@@ -41,10 +41,7 @@ pub(in crate::formats) fn parse(tag: &str, value: &str) -> Option<Change> {
                 let mut path = path.into_geometry();
                 let unit = 2.0_f64.powi(-i32::from(precision));
                 path.map_points(|point| point.map(|coordinate| coordinate * unit));
-                Mask(crate::model::vector::Mask {
-                    geometry: path.into(),
-                    inverse,
-                })
+                Mask(crate::model::vector::Mask::new(path.into(), inverse))
             }
         }
         "k" | "kf" | "K" | "ko" => Highlight {

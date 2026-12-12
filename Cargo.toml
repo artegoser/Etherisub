@@ -18,6 +18,7 @@ clap = { version = "4", features = ["derive"] }
 cpal = "0.17"
 ffmpeg-next = { version = "9.1", default-features = false, features = ["filter", "format", "software-resampling", "software-scaling"] }
 fontdb = "0.23"
+geo = { version = "0.33.1", default-features = false }
 gpui = "0.2.2"
 gpui-component = "0.5.1"
 libloading = "0.8"

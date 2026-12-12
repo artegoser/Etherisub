@@ -213,6 +213,9 @@ impl Editor {
         let script = [f64::from(self.document.project.width), f64::from(height)];
         let draft = self.vector_draft();
         let editing_mask = self.preview_tool == Tool::EditMask;
+        let mask_index = vector
+            .as_ref()
+            .map_or(0, |cue| self.formatting_editor.mask_index(cue));
         let shape_controls = if self.preview_tool == Tool::EditPath {
             ShapeControls::Path
         } else {
@@ -336,7 +339,10 @@ impl Editor {
                             });
                         let shapes = vector.as_ref().map_or_else(Vec::new, |cue| {
                             if editing_mask {
-                                VectorShape::clips(cue, frame, script, time).collect()
+                                VectorShape::clips(cue, frame, script, time)
+                                    .nth(mask_index)
+                                    .into_iter()
+                                    .collect()
                             } else {
                                 VectorShape::all(cue, frame, script, time)
                             }

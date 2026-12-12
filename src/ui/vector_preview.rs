@@ -6,7 +6,9 @@ use super::{Editor, Property};
 use crate::formats::ass::drawing::{
     Drawing, clip_drawings_at, clip_inverse, drawings_at, point_bounds, set_mask,
 };
-use crate::model::vector::{Command, Geometry, Kind, PolygonEdit, Shape as VectorShape};
+use crate::model::vector::{
+    Command, Geometry, Kind, Mask, MaskOperation, PolygonEdit, Shape as VectorShape,
+};
 use crate::model::{Cue, horizontal_anchor};
 
 const NODE_TARGET: f64 = 8.0;
@@ -393,14 +395,14 @@ pub(super) enum Tool {
     Text,
     Split,
     Draw(Kind),
-    Mask,
+    Mask(Option<MaskOperation>),
     EditMask,
     EditPath,
 }
 
 impl Tool {
     pub fn draws(self) -> bool {
-        matches!(self, Self::Draw(_) | Self::Mask)
+        matches!(self, Self::Draw(_) | Self::Mask(_))
     }
 
     pub fn hint(self) -> Option<&'static str> {
@@ -411,7 +413,7 @@ impl Tool {
             ),
             Self::Text => Some("Click to place text"),
             Self::Split => Some("Click between characters to split the cue"),
-            Self::Draw(Kind::Polygon) | Self::Mask => {
+            Self::Draw(Kind::Polygon) | Self::Mask(_) => {
                 Some("Add points · Double-click, click first point, or press Enter to close")
             }
             Self::Draw(_) => Some("Drag to draw · Hold Shift to constrain proportions"),
@@ -603,7 +605,7 @@ impl Editor {
         if self.preview_tool.draws() {
             let (kind, mask_cue) = match self.preview_tool {
                 Tool::Draw(kind) => (kind, None),
-                Tool::Mask if self.selected.is_some() => (Kind::Polygon, self.selected),
+                Tool::Mask(_) if self.selected.is_some() => (Kind::Polygon, self.selected),
                 _ => return false,
             };
             if self.playback.clock.is_some() {
@@ -648,7 +650,9 @@ impl Editor {
         {
             let find = |shape: Shape| shape.polygon_edit(event).map(|edit| (shape.drawing, edit));
             let hit = if editing_mask {
-                Shape::clips(cue, frame, script, self.playback.time).find_map(find)
+                Shape::clips(cue, frame, script, self.playback.time)
+                    .nth(self.formatting_editor.mask_index(cue))
+                    .and_then(find)
             } else {
                 Shape::all(cue, frame, script, self.playback.time)
                     .into_iter()
@@ -672,16 +676,16 @@ impl Editor {
         let hit = if editing_mask {
             self.cue()
                 .filter(|cue| cue.contains(self.playback.time))
-                .into_iter()
-                .flat_map(|cue| Shape::clips(cue, frame, script, self.playback.time))
-                .filter_map(|shape| {
+                .and_then(|cue| {
+                    Shape::clips(cue, frame, script, self.playback.time)
+                        .nth(self.formatting_editor.mask_index(cue))
+                })
+                .and_then(|shape| {
                     let handle = shape
                         .handle_at(at, ShapeControls::Mask)
                         .or_else(|| shape.contains(at).then_some(Handle::Body))?;
-                    Some((shape, handle))
+                    Some((shape, Some(handle)))
                 })
-                .max_by_key(|(_, handle)| !matches!(handle, Handle::Body))
-                .map(|(shape, handle)| (shape, Some(handle)))
         } else if editing_path {
             self.cue()
                 .filter(|cue| cue.contains(self.playback.time))
@@ -975,7 +979,23 @@ impl Editor {
                 .collect();
             let path = Geometry::polygon(&points);
             let at = (self.playback.time - cue.start).max(0.);
-            if !set_mask(cue, path, at) {
+            if let Tool::Mask(Some(operation)) = self.preview_tool {
+                let Some(block) = cue.layout.formatting.iter().rposition(|block| {
+                    block
+                        .changes
+                        .iter()
+                        .any(|change| matches!(change, crate::model::formatting::Change::Mask(_)))
+                }) else {
+                    self.choose_preview_tool(Tool::Select, window, cx);
+                    return;
+                };
+                let mut mask = Mask::new(path.into(), false);
+                mask.operation = operation;
+                let changes = &mut cue.layout.formatting[block].changes;
+                self.formatting_editor.selected =
+                    Some(super::formatting::Address::root(id, block, changes.len()));
+                changes.push(crate::model::formatting::Change::Mask(mask));
+            } else if !set_mask(cue, self.formatting_editor.mask_index(cue), path, at) {
                 self.vector_gesture = None;
                 self.preview_tool = Tool::EditMask;
                 self.status("Use the same vertex count to redraw an animated mask", cx);

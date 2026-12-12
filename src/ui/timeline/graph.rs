@@ -526,10 +526,7 @@ mod tests {
         let mut cue = Cue::new(1, 0., 2., "ab");
         cue.layout.formatting.push(FormatChange {
             character: 0,
-            changes: vec![Change::Mask(Mask {
-                geometry: path,
-                inverse: false,
-            })],
+            changes: vec![Change::Mask(Mask::new(path, false))],
         });
         let target = Target::Inline(Address::root(1, 0, 0));
         target

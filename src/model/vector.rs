@@ -187,12 +187,49 @@ pub struct PathKeyframe {
     pub curve: super::Bezier,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskOperation {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+impl MaskOperation {
+    fn is_add(&self) -> bool {
+        *self == Self::Add
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mask {
     #[serde(flatten)]
     pub geometry: AnimatedPath,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inverse: bool,
+    /// Subsequent paths combine with the result of all preceding paths.
+    #[serde(default, skip_serializing_if = "MaskOperation::is_add")]
+    pub operation: MaskOperation,
+    /// On the first path, softens the combined edge in canvas pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub feather: f64,
+}
+
+impl Mask {
+    pub fn new(geometry: AnimatedPath, inverse: bool) -> Self {
+        Self {
+            geometry,
+            inverse,
+            operation: MaskOperation::Add,
+            feather: 0.0,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.geometry.valid() && self.feather.is_finite() && self.feather >= 0.0
+    }
 }
 
 macro_rules! path_access {

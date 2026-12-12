@@ -497,6 +497,22 @@ impl Editor {
             ))
     }
 
+    fn draw_mask(
+        &mut self,
+        operation: Option<crate::model::vector::MaskOperation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(start) = self
+            .cue()
+            .filter(|cue| !cue.contains(self.playback.time))
+            .map(|cue| cue.start)
+        {
+            self.seek(start, window, cx);
+        }
+        self.choose_preview_tool(vector_preview::Tool::Mask(operation), window, cx);
+    }
+
     pub(super) fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let vector = ass_drawing::clip_inverse(cue);
@@ -524,20 +540,59 @@ impl Editor {
                             } else {
                                 "Draw mask"
                             },
-                            self.preview_tool == vector_preview::Tool::Mask,
-                            cx.listener(|this, _, window, cx| {
-                                if let Some(start) = this
-                                    .cue()
-                                    .filter(|cue| !cue.contains(this.playback.time))
-                                    .map(|cue| cue.start)
-                                {
-                                    this.seek(start, window, cx);
-                                }
-                                this.choose_preview_tool(vector_preview::Tool::Mask, window, cx);
-                            }),
+                            self.preview_tool == vector_preview::Tool::Mask(None),
+                            cx.listener(|this, _, window, cx| this.draw_mask(None, window, cx)),
                             cx,
                         )),
                 )
+                .when_some(cue.masks().next(), |controls, base| {
+                    let id = cue.id;
+                    let active = match self.preview_tool {
+                        vector_preview::Tool::Mask(operation) => operation,
+                        _ => None,
+                    };
+                    controls.child(
+                        value_field::row()
+                            .items_end()
+                            .child(value_field::ValueField::number(
+                                format!("mask-feather-{id}"),
+                                "Feather",
+                                base.feather,
+                                "px",
+                                1,
+                                cx,
+                                move |n, editor, _, cx| {
+                                    if !n.is_finite() || n < 0. {
+                                        return false;
+                                    }
+                                    let Some(mask) = editor
+                                        .cue_mut()
+                                        .filter(|cue| cue.id == id)
+                                        .and_then(|cue| cue.masks_mut().next())
+                                    else {
+                                        return false;
+                                    };
+                                    mask.feather = n;
+                                    editor.note_change(cx);
+                                    true
+                                },
+                            ))
+                            .child(
+                                Selector::new(
+                                    "combine-mask",
+                                    "Combine…",
+                                    cx.entity().downgrade(),
+                                    |operation, editor, window, cx| {
+                                        editor.draw_mask(Some(operation), window, cx);
+                                    },
+                                )
+                                .width(px(152.))
+                                .menu_width(px(196.))
+                                .group("Draw a new mask", crate::ui::formatting::mask_operations())
+                                .selected(active),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -576,6 +631,10 @@ impl Editor {
                             }),
                             cx,
                         )),
+                )
+                .children(
+                    self.formatting_section(cue, crate::ui::formatting::Section::Masks, cx)
+                        .map(|paths| div().id("mask-paths").child(paths)),
                 )
         }))
     }
