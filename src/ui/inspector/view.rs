@@ -199,27 +199,10 @@ impl Editor {
                     .when_some(selected, |header, cue| {
                         header.child(
                             div()
-                                .flex()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_color(rgb(p.muted))
-                                        .font_family(MONO)
-                                        .text_size(px(11.0))
-                                        .child(format!("Cue {}", cue.id)),
-                                )
-                                .child(icon_button(
-                                    "record",
-                                    "circle-dot",
-                                    IconLabel::Hint("Auto-key"),
-                                    self.auto_key,
-                                    cx.listener(|editor, _, _, cx| {
-                                        editor.auto_key = !editor.auto_key;
-                                        cx.notify();
-                                    }),
-                                    cx,
-                                )),
+                                .text_color(rgb(p.muted))
+                                .font_family(MONO)
+                                .text_size(px(11.))
+                                .child(format!("Cue {}", cue.id)),
                         )
                     }),
             )

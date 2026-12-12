@@ -465,6 +465,22 @@ impl Track {
             .position(|key| (key.at - at).abs() < 0.00001)
     }
 
+    pub(crate) fn edit(&mut self, at: f64, value: Value) {
+        let value = self.translate(value, true);
+        if self.keys.is_empty() {
+            self.value = value;
+        } else {
+            let next = self.keys.partition_point(|k| k.at < at);
+            if next > 0 && next < self.keys.len() && !self.keys[next - 1].curve.is_linear_default()
+            {
+                let index = self.insert_sample(at);
+                self.set_key_value(index, value);
+            } else {
+                self.set_key(at, value);
+            }
+        }
+    }
+
     pub fn set_key(&mut self, at: f64, value: Value) -> usize {
         if let Some(index) = self.key_at(at) {
             self.set_key_value(index, value);
@@ -739,10 +755,10 @@ impl Cue {
         }
     }
 
-    pub fn center_in_frame(&mut self, time: f64, auto_key: bool) {
+    pub fn center_in_frame(&mut self, time: f64) {
         self.layout.alignment = 5;
         for property in [Property::X, Property::Y] {
-            self.move_property(property, time, 0.5, auto_key);
+            self.set_value(property, time, 0.5);
         }
     }
 
@@ -770,14 +786,7 @@ impl Cue {
             })
     }
 
-    pub fn resize_wrap(
-        &mut self,
-        time: f64,
-        width: f64,
-        center: f64,
-        auto_key: bool,
-        project_wrap: Option<u8>,
-    ) {
+    pub fn resize_wrap(&mut self, time: f64, width: f64, center: f64, project_wrap: Option<u8>) {
         let manual_wrapping = if self.layout.wrap_from_project {
             project_wrap == Some(2)
         } else {
@@ -798,10 +807,10 @@ impl Cue {
             }
         }
         let width = Property::Width.clamp(width);
-        self.move_property(Property::Width, time, width, auto_key);
+        self.set_value(Property::Width, time, width);
         let anchor = horizontal_anchor(self.layout.alignment);
         if anchor != 0.5 {
-            self.move_property(Property::X, time, center + (anchor - 0.5) * width, auto_key);
+            self.set_value(Property::X, time, center + (anchor - 0.5) * width);
         }
     }
 
@@ -843,66 +852,32 @@ impl Cue {
         property.clamp(self.value(property, time).scalar())
     }
 
-    pub fn set_value(&mut self, property: Property, time: f64, value: f64, auto_key: bool) {
-        self.set(
-            property,
-            time,
-            Value::Scalar(property.clamp(value)),
-            auto_key,
-        );
-    }
-
-    pub fn set(&mut self, property: Property, time: f64, value: Value, auto_key: bool) {
-        let at = self.local(time);
-        let base = if property.is_color() {
+    /// Only an explicit key action turns a constant property into an animation.
+    pub fn key_property(&mut self, property: Property, time: f64) -> usize {
+        let local = self.local(time);
+        let value = if property.is_color() {
             self.value(property, time)
         } else {
             Value::Scalar(self.sample(property, time))
         };
-        if self.style.is_some() && property.inline() && !auto_key {
-            self.style_overrides.insert(property);
-        }
         let track = self.track_mut(property);
-        let key_value = track.translate(value, true);
-        if auto_key {
-            if track.keys.is_empty() && at > 0.00001 {
-                track.set_key(0.0, track.translate(base, true));
-            }
-            track.set_key(at, key_value);
-        } else if let Some(index) = track.key_at(at) {
-            track.set_key_value(index, key_value);
-        } else if track.keys.is_empty() {
-            track.value = key_value;
-        } else if let (Value::Scalar(from), Value::Scalar(to)) = (base, value) {
-            track.offset += to - from;
-        } else if let (Value::Rgb(from), Value::Rgb(to)) = (base, value) {
-            let shift = |value: Value| match value {
-                Value::Rgb(rgb) => Value::Rgb(std::array::from_fn(|i| {
-                    (rgb[i] + to[i] - from[i]).clamp(0.0, 255.0)
-                })),
-                _ => value,
-            };
-            track.value = shift(track.value);
-            for key in &mut track.keys {
-                key.value = shift(key.value);
-            }
+        if track.keys.is_empty() {
+            track.set_key(local, track.translate(value, true))
+        } else {
+            track.insert_sample(local)
         }
     }
 
-    pub fn move_property(&mut self, property: Property, time: f64, value: f64, auto_key: bool) {
-        let value = property.clamp(value);
-        let local = self.local(time);
-        if !auto_key
-            && self
-                .tracks
-                .get(&property)
-                .is_some_and(|track| !track.keys.is_empty() && track.key_at(local).is_none())
-        {
-            let current = self.value(property, time).scalar();
-            self.track_mut(property).offset += value - current;
-        } else {
-            self.set_value(property, time, value, auto_key);
+    pub fn set_value(&mut self, property: Property, time: f64, value: f64) {
+        self.set(property, time, Value::Scalar(property.clamp(value)));
+    }
+
+    pub fn set(&mut self, property: Property, time: f64, value: Value) {
+        let at = self.local(time);
+        if self.style.is_some() && property.inline() {
+            self.style_overrides.insert(property);
         }
+        self.track_mut(property).edit(at, value);
     }
 
     pub fn color(&self, property: Property, time: f64) -> [u8; 3] {
@@ -1236,7 +1211,7 @@ mod tests {
             let mut cue = Cue::new(1, 0.0, 2.0, "Centered resizing");
             cue.layout.alignment = alignment;
             let center = cue.wrap_center(0.0);
-            cue.resize_wrap(0.0, 0.45, center, false, None);
+            cue.resize_wrap(0.0, 0.45, center, None);
             assert!((cue.wrap_center(0.0) - center).abs() < 1e-10);
             assert_eq!(cue.sample(Property::Width, 0.0), 0.45);
         }
@@ -1265,59 +1240,56 @@ mod tests {
     }
 
     #[test]
-    fn color_is_one_track_and_auto_key_affects_only_the_edited_cue_and_property() {
+    fn keying_is_local_to_each_property_and_cue() {
         let mut first = Cue::new(1, 3.0, 7.0, "one");
         let mut second = Cue::new(2, 3.0, 7.0, "two");
-        first.set(
-            Property::FillColor,
-            3.0,
-            Value::Rgb([0.0, 100.0, 200.0]),
-            true,
-        );
-        first.set(
-            Property::FillColor,
-            5.0,
-            Value::Rgb([200.0, 0.0, 150.0]),
-            true,
-        );
-        second.set_value(Property::X, 5.0, 0.9, true);
+        first.key_property(Property::FillColor, 3.);
+        first.set(Property::FillColor, 3.0, Value::Rgb([0.0, 100.0, 200.0]));
+        first.set(Property::FillColor, 5.0, Value::Rgb([200.0, 0.0, 150.0]));
+        second.set_value(Property::X, 5.0, 0.9);
+        assert!(second.tracks[&Property::X].keys.is_empty());
+        second.key_property(Property::X, 5.);
+        first.set_value(Property::Size, 4., 42.);
+        assert!(first.tracks[&Property::Size].keys.is_empty());
         let fill = &first.tracks[&Property::FillColor];
         assert_eq!(fill.keys.len(), 2);
         assert_eq!(fill.keys[1].at, 2.0);
         assert_eq!(first.color(Property::FillColor, 4.0), [100, 50, 175]);
         assert!(!first.tracks.contains_key(&Property::X));
         assert_eq!(second.color(Property::FillColor, 4.0), [255; 3]);
-        second.set_value(Property::X, 4.0, 0.75, false);
+        second.set_value(Property::X, 4.0, 0.75);
         assert_eq!(second.tracks[&Property::X].keys.len(), 2);
         assert!((second.sample(Property::X, 4.0) - 0.75).abs() < 0.000001);
     }
 
     #[test]
-    fn preview_move_keeps_keys_and_unbounded_value_tangents() {
-        let mut cue = Cue::new(1, 0.0, 4.0, "motion");
-        cue.set_value(Property::X, 0.0, 0.1, true);
-        cue.set_value(Property::X, 2.0, 0.4, true);
-        let curve = &mut cue.track_mut(Property::X).keys[0].curve;
-        curve.anchor_handles(0.1, 0.4);
-        curve.tangents = Some([3.4, -2.0]);
-        let keys = cue.tracks[&Property::X].keys.clone();
-        cue.move_property(Property::X, 1.0, 0.75, false);
-        assert_eq!(cue.tracks[&Property::X].keys, keys);
-        assert!((cue.sample(Property::X, 1.0) - 0.75).abs() < 0.00001);
-        cue.set_value(Property::X, 2.0, -0.5, true);
-        assert_eq!(
-            cue.tracks[&Property::X].keys[0].curve.tangents,
-            Some([3.4, -2.0])
-        );
+    fn editing_an_animated_property_inserts_one_key_and_removing_the_last_stops_keying() {
+        let mut cue = Cue::new(1, 0., 4., "motion");
+        let p = Property::X;
+        cue.set_value(p, 0., 0.1);
+        cue.key_property(p, 0.);
+        cue.set_value(p, 2., 0.4);
+        assert!((cue.sample(p, 1.) - 0.25).abs() < 1e-8);
+        cue.set_value(p, 1., 0.7);
+        cue.set_value(p, 1., 0.75);
+        assert_eq!(cue.tracks[&p].keys.len(), 3);
+        assert_eq!([0., 1., 2.].map(|t| cue.sample(p, t)), [0.1, 0.75, 0.4]);
+        for i in (0..3).rev() {
+            cue.track_mut(p).remove_key(i);
+        }
+        cue.set_value(p, 2., 0.9);
+        assert!(cue.tracks[&p].keys.is_empty());
+        assert_eq!(cue.sample(p, 0.), 0.9);
     }
 
     #[test]
     fn preview_move_at_an_existing_key_edits_only_that_key() {
         let mut cue = Cue::new(1, 0.5, 4.0, "motion");
         let property = Property::X;
-        cue.set_value(property, 0.5, 0.2, true);
-        cue.set_value(property, 2.5, 0.4, true);
-        cue.move_property(property, 2.5, 0.75, false);
+        cue.key_property(property, 0.5);
+        cue.set_value(property, 0.5, 0.2);
+        cue.set_value(property, 2.5, 0.4);
+        cue.set_value(property, 2.5, 0.75);
         assert_eq!(cue.sample(property, 0.5), 0.2);
         assert_eq!(cue.sample(property, 2.5), 0.75);
         assert_eq!(cue.tracks[&property].offset, 0.0);

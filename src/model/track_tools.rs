@@ -476,7 +476,8 @@ mod tests {
         let mut project = Project::default();
         let a = project.add(1.0, 2.0, "One");
         let b = project.add(3.0, 4.0, "Two");
-        project.cues[0].set_value(Property::Size, 1.5, 25.0, true);
+        project.cues[0].key_property(Property::Size, 1.);
+        project.cues[0].set_value(Property::Size, 1.5, 25.0);
         let before = project.clone();
         assert!(project.shift_cues(&BTreeSet::from([a]), 1.5).is_err());
         assert_eq!(project, before);
@@ -498,17 +499,17 @@ mod tests {
         p.save_style(a, "Title", 0.0);
         p.assign_style(&BTreeSet::from([b]), Some("Title"));
         p.cues[1].bold = false;
-        p.cues[1].set_value(Property::Size, 1.0, 40.0, false);
+        p.cues[1].set_value(Property::Size, 1.0, 40.0);
         let wire = serde_json::to_value(&p)?;
         assert!(wire["cues"][1].get("font").is_none());
         assert!(wire["cues"][1].get("layout").is_none());
         assert!(wire["styles"]["Title"]["values"].get("outline_x").is_none());
         assert_eq!(wire["cues"][1]["tracks"].as_object().unwrap().len(), 1);
         let mut restored: Project = serde_json::from_value(wire)?;
-        restored.cues[1].set_value(Property::Outline, 1., 8., false);
+        restored.cues[1].set_value(Property::Outline, 1., 8.);
         assert_eq!(restored.cues[1].sample(Property::OutlineX, 1.), 8.);
         restored.cues[0].font = "Other".into();
-        restored.cues[0].set_value(Property::Size, 0.0, 80.0, false);
+        restored.cues[0].set_value(Property::Size, 0.0, 80.0);
         restored.save_style(a, "Title", 0.0);
         assert_eq!(restored.cues[1].font, "Other");
         assert!(!restored.cues[1].bold);
@@ -530,9 +531,9 @@ mod tests {
         let ids = BTreeSet::from([b]);
         p.assign_style(&ids, Some("Body"));
         let size = p.cues[1].sample(Property::Size, 2.);
-        p.cues[1].set_value(Property::Size, 2., size, false);
+        p.cues[1].set_value(Property::Size, 2., size);
         let mut p: Project = serde_json::from_value(serde_json::to_value(p)?)?;
-        p.cues[0].set_value(Property::Size, 0., size + 20., false);
+        p.cues[0].set_value(Property::Size, 0., size + 20.);
         p.save_style(a, "Body", 0.);
         assert_eq!(p.cues[1].sample(Property::Size, 2.), size);
         assert!(p.reset_style_property(&ids, Property::Size));
@@ -563,7 +564,7 @@ mod tests {
         let mut p = Project::default();
         let a = p.add(0., 2., "ab");
         p.cues[0].font = "Serif".into();
-        p.cues[0].set_value(Property::Opacity, 0., 0.5, false);
+        p.cues[0].set_value(Property::Opacity, 0., 0.5);
         assert!(p.save_style(a, "Title", 0.));
         assert_eq!(
             p.insert_style_copy("Title", p.styles["Title"].clone())
@@ -594,7 +595,8 @@ mod tests {
         let b = project.add(2.0, 3.0, "Two");
         project.save_style(a, "Dialogue", 1.0);
         project.assign_style(&BTreeSet::from([b]), Some("Dialogue"));
-        project.cues[1].set_value(Property::Size, 2.5, 25.0, true);
+        project.cues[1].key_property(Property::Size, 2.);
+        project.cues[1].set_value(Property::Size, 2.5, 25.0);
         let size = project.cues[1].tracks[&Property::Size].clone();
         project.cues[0].font = "Custom".to_owned();
         project.save_style(a, "Dialogue", 1.0);

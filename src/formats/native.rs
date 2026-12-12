@@ -261,7 +261,7 @@ fn convert_cues(
                 {
                     cue.layout.inverse_clip = inverse;
                     for (i, &property) in Property::CLIP.iter().enumerate() {
-                        cue.set_value(property, cue.start, bounds[i] / canvas[i % 2], false);
+                        cue.set_value(property, cue.start, bounds[i] / canvas[i % 2]);
                     }
                     continue;
                 }
@@ -356,8 +356,8 @@ fn convert_scroll(cue: &mut Cue, canvas: [f64; 2], warnings: &mut Vec<&'static s
             let down = name == "scroll down";
             let column = (cue.layout.alignment - 1) % 3 + 1;
             cue.layout.alignment = column + if down { 0 } else { 6 };
-            cue.set_value(Property::ClipTop, cue.start, top, false);
-            cue.set_value(Property::ClipBottom, cue.start, bottom, false);
+            cue.set_value(Property::ClipTop, cue.start, top);
+            cue.set_value(Property::ClipBottom, cue.start, bottom);
             (
                 Property::Y,
                 if down { top } else { bottom },

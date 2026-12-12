@@ -749,13 +749,7 @@ mod tests {
 
         let default_wrap = project.rendering.wrapping;
         let cue = &mut project.cues[0];
-        cue.resize_wrap(
-            1.0,
-            220.0 / 640.0,
-            cue.wrap_center(1.0),
-            false,
-            default_wrap,
-        );
+        cue.resize_wrap(1.0, 220.0 / 640.0, cue.wrap_center(1.0), default_wrap);
         assert_eq!(cue.text, text);
         renderer.render(&project, 1.0, (640, 400))?;
         let wrapped = renderer.overlay().context("Render resized subtitle")?;

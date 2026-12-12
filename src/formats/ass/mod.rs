@@ -108,12 +108,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
         apply_style(cue, style);
         cue.layout.actor = row.get("Name").unwrap_or(&"").trim().to_owned();
         cue.layout.effect = row.get("Effect").unwrap_or(&"").trim().to_owned();
-        cue.set_value(
-            Property::Width,
-            start,
-            (width - left - right) / width,
-            false,
-        );
+        cue.set_value(Property::Width, start, (width - left - right) / width);
         let mut alignment = style_value("Alignment")
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(2);
@@ -153,8 +148,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         let args: Vec<_> = arguments(value).filter_map(number).collect();
                         if args.len() >= 2 {
                             positioned = true;
-                            cue.set_value(Property::X, start, args[0] / width, false);
-                            cue.set_value(Property::Y, start, args[1] / height, false);
+                            cue.set_value(Property::X, start, args[0] / width);
+                            cue.set_value(Property::Y, start, args[1] / height);
                         }
                         if tag == "move" && matches!(args.len(), 4 | 6) {
                             let (a, b) = if args.len() == 6 && (args[4] != 0.0 || args[5] != 0.0) {
@@ -178,8 +173,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         if let [Some(x), Some(y)] =
                             arguments(value).map(number).collect::<Vec<_>>().as_slice()
                         {
-                            cue.set_value(Property::OriginX, start, x / width, false);
-                            cue.set_value(Property::OriginY, start, y / height, false);
+                            cue.set_value(Property::OriginX, start, x / width);
+                            cue.set_value(Property::OriginY, start, y / height);
                         }
                     }
                     "clip" | "iclip" => {
@@ -193,7 +188,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                                 r / width,
                                 b / height,
                             ]) {
-                                cue.set_value(property, start, value, false);
+                                cue.set_value(property, start, value);
                             }
                         }
                     }
@@ -218,7 +213,6 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                                 Property::Size,
                                 start,
                                 cue.sample(Property::Size, start) * (1.0 + delta / 10.0),
-                                false,
                             );
                         }
                     }
@@ -240,7 +234,6 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                                 Property::Opacity,
                                 start,
                                 1.0 - f64::from(value as u8) / 255.0,
-                                false,
                             );
                             for property in [
                                 Property::FillOpacity,
@@ -248,7 +241,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                                 Property::StrokeOpacity,
                                 Property::ShadowOpacity,
                             ] {
-                                cue.set_value(property, start, 1.0, false);
+                                cue.set_value(property, start, 1.0);
                             }
                         }
                     }
@@ -267,7 +260,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         }
                         if let Some(properties) = values(tag, value) {
                             for (property, value) in properties {
-                                cue.set(property, start, value, false);
+                                cue.set(property, start, value);
                             }
                         }
                     }
@@ -331,8 +324,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                 4..=6 => height * 0.5,
                 _ => height - margin("MarginV"),
             };
-            cue.set_value(Property::X, start, x / width, false);
-            cue.set_value(Property::Y, start, y / height, false);
+            cue.set_value(Property::X, start, x / width);
+            cue.set_value(Property::Y, start, y / height);
         }
         cue.remember_placement();
         drawing::promote(cue);
@@ -381,7 +374,7 @@ pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
         .is_some_and(|v| v != 0.0);
     for (key, property) in [("Fontsize", Property::Size), ("Outline", Property::Outline)] {
         if let Some(value) = style_value(key).and_then(number) {
-            cue.set_value(property, start, value, false);
+            cue.set_value(property, start, value);
         }
     }
     cue.underline = style_value("Underline")
@@ -402,7 +395,7 @@ pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
         ("Shadow", Property::ShadowY, 1.0),
     ] {
         if let Some(value) = style_value(name).and_then(number) {
-            cue.set_value(property, start, value * factor, false);
+            cue.set_value(property, start, value * factor);
         }
     }
     for (name, channel, opacity) in [
@@ -427,13 +420,8 @@ pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
             })
             .and_then(color)
         {
-            cue.set(channel, start, Value::Rgb(components(value)), false);
-            cue.set_value(
-                opacity,
-                start,
-                1.0 - f64::from((value >> 24) as u8) / 255.0,
-                false,
-            );
+            cue.set(channel, start, Value::Rgb(components(value)));
+            cue.set_value(opacity, start, 1.0 - f64::from((value >> 24) as u8) / 255.0);
         }
     }
 }
@@ -1782,7 +1770,8 @@ mod tests {
         let mut shape = Shape::primitive(Kind::Rectangle, 60.0, 30.0);
         let mut wider = shape.path.clone();
         wider.map_points(|[x, y]| [x * 2.0, y]);
-        shape.edit_path(2.0, wider, true);
+        shape.add_key(0.);
+        shape.edit_path(2.0, wider);
         project.cues[0].layout.formatting.push(FormatChange {
             character: 1,
             changes: vec![Change::Graphic(shape)],
@@ -1860,7 +1849,8 @@ mod tests {
             geometry: path.into(),
             inverse: true,
         };
-        mask.resize(0, 60., 1.0, true);
+        mask.add_key(0.);
+        mask.resize(0, 60., 1.0);
         project.cues[0].layout.formatting.push(FormatChange {
             character: 0,
             changes: vec![Change::Mask(mask)],
@@ -1889,7 +1879,7 @@ mod tests {
         project.add(0.0, 2.0, "ABC");
         let cue = &mut project.cues[0];
         cue.font = "Serif".into();
-        cue.set_value(Property::Size, 0.0, 37.0, false);
+        cue.set_value(Property::Size, 0.0, 37.0);
         cue.layout.formatting = vec![
             FormatChange {
                 character: 1,
@@ -1927,7 +1917,7 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,20,30,40,,{\an7\move(50,60,110,120)\k
         assert!(!cue.layout.ass_overrides.is_empty());
         let original = cue.tracks.clone();
         let original_alignment = cue.layout.alignment;
-        cue.center_in_frame(0.0, false);
+        cue.center_in_frame(0.0);
         assert_eq!(cue.sample(Property::X, 0.0), 0.5);
         let mut saved = Vec::new();
         super::super::ether::write(&project, &mut saved).unwrap();
@@ -1976,7 +1966,7 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
             "{aligned:?} {original:?}"
         );
 
-        project.cues[0].center_in_frame(0.0, false);
+        project.cues[0].center_in_frame(0.0);
         let centered = bounds(&mut renderer, &project);
         assert!(
             ((centered[0] + centered[2]) / 2).abs_diff(320) <= width / 4,
@@ -2025,7 +2015,7 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
                 .unwrap()
                 .contains("\\move(200,250,800,250)")
         );
-        project.cues[0].set_value(Property::X, 2.0, 0.6, true);
+        project.cues[0].set_value(Property::X, 2.0, 0.6);
         output.clear();
         encode(&project, &mut output, false).unwrap();
         let (samples, _) = decode(std::str::from_utf8(&output).unwrap()).unwrap();
@@ -2047,7 +2037,8 @@ Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(100,50)\p1}m 0 0 l 6
         let shape = project.cues[0].shape.as_mut().unwrap();
         let mut wider = shape.path.clone();
         wider.map_points(|[x, y]| [x * 2.0, y]);
-        shape.edit_path(2.0, wider, true);
+        shape.add_key(0.);
+        shape.edit_path(2.0, wider);
         assert_eq!(shape.keys.len(), 2);
         assert_eq!(shape.dimension(0, 1.0), 90.0);
         let mut binary = Vec::new();
@@ -2093,7 +2084,7 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,,20,20,20,,Automatic";
         assert!(!automatic_placement(&project.cues[0]));
         assert!(automatic_placement(&project.cues[1]));
         project.cues[0].layout.automatic_placement = Some(true);
-        project.cues[1].set_value(Property::Width, 1.0, 0.5, false);
+        project.cues[1].set_value(Property::Width, 1.0, 0.5);
         let script = |project: &Project, preview| {
             let mut out = Vec::new();
             encode(project, &mut out, preview).unwrap();

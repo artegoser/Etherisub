@@ -368,14 +368,12 @@ fn read_timed_text(format: Format, text: &str) -> Result<(Project, Vec<&'static 
                 use crate::model::Property;
                 match (name, percent, alignment) {
                     ("position", Some(value), "" | "center") => {
-                        cue.set_value(Property::X, start, value, false)
+                        cue.set_value(Property::X, start, value)
                     }
                     ("line", Some(value), "" | "center") => {
-                        cue.set_value(Property::Y, start, value, false)
+                        cue.set_value(Property::Y, start, value)
                     }
-                    ("size", Some(value), "") => {
-                        cue.set_value(Property::Width, start, value, false)
-                    }
+                    ("size", Some(value), "") => cue.set_value(Property::Width, start, value),
                     ("align", _, _) if value == "center" => {}
                     _ => note(
                         &mut warnings,

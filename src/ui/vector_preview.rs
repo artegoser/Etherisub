@@ -799,8 +799,7 @@ impl Editor {
                     ),
                 }
                 let mut next = edit.cue.clone();
-                edit.drawing
-                    .edit(&mut next, &points, edit.time, self.auto_key);
+                edit.drawing.edit(&mut next, &points, edit.time);
                 if matches!(edit.handle, Handle::Vertex(_))
                     && let Some(shape) = &mut next.shape
                     && edit.drawing.clip.is_none()
@@ -842,8 +841,7 @@ impl Editor {
                                 point[0] += shift[0];
                                 point[1] += shift[1];
                             }
-                            edit.drawing
-                                .edit(&mut next, &points, edit.time, self.auto_key);
+                            edit.drawing.edit(&mut next, &points, edit.time);
                         }
                     } else {
                         let offset = origin - current.project([0.0, 0.0]);
@@ -852,11 +850,10 @@ impl Editor {
                             (offset.y, edit.projection.frame.size.height, Property::Y),
                         ] {
                             if shift.abs() > px(0.01) {
-                                next.move_property(
+                                next.set_value(
                                     property,
                                     edit.time,
                                     next.sample(property, edit.time) + f64::from(shift / dimension),
-                                    self.auto_key,
                                 );
                             }
                         }
@@ -978,7 +975,7 @@ impl Editor {
                 .collect();
             let path = Geometry::polygon(&points);
             let at = (self.playback.time - cue.start).max(0.);
-            if !set_mask(cue, path, at, self.auto_key) {
+            if !set_mask(cue, path, at) {
                 self.vector_gesture = None;
                 self.preview_tool = Tool::EditMask;
                 self.status("Use the same vertex count to redraw an animated mask", cx);
@@ -1033,9 +1030,9 @@ impl Editor {
             .expect("new vector cue");
         cue.shape = Some(shape);
         cue.layout.alignment = 7;
-        cue.set_value(Property::X, start, min[0], false);
-        cue.set_value(Property::Y, start, min[1], false);
-        cue.set_value(Property::Outline, start, 0.0, false);
+        cue.set_value(Property::X, start, min[0]);
+        cue.set_value(Property::Y, start, min[1]);
+        cue.set_value(Property::Outline, start, 0.0);
         cue.remember_placement();
         self.vector_gesture = None;
         self.preview_tool = Tool::Select;
@@ -1059,7 +1056,6 @@ pub(super) fn translate_clipping(
     delta: [f64; 2],
     script: [f64; 2],
     time: f64,
-    auto_key: bool,
 ) {
     let masks: Vec<_> = clip_drawings_at(initial, time).collect();
     if masks.is_empty() {
@@ -1073,12 +1069,7 @@ pub(super) fn translate_clipping(
                 cue.tracks.remove(&property);
             }
             if shift != 0.0 {
-                cue.move_property(
-                    property,
-                    time,
-                    initial.sample(property, time) + shift,
-                    auto_key,
-                );
+                cue.set_value(property, time, initial.sample(property, time) + shift);
             }
         }
     } else {
@@ -1100,7 +1091,7 @@ pub(super) fn translate_clipping(
                         })
                     })
                     .collect();
-                mask.edit(cue, &points, time, auto_key);
+                mask.edit(cue, &points, time);
             }
         }
     }
@@ -1134,9 +1125,9 @@ mod tests {
         let initial = cue.clone();
         let delta = [160.0 / 640.0, 18.0 / 360.0];
         for (property, shift) in [Property::X, Property::Y].into_iter().zip(delta) {
-            cue.move_property(property, 0.0, initial.sample(property, 0.0) + shift, false);
+            cue.set_value(property, 0.0, initial.sample(property, 0.0) + shift);
         }
-        translate_clipping(cue, &initial, delta, [640.0, 360.0], 0.0, false);
+        translate_clipping(cue, &initial, delta, [640.0, 360.0], 0.0);
         renderer.render(&project, 0.0, (640, 360))?;
         let expected: Vec<_> = original
             .into_iter()

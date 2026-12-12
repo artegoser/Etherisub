@@ -348,7 +348,7 @@ impl Controls {
                                     if !set(&mut path) {
                                         return false;
                                     }
-                                    shape.edit_path(time, path, !shape.keys.is_empty());
+                                    shape.edit_path(time, path);
                                     true
                                 }
                                 _ => false,

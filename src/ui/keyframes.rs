@@ -1,7 +1,7 @@
 use gpui::{Context, Window};
 
 use crate::debug_log;
-use crate::model::{Property, Value};
+use crate::model::Property;
 
 use super::{Editor, TimelineDrag};
 
@@ -90,11 +90,10 @@ impl Editor {
 
     pub(super) fn set_value(&mut self, property: Property, value: f64, cx: &mut Context<Self>) {
         let time = self.property_edit_time(property);
-        let auto_key = self.auto_key;
         let project_wrap = self.document.project.rendering.wrapping;
         let value = property.clamp(value);
         if let Some(cue) = self.cue_mut()
-            && ((cue.sample(property, time) - value).abs() > f64::EPSILON || auto_key)
+            && (cue.sample(property, time) - value).abs() > f64::EPSILON
         {
             if matches!(property, Property::X | Property::Y)
                 && crate::formats::automatic_placement(cue)
@@ -102,9 +101,9 @@ impl Editor {
                 cue.layout.automatic_placement = Some(false);
             }
             if property == Property::Width {
-                cue.resize_wrap(time, value, cue.wrap_center(time), auto_key, project_wrap);
+                cue.resize_wrap(time, value, cue.wrap_center(time), project_wrap);
             } else {
-                cue.set_value(property, time, value, auto_key);
+                cue.set_value(property, time, value);
             }
             self.note_change(cx);
         }
@@ -127,13 +126,10 @@ impl Editor {
                 cue.layout.automatic_placement = Some(false);
             }
             let local = cue.local(time);
-            let value = if property.is_color() {
-                cue.value(property, time)
-            } else {
-                Value::Scalar(cue.sample(property, time))
-            };
-            let track = cue.track_mut(property);
-            self.key = if let Some(index) = existing.or_else(|| track.key_at(local)) {
+            self.key = if let Some(index) =
+                existing.or_else(|| cue.tracks.get(&property)?.key_at(local))
+            {
+                let track = cue.track_mut(property);
                 track.remove_key(index);
                 debug_log::event(
                     "keyframe.remove",
@@ -142,11 +138,7 @@ impl Editor {
                 None
             } else {
                 debug_log::event("keyframe.add", format_args!("{property:?} time={time:.6}"));
-                Some(if track.keys.is_empty() {
-                    track.set_key(local, track.translate(value, true))
-                } else {
-                    track.insert_sample(local)
-                })
+                Some(cue.key_property(property, time))
             };
             if self.property != property {
                 self.graph_range = None;

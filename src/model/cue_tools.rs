@@ -572,13 +572,8 @@ mod tests {
         let cue = &mut project.cues[0];
         cue.font = "Serif".into();
         cue.italic = true;
-        cue.set_value(Property::Size, 3.0, 69.0, false);
-        cue.set(
-            Property::FillColor,
-            3.0,
-            Value::Rgb([0.0, 255.0, 0.0]),
-            false,
-        );
+        cue.set_value(Property::Size, 3.0, 69.0);
+        cue.set(Property::FillColor, 3.0, Value::Rgb([0.0, 255.0, 0.0]));
         cue.layout.soft_breaks.insert(2);
         cue.layout.formatting.push(FormatChange {
             character: 1,
@@ -596,12 +591,7 @@ mod tests {
             ],
         });
         project.cues[1].bold = true;
-        project.cues[1].set(
-            Property::FillColor,
-            1.0,
-            Value::Rgb([255.0, 0.0, 0.0]),
-            false,
-        );
+        project.cues[1].set(Property::FillColor, 1.0, Value::Rgb([255.0, 0.0, 0.0]));
 
         assert_eq!(
             project.merge_cues(&BTreeSet::from([later, earlier]))?,

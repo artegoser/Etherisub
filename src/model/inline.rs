@@ -211,7 +211,7 @@ pub fn set_value(
         active(cue, bytes.start, Attribute::Property(property))
     {
         let mut track = track.clone();
-        track.set_key(cue.local(time), track.translate(value, true));
+        track.edit(cue.local(time), value);
         Change::Animated { property, track }
     } else {
         Change::Property { property, value }

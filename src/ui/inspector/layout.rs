@@ -81,11 +81,10 @@ impl Editor {
                             }
                             cue.layout.margins = Some(margins);
                             if index < 2 {
-                                cue.move_property(
+                                cue.set_value(
                                     Property::Width,
                                     time,
                                     (canvas - margins[0] - margins[1]) / canvas,
-                                    false,
                                 );
                             }
                             editor.note_change(cx);
@@ -245,7 +244,7 @@ impl Editor {
     }
 
     fn change_placement(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (time, auto_key) = (self.playback.time, self.auto_key);
+        let time = self.playback.time;
         if let Some(cue) = self.cue_mut() {
             if reset {
                 cue.reset_placement();
@@ -253,7 +252,7 @@ impl Editor {
                 if crate::formats::automatic_placement(cue) {
                     cue.layout.automatic_placement = Some(false);
                 }
-                cue.center_in_frame(time, auto_key);
+                cue.center_in_frame(time);
             }
             self.key = None;
             self.graph_range = None;
@@ -331,13 +330,7 @@ impl Editor {
                     cue.layout.automatic_placement = Some(false);
                     for (p, add) in [Property::X, Property::Y].into_iter().zip(missing) {
                         if add {
-                            let local = cue.local(time);
-                            if cue.tracks.get(&p).is_some_and(|t| !t.keys.is_empty()) {
-                                cue.track_mut(p).insert_sample(local);
-                            } else {
-                                let value = cue.sample(p, time);
-                                cue.set_value(p, time, value, true);
-                            }
+                            cue.key_property(p, time);
                         }
                     }
                     editor.note_change(cx);

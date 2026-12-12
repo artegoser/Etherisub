@@ -113,14 +113,14 @@ impl Handles {
 }
 
 impl LayoutDrag {
-    pub(super) fn update(self, cue: &mut Cue, at: Point<Pixels>, time: f64, auto: bool) -> bool {
+    pub(super) fn update(self, cue: &mut Cue, at: Point<Pixels>, time: f64) -> bool {
         let delta = at - self.start;
         let x = f64::from(delta.x / self.frame.size.width);
         let y = f64::from(delta.y / self.frame.size.height);
         let mut changed = false;
         let mut set = |p, v: f64| {
             if (cue.sample(p, time) - v).abs() > 1e-8 {
-                cue.set_value(p, time, v, auto);
+                cue.set_value(p, time, v);
                 changed = true;
             }
         };
@@ -165,12 +165,15 @@ impl LayoutDrag {
 mod tests {
     use super::*;
     #[test]
-    fn corner_drag_keys_two_edges_only() {
+    fn corner_drag_keys_only_the_previously_animated_edge() {
         let mut cue = Cue::new(1, 0., 2., "Clip");
         let frame = crate::ui::drawing::rect(50., 50., 500., 200.);
         let handles = Handles::Clip([0., 0., 1., 1.]);
         let drag = handles.hit(frame, frame.origin).unwrap();
-        assert!(drag.update(&mut cue, point(px(175.), px(150.)), 1., true));
+        cue.key_property(Property::ClipTop, 0.);
+        assert!(drag.update(&mut cue, point(px(175.), px(150.)), 1.));
+        assert!(cue.tracks[&Property::ClipLeft].keys.is_empty());
+        assert_eq!(cue.tracks[&Property::ClipTop].keys.len(), 2);
         assert_eq!(cue.sample(Property::ClipLeft, 1.), 0.25);
         assert_eq!(cue.sample(Property::ClipTop, 1.), 0.5);
         assert_eq!(cue.sample(Property::ClipTop, 0.), 0.);

@@ -492,9 +492,9 @@ impl Editor {
         let x = f64::from((at.x - frame.left()) / frame.size.width);
         let y = f64::from((at.y - frame.top()) / frame.size.height);
         cue.layout.alignment = 4;
-        cue.set_value(Property::X, start, x, false);
-        cue.set_value(Property::Y, start, y, false);
-        cue.set_value(Property::Width, start, 0.55, false);
+        cue.set_value(Property::X, start, x);
+        cue.set_value(Property::Y, start, y);
+        cue.set_value(Property::Width, start, 0.55);
         self.select(id, true, window, cx);
         self.begin_inline(id, true, None, window, cx);
         self.note_change(cx);

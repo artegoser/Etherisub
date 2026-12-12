@@ -611,8 +611,9 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
             cue.track_mut(Property::Opacity)
                 .set_key(t, Value::Scalar(v));
         }
-        cue.set_value(Property::ClipRight, 0.0, 0.25, true);
-        cue.set_value(Property::ClipRight, 2.0, 0.75, true);
+        cue.key_property(Property::ClipRight, 0.);
+        cue.set_value(Property::ClipRight, 0.0, 0.25);
+        cue.set_value(Property::ClipRight, 2.0, 0.75);
         let mut output = Vec::new();
         assert!(encode(&project, &mut output, false)?.is_empty());
         let text = std::str::from_utf8(&output)?;
@@ -662,12 +663,8 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
         for (at, v) in [(0.0, 20.0), (1.0, 30.0), (2.0, 20.0)] {
             size.set_key(at, Value::Scalar(v));
         }
-        cue.set(
-            Property::FillColor,
-            1.0,
-            Value::Rgb([255.0, 0.0, 0.0]),
-            true,
-        );
+        cue.key_property(Property::FillColor, cue.start);
+        cue.set(Property::FillColor, 1.0, Value::Rgb([255.0, 0.0, 0.0]));
         let animation = compile(&project, &project.cues[0]).unwrap();
         assert_eq!(
             animation.tags,

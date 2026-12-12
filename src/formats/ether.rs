@@ -115,7 +115,7 @@ mod tests {
         rendering.reference_size = Some([640, 360]);
         rendering.scale_outline_and_shadow = Some(false);
         project.add(1.0, 3.0, "Caption");
-        project.cues[0].set_value(Property::Size, 1.0, 24.0, false);
+        project.cues[0].set_value(Property::Size, 1.0, 24.0);
         let mut bytes = Vec::new();
         write(&project, &mut bytes)?;
 

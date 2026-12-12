@@ -103,8 +103,8 @@ mod tests {
         };
         project.add(1.012, 3.247, "Hello {second line}\nWorld");
         let cue = &mut project.cues[0];
-        cue.set_value(Property::Size, cue.start, 24.0, false);
-        cue.set_value(Property::Blur, cue.start, 4.8, false);
+        cue.set_value(Property::Size, cue.start, 24.0);
+        cue.set_value(Property::Blur, cue.start, 4.8);
         let track = cue.track_mut(Property::X);
         track.set_key(0.0, Value::Scalar(0.2));
         track.set_key(2.0, Value::Scalar(0.9));

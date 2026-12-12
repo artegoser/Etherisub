@@ -442,33 +442,13 @@ impl AnimatedPath {
         Arc::make_mut(&mut self.keys)[index].at = time;
     }
 
-    pub fn edit_path(&mut self, time: f64, path: Geometry, auto_key: bool) {
-        if let Some(index) = self.key_at(time) {
-            Arc::make_mut(&mut self.keys)[index].path = path;
-        } else if auto_key {
-            if self.keys.is_empty() && time > 1e-5 {
-                self.insert_key(0.0, self.path.clone());
-            }
-            self.insert_key(time, path);
-        } else if self.keys.is_empty() {
+    pub fn edit_path(&mut self, time: f64, path: Geometry) {
+        if self.keys.is_empty() {
             self.path = path;
         } else {
-            let deltas: Vec<_> = self
-                .path_at(time)
-                .points()
-                .zip(path.points())
-                .map(|([x, y], [to_x, to_y])| [to_x - x, to_y - y])
-                .collect();
-            for path in std::iter::once(&mut self.path).chain(
-                Arc::make_mut(&mut self.keys)
-                    .iter_mut()
-                    .map(|key| &mut key.path),
-            ) {
-                let mut deltas = deltas.iter();
-                path.map_points(|[x, y]| {
-                    let [dx, dy] = *deltas.next().expect("matching path topology");
-                    [x + dx, y + dy]
-                });
+            self.add_key(time);
+            if let Some(index) = self.key_at(time) {
+                Arc::make_mut(&mut self.keys)[index].path = path;
             }
         }
     }
@@ -478,7 +458,7 @@ impl AnimatedPath {
         max[axis] - min[axis]
     }
 
-    pub fn resize(&mut self, axis: usize, length: f64, time: f64, auto_key: bool) -> bool {
+    pub fn resize(&mut self, axis: usize, length: f64, time: f64) -> bool {
         let mut path = self.path_at(time).into_owned();
         let [min, max] = path.bounds();
         let size = max[axis] - min[axis];
@@ -489,7 +469,7 @@ impl AnimatedPath {
             point[axis] = min[axis] + (point[axis] - min[axis]) * (length / size);
             point
         });
-        self.edit_path(time, path, auto_key);
+        self.edit_path(time, path);
         true
     }
 }
@@ -500,7 +480,8 @@ mod tests {
     #[test]
     fn polygon_edits_keep_matching_topology_at_every_key() {
         let mut path = Shape::primitive(Kind::Rectangle, 20., 10.).geometry;
-        path.resize(0, 100., 2., true);
+        path.add_key(0.);
+        path.resize(0, 100., 2.);
         assert!(path.edit_polygon(PolygonEdit::Insert {
             edge: 0,
             fraction: 0.25
@@ -517,7 +498,8 @@ mod tests {
     #[test]
     fn cutting_an_eased_path_preserves_both_halves() {
         let mut path = Shape::primitive(Kind::Rectangle, 20., 10.).geometry;
-        path.resize(0, 100., 2., true);
+        path.add_key(0.);
+        path.resize(0, 100., 2.);
         Arc::make_mut(&mut path.keys)[0].curve.out[1] = 0.;
         let mut left = path.clone();
         let mut right = path.clone();

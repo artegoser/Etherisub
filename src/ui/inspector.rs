@@ -303,12 +303,12 @@ impl Inspector {
                     ColorEvent::Changed(color) => {
                         let [_, r, g, b] = color.to_be_bytes();
                         let time = editor.property_edit_time(property);
-                        let auto_key = editor.auto_key;
+
                         if editor.cue().is_some() {
                             let value = Value::Rgb([r, g, b].map(f64::from));
                             if !editor.set_selection_value(property, value, cx) {
                                 if let Some(cue) = editor.cue_mut() {
-                                    cue.set(property, time, value, auto_key);
+                                    cue.set(property, time, value);
                                 }
                                 editor.choose_property(property, cx);
                                 editor.note_change(cx);
@@ -594,7 +594,7 @@ impl Editor {
             for cue in &mut self.document.project.cues {
                 if ids.contains(&cue.id) {
                     let at = (cue.start + local).min(cue.end);
-                    cue.set(property, at, value, self.auto_key);
+                    cue.set(property, at, value);
                 }
             }
             self.choose_property(property, cx);
@@ -773,7 +773,7 @@ impl Editor {
 
     fn set_shape_value(&mut self, field: Field, value: f64, cx: &mut Context<Self>) {
         let time = self.path_edit_time();
-        let auto_key = self.auto_key;
+
         let Some(cue) = self.cue_mut() else { return };
         let local = cue.local(time);
         let Some(shape) = cue.shape.as_mut() else {
@@ -784,7 +784,7 @@ impl Editor {
             shape.baseline = value;
             changed
         } else {
-            shape.resize(field.shape_axis(), value, local, auto_key)
+            shape.resize(field.shape_axis(), value, local)
         };
         if changed {
             self.note_change(cx);

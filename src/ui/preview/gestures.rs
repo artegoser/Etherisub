@@ -580,10 +580,9 @@ impl Editor {
         }
         if let Some(Drag::Layout(drag)) = self.preview_drag {
             let time = self.playback.time;
-            let auto = self.auto_key;
             if self
                 .cue_mut()
-                .is_some_and(|cue| drag.update(cue, point, time, auto))
+                .is_some_and(|cue| drag.update(cue, point, time))
             {
                 self.note_change(cx);
                 self.sync_inspector(time, false, window, cx);
@@ -619,7 +618,7 @@ impl Editor {
                     .find(|cue| cue.id == drag.cue)
                 && (cue.sample(property, rotation_time) - property.clamp(angle)).abs() > 1e-6
             {
-                cue.set_value(property, rotation_time, angle, self.auto_key);
+                cue.set_value(property, rotation_time, angle);
                 self.note_change(cx);
                 self.sync_inspector(self.playback.time, false, window, cx);
             }
@@ -632,7 +631,7 @@ impl Editor {
         let x_time = self.property_edit_time(Property::X);
         let y_time = self.property_edit_time(Property::Y);
         let width_time = self.property_edit_time(Property::Width);
-        let auto_key = self.auto_key;
+
         let Some(Drag::Move(drag)) = &mut self.preview_drag else {
             unreachable!();
         };
@@ -674,7 +673,7 @@ impl Editor {
                     continue;
                 }
                 if offset != 0.0 {
-                    cue.move_property(property, at, origin + offset, auto_key);
+                    cue.set_value(property, at, origin + offset);
                 } else if let Some(track) = initial {
                     cue.tracks.insert(property, track.clone());
                 } else {
@@ -695,7 +694,6 @@ impl Editor {
                         f64::from(self.document.project.height),
                     ],
                     time,
-                    auto_key,
                 );
             }
         } else {
@@ -703,7 +701,6 @@ impl Editor {
                 width_time,
                 drag.width + 2.0 * dx * f64::from(drag.edge),
                 drag.wrap_center,
-                auto_key,
                 self.document.project.rendering.wrapping,
             );
         }

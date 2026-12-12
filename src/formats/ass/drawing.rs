@@ -302,7 +302,7 @@ impl Drawing {
         true
     }
 
-    pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]], time: f64, auto_key: bool) {
+    pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]], time: f64) {
         if let Some((block, change)) = self.formatting {
             let local = cue.local(time);
             let mut points = points.iter().copied();
@@ -310,7 +310,7 @@ impl Drawing {
             if let Some(shape) = cue.layout.formatting[block].changes[change].path_mut() {
                 let mut path = shape.path_at(local).into_owned();
                 path.map_points(map);
-                shape.edit_path(local, path, auto_key);
+                shape.edit_path(local, path);
             }
             return;
         }
@@ -328,7 +328,7 @@ impl Drawing {
                     let mut path = current.clone().into_owned();
                     path.map_points(|original| points.next().unwrap_or(original));
                     if path != *current {
-                        shape.edit_path(local, path, auto_key);
+                        shape.edit_path(local, path);
                     }
                 }
             }
@@ -639,7 +639,7 @@ pub fn clip_inverse(cue: &Cue) -> Option<bool> {
         })
 }
 
-pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64, auto_key: bool) -> bool {
+pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64) -> bool {
     if let Some(mask) = cue
         .layout
         .formatting
@@ -659,8 +659,7 @@ pub fn set_mask(cue: &mut Cue, path: Geometry, at: f64, auto_key: bool) -> bool 
         if !mask.keys.is_empty() && !mask.path.matches_topology(&path) {
             return false;
         }
-        let animate = auto_key && mask.path.matches_topology(&path);
-        mask.edit_path(at, path, animate);
+        mask.edit_path(at, path);
         return true;
     }
     let inverse = clip_inverse(cue).unwrap_or(cue.layout.inverse_clip);
@@ -830,7 +829,6 @@ mod tests {
             &mut cue,
             &[[1.5, 2.0], [25.0, 0.0], [25.0, 20.0], [0.0, 20.0]],
             0.0,
-            false,
         );
         assert_eq!(cue.shape.unwrap().path.points().next(), Some([1.5, 2.0]));
         assert!(cue.text.is_empty());
@@ -840,11 +838,12 @@ mod tests {
     fn redrawing_an_animated_mask_preserves_the_other_keys() {
         let mut cue = Cue::new(1, 0.0, 2.0, "Text");
         let triangle = |x| Geometry::polygon(&[[x, 0.], [10., 0.], [10., 10.]]);
-        assert!(set_mask(&mut cue, triangle(0.), 0., false));
-        assert!(set_mask(&mut cue, triangle(4.), 1., true));
+        assert!(set_mask(&mut cue, triangle(0.), 0.));
+        cue.paths_mut().next().unwrap().add_key(0.);
+        assert!(set_mask(&mut cue, triangle(4.), 1.));
         let before = cue.clone();
         let quad = Geometry::polygon(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]]);
-        assert!(!set_mask(&mut cue, quad, 1., true));
+        assert!(!set_mask(&mut cue, quad, 1.));
         assert_eq!(cue, before);
         let change = &mut cue.layout.formatting[0].changes[0];
         assert!(change.remove_key(1));
@@ -868,7 +867,7 @@ mod tests {
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
         assert_eq!(mask_code(mask), r"\iclip(m 0 0 l 5 0 5 5)");
         assert_eq!(mask.path.points().nth(1), Some([5.0, 0.0]));
-        drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]], 0.0, false);
+        drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]], 0.0);
         change_clip(&mut cue, Some(false));
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
         assert_eq!(mask_code(mask), r"\clip(m 2 3 l 5 0 5 5)");
@@ -892,12 +891,7 @@ mod tests {
         });
         let clip = clip_drawings(&cue).next().unwrap();
         assert_eq!(clip.scale, 2);
-        clip.edit(
-            &mut cue,
-            &[[1.0, 1.0], [10.0, 0.0], [10.0, 10.0]],
-            0.0,
-            false,
-        );
+        clip.edit(&mut cue, &[[1.0, 1.0], [10.0, 0.0], [10.0, 10.0]], 0.0);
         assert!(cue.layout.ass_overrides[0].code.contains("m 1 1"));
         assert_eq!(clip_inverse(&cue), Some(true));
         change_clip(&mut cue, Some(false));
