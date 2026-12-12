@@ -1,6 +1,5 @@
 use gpui::{prelude::*, *};
 
-use crate::formats::ass::drawing as ass_drawing;
 use crate::model::{Cue, Property, Track};
 use crate::ui::Editor;
 use crate::ui::drawing::contains;
@@ -419,7 +418,7 @@ impl Editor {
             .filter(|cue| {
                 cue.contains(self.playback.time) && (on_frame || Some(cue.id) == self.selected)
             })
-            .filter(|cue| !ass_drawing::is_drawing(cue))
+            .filter(|cue| !cue.is_drawing())
             .filter_map(|cue| {
                 let caption = Caption::new(cue, self.playback.time, &self.document.project);
                 let shape = shape(caption.clone(), frame, self.document.project.height, window);
@@ -524,8 +523,8 @@ impl Editor {
     ) {
         let Some(cue) = self.cue() else { return };
         let clipped_shape = (edge == 0
-            && ass_drawing::is_drawing(cue)
-            && (ass_drawing::clip_inverse(cue).is_some()
+            && cue.is_drawing()
+            && (cue.mask_inverse().is_some()
                 || cue.layout.inverse_clip
                 || Property::CLIP
                     .iter()
@@ -654,7 +653,7 @@ impl Editor {
             return;
         };
         if drag.edge == 0 {
-            if crate::formats::automatic_placement(cue) {
+            if cue.automatic_placement() {
                 cue.layout.automatic_placement = Some(false);
             }
             let movement = [

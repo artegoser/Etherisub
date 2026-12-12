@@ -101,9 +101,7 @@ impl Editor {
         if let Some(cue) = self.cue_mut()
             && (cue.sample(property, time) - value).abs() > f64::EPSILON
         {
-            if matches!(property, Property::X | Property::Y)
-                && crate::formats::automatic_placement(cue)
-            {
+            if matches!(property, Property::X | Property::Y) && cue.automatic_placement() {
                 cue.layout.automatic_placement = Some(false);
             }
             if property == Property::Width {
@@ -127,7 +125,7 @@ impl Editor {
             }
             if existing.is_none()
                 && matches!(property, Property::X | Property::Y)
-                && crate::formats::automatic_placement(cue)
+                && cue.automatic_placement()
             {
                 cue.layout.automatic_placement = Some(false);
             }

@@ -36,11 +36,7 @@ pub(in crate::formats) fn parse(tag: &str, value: &str) -> Option<Change> {
             if let Some(bounds) = array(value) {
                 RectangleClip { bounds, inverse }
             } else {
-                let (_, scale, path) = super::drawing::vector_clip(tag, value)?;
-                let precision = scale - 1;
-                let mut path = path.into_geometry();
-                let unit = 2.0_f64.powi(-i32::from(precision));
-                path.map_points(|point| point.map(|coordinate| coordinate * unit));
+                let path = super::drawing::vector_clip(tag, value)?;
                 Mask(crate::model::vector::Mask::new(path.into(), inverse))
             }
         }
@@ -133,11 +129,7 @@ pub(in crate::formats) fn write(change: &Change, out: &mut String) {
                     write!(out, r"\{tag}&H{b:02X}{g:02X}{r:02X}&")
                 }
                 Value::Scalar(value) if tag.ends_with('a') => {
-                    write!(
-                        out,
-                        r"\{tag}&H{:02X}&",
-                        ((1.0 - value) * 255.0).round() as u8
-                    )
+                    write!(out, r"\{tag}&H{:02X}&", super::alpha_byte(*value))
                 }
                 Value::Scalar(value) if tag.starts_with("fsc") => {
                     write!(out, r"\{tag}{}", value * 100.0)

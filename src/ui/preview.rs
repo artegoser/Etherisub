@@ -18,7 +18,6 @@ use super::drawing::{fill_rect, line};
 use super::theme::{mix, palette, radii};
 use super::vector_preview::{Shape as VectorShape, ShapeControls, Tool};
 use super::{Editor, Open, rgb};
-use crate::formats::ass::drawing as ass_drawing;
 
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 6.0;
@@ -176,7 +175,7 @@ impl Editor {
         captions.sort_by_key(|cue| (cue.render_layer(), cue.id));
         let captions: Vec<_> = captions
             .into_iter()
-            .filter(|cue| !ass_drawing::is_drawing(cue))
+            .filter(|cue| !cue.is_drawing())
             .map(|cue| Caption::new(cue, time, &self.document.project))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);

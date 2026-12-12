@@ -1,4 +1,4 @@
-use crate::model::{Property, Value, track_tools::CueStyle};
+use crate::model::{Alignment, Property, Value, track_tools::CueStyle};
 use crate::ui::{
     Editor, button, formatting,
     number_input::Length,
@@ -131,14 +131,7 @@ impl Editor {
                                     );
                                 },
                             )
-                            .group(
-                                "Border",
-                                vec![
-                                    Choice::new(1, "Outline"),
-                                    Choice::new(3, "Box"),
-                                    Choice::new(4, "Background"),
-                                ],
-                            )
+                            .group("Border", crate::ui::subtitle_settings::border_choices())
                             .selected(Some(style.border_style)),
                         ),
                 ),
@@ -170,19 +163,18 @@ impl Editor {
                 .group(
                     "Alignment",
                     [
-                        "Bottom left",
-                        "Bottom",
-                        "Bottom right",
-                        "Left",
-                        "Center",
-                        "Right",
-                        "Top left",
-                        "Top",
-                        "Top right",
+                        (Alignment::BottomLeft, "Bottom left"),
+                        (Alignment::Bottom, "Bottom"),
+                        (Alignment::BottomRight, "Bottom right"),
+                        (Alignment::Left, "Left"),
+                        (Alignment::Center, "Center"),
+                        (Alignment::Right, "Right"),
+                        (Alignment::TopLeft, "Top left"),
+                        (Alignment::Top, "Top"),
+                        (Alignment::TopRight, "Top right"),
                     ]
                     .into_iter()
-                    .enumerate()
-                    .map(|(i, label)| Choice::new(i as u8 + 1, label))
+                    .map(|(value, label)| Choice::new(u8::from(value), label))
                     .collect(),
                 )
                 .selected(Some(style.alignment)),

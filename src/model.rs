@@ -11,6 +11,7 @@ pub(crate) mod channels;
 pub(crate) mod cue_search;
 pub(crate) mod cue_tools;
 pub(crate) mod document;
+pub(crate) use document::{Alignment, Border, Wrapping};
 pub(crate) mod formatting;
 mod frame_grid;
 pub(crate) mod inline;
@@ -670,6 +671,35 @@ fn is_zero(value: &i32) -> bool {
 }
 
 impl Cue {
+    pub(crate) fn is_drawing(&self) -> bool {
+        self.shape.is_some()
+            || (self.text.trim().is_empty()
+                && self
+                    .layout
+                    .formatting
+                    .iter()
+                    .flat_map(|b| &b.changes)
+                    .any(|c| matches!(c, formatting::Change::Graphic(_))))
+    }
+
+    pub(crate) fn display_text(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(if let Some(shape) = &self.shape {
+            shape.kind.label()
+        } else if self.is_drawing() {
+            "Vector drawing"
+        } else {
+            &self.text
+        })
+    }
+
+    pub(crate) fn automatic_placement(&self) -> bool {
+        self.layout.automatic_placement.unwrap_or(false) && !self.is_drawing()
+    }
+
+    pub(crate) fn mask_inverse(&self) -> Option<bool> {
+        self.masks().next().map(|_| self.layout.inverse_clip)
+    }
+
     pub(crate) fn canvas_alignment(&self) -> u8 {
         self.layout
             .formatting
@@ -971,12 +1001,43 @@ impl Cue {
     }
 }
 
-pub(crate) fn horizontal_anchor(alignment: u8) -> f64 {
-    match alignment % 3 {
-        1 => 0.0,
-        0 => 1.0,
-        _ => 0.5,
+impl Alignment {
+    pub(crate) fn row(self) -> [Self; 3] {
+        use Alignment::*;
+        match self {
+            TopLeft | Top | TopRight => [TopLeft, Top, TopRight],
+            Left | Center | Right => [Left, Center, Right],
+            _ => [BottomLeft, Bottom, BottomRight],
+        }
     }
+
+    pub(crate) fn column(self) -> [Self; 3] {
+        use Alignment::*;
+        match self {
+            TopLeft | Left | BottomLeft => [TopLeft, Left, BottomLeft],
+            TopRight | Right | BottomRight => [TopRight, Right, BottomRight],
+            _ => [Top, Center, Bottom],
+        }
+    }
+
+    pub(crate) fn anchor(self) -> [f64; 2] {
+        let offset = |choices: [Self; 3]| {
+            if self == choices[0] {
+                0.
+            } else if self == choices[1] {
+                0.5
+            } else {
+                1.
+            }
+        };
+        [offset(self.row()), offset(self.column())]
+    }
+}
+
+pub(crate) fn horizontal_anchor(alignment: u8) -> f64 {
+    Alignment::try_from(alignment)
+        .unwrap_or(Alignment::Center)
+        .anchor()[0]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

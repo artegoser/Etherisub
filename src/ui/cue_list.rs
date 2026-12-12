@@ -13,7 +13,6 @@ use super::scrolling::THUMB_TARGET;
 use super::text_input::{split_on_input_click, unicode_word_selection};
 use super::theme::{Palette, palette, radii};
 use super::{Editor, MONO, Tab, icon};
-use crate::formats::ass::drawing as ass_drawing;
 use crate::model::Project;
 use crate::model::cue_tools::{READING_LIMIT, READING_TARGET, character_count};
 use crate::subtitle_tracks;
@@ -146,7 +145,7 @@ impl Editor {
         let Some(cue) = self.cue() else {
             return;
         };
-        if crate::formats::ass::drawing::is_drawing(cue) {
+        if cue.is_drawing() {
             self.inspector.show_shape(window, cx);
             cx.notify();
             return;
@@ -570,8 +569,8 @@ fn build_cue_rows(
                 let label = if other_cues.len() == 1 { "cue" } else { "cues" };
                 details.push_str(&format!("On-screen text overlaps {label} {ids}"));
             }
-            let text = ass_drawing::display_text(cue);
-            let searchable = !ass_drawing::is_drawing(cue);
+            let text = cue.display_text();
+            let searchable = !cue.is_drawing();
             let readable_chars = if !searchable {
                 0
             } else {

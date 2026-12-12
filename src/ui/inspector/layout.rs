@@ -2,7 +2,6 @@ use gpui::{prelude::*, *};
 use gpui_component::Disableable;
 use gpui_component::button::Button;
 
-use crate::formats::ass::drawing as ass_drawing;
 use crate::model::{Cue, Property, formatting::Change};
 use crate::ui::selector::Selector;
 use crate::ui::theme::palette;
@@ -249,7 +248,7 @@ impl Editor {
             if reset {
                 cue.reset_placement();
             } else {
-                if crate::formats::automatic_placement(cue) {
+                if cue.automatic_placement() {
                     cue.layout.automatic_placement = Some(false);
                 }
                 cue.center_in_frame(time);
@@ -345,10 +344,10 @@ impl Editor {
 
     pub(super) fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let vector = ass_drawing::is_drawing(cue);
+        let vector = cue.is_drawing();
         let alignment = cue_alignment(cue);
-        let horizontal = (alignment / 3) * 3;
-        let vertical = alignment % 3;
+        let [left, center, right] = alignment.row();
+        let [top, middle, bottom] = alignment.column();
         div()
             .flex()
             .flex_col()
@@ -382,9 +381,9 @@ impl Editor {
                 .child(self.alignment_buttons(
                     Some(alignment),
                     [
-                        ("align-left", horizontal),
-                        ("align-center", horizontal + 1),
-                        ("align-right", horizontal + 2),
+                        ("align-left", left),
+                        ("align-center", center),
+                        ("align-right", right),
                     ],
                     choice_button,
                     cx,
@@ -394,9 +393,9 @@ impl Editor {
                 choice_row("Vertical anchor", p).child(self.alignment_buttons(
                     Some(alignment),
                     [
-                        ("layout-align-top", vertical + 6),
-                        ("layout-align-middle", vertical + 3),
-                        ("layout-align-bottom", vertical),
+                        ("layout-align-top", top),
+                        ("layout-align-middle", middle),
+                        ("layout-align-bottom", bottom),
                     ],
                     choice_button,
                     cx,
@@ -430,11 +429,10 @@ impl Editor {
                     button(
                         "automatic-placement",
                         "Automatic placement",
-                        crate::formats::automatic_placement(cue),
+                        cue.automatic_placement(),
                         cx.listener(|editor, _, window, cx| {
                             if let Some(cue) = editor.cue_mut() {
-                                cue.layout.automatic_placement =
-                                    Some(!crate::formats::automatic_placement(cue));
+                                cue.layout.automatic_placement = Some(!cue.automatic_placement());
                                 editor.note_change(cx);
                                 editor.sync_inspector(editor.playback.time, true, window, cx);
                             }
@@ -515,7 +513,7 @@ impl Editor {
 
     pub(super) fn clipping_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let vector = ass_drawing::clip_inverse(cue);
+        let vector = cue.mask_inverse();
         section_break(p).child(self.details(Details::Clipping, "Clipping", cx, |cx| {
             div()
                 .flex()
@@ -579,8 +577,8 @@ impl Editor {
                             vector.unwrap_or(cue.layout.inverse_clip),
                             cx.listener(|this, _, _, cx| {
                                 if let Some(cue) = this.cue_mut() {
-                                    if let Some(inverse) = ass_drawing::clip_inverse(cue) {
-                                        ass_drawing::change_clip(cue, Some(!inverse));
+                                    if let Some(inverse) = cue.mask_inverse() {
+                                        cue.layout.inverse_clip = !inverse;
                                     } else {
                                         cue.layout.inverse_clip = !cue.layout.inverse_clip;
                                     }
@@ -595,7 +593,7 @@ impl Editor {
                             false,
                             cx.listener(|this, _, _, cx| {
                                 if let Some(cue) = this.cue_mut() {
-                                    ass_drawing::change_clip(cue, None);
+                                    cue.clear_clip();
                                     this.clear_key_selection();
                                     this.choose_property(Property::X, cx);
                                     this.note_change(cx);
@@ -613,8 +611,8 @@ impl Editor {
 
     pub(super) fn alignment_buttons(
         &self,
-        alignment: Option<u8>,
-        choices: [(&'static str, u8); 3],
+        alignment: Option<crate::model::Alignment>,
+        choices: [(&'static str, crate::model::Alignment); 3],
         make_button: fn(&'static str, bool, &App) -> Button,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -628,7 +626,7 @@ impl Editor {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(cue) = this.cue_mut() {
                             cue.style_overrides.alignment = cue.style.is_some();
-                            cue.layout.alignment = value + 1;
+                            cue.layout.alignment = value.into();
                             for change in cue
                                 .layout
                                 .formatting
@@ -636,7 +634,7 @@ impl Editor {
                                 .flat_map(|block| &mut block.changes)
                             {
                                 if let Change::Alignment(alignment) = change {
-                                    *alignment = value + 1;
+                                    *alignment = value.into();
                                 }
                             }
                             this.note_change(cx);

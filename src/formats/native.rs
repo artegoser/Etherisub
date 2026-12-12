@@ -164,14 +164,12 @@ fn convert_cues(
         drawing::promote_masks(cue);
         let drawings: Vec<_> = drawing::spans(cue).collect();
         for (bytes, scale, baseline) in &drawings {
-            let Some(path) = drawing::Path::parse(&cue.text[bytes.clone()]) else {
+            let Some(path) = drawing::parse_geometry(&cue.text[bytes.clone()], *scale) else {
                 note(warnings, "An invalid vector drawing was omitted");
                 continue;
             };
             let precision = scale - 1;
             let unit = 2.0_f64.powi(-i32::from(precision));
-            let mut path = path.into_geometry();
-            path.map_points(|point| point.map(|coordinate| coordinate * unit));
             cue.layout.formatting.push(FormatChange {
                 character: cue.text[..bytes.start].chars().count(),
                 changes: vec![Change::Graphic(Shape {

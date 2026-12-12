@@ -3,9 +3,10 @@ use std::ops::Range;
 
 use super::tags_iter;
 use crate::formats::ass::source::AssOverride;
-use crate::model::{Cue, formatting::Change};
+use crate::model::Cue;
+#[cfg(test)]
+use crate::model::formatting::Change;
 
-pub use crate::model::vector::point_bounds;
 use crate::model::vector::{Command, Geometry, Mask, Segment, Shape};
 
 fn command_token(command: Command) -> char {
@@ -111,19 +112,6 @@ pub(super) fn clip_code(geometry: &Geometry, inverse: bool) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Vertex {
-    pub position: [f64; 2],
-    pub control: bool,
-    coordinates: Range<usize>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Path {
-    pub vertices: Vec<Vertex>,
-    pub commands: Vec<(Command, Range<usize>)>,
-}
-
 fn next_token<'a>(input: &mut &'a str) -> Option<&'a str> {
     let text = input.trim_start();
     let first = text.chars().next()?;
@@ -154,190 +142,39 @@ fn next_token<'a>(input: &mut &'a str) -> Option<&'a str> {
     Some(token)
 }
 
-impl Path {
-    pub fn parse(source: &str) -> Option<Self> {
-        let mut remaining = source;
-        let mut tokens = std::iter::from_fn(|| next_token(&mut remaining))
-            .map(|token| {
-                let at = token.as_ptr() as usize - source.as_ptr() as usize;
-                (at, token)
-            })
-            .peekable();
-        let mut vertices = Vec::new();
-        let mut commands = Vec::new();
-        while let Some((_, name)) = tokens.next() {
-            let command = parse_command(name)?;
-            let from = vertices.len();
-            while tokens
-                .peek()
-                .is_some_and(|(_, next)| parse_command(next).is_none())
+pub(in crate::formats) fn parse_geometry(source: &str, scale: u8) -> Option<Geometry> {
+    let divisor = 2.0_f64.powi(i32::from(scale) - 1);
+    let mut remaining = source;
+    let mut tokens = std::iter::from_fn(|| next_token(&mut remaining)).peekable();
+    let mut segments = Vec::new();
+    let mut count = 0;
+    while let Some(name) = tokens.next() {
+        let command = parse_command(name)?;
+        let mut points = Vec::new();
+        while tokens
+            .peek()
+            .is_some_and(|next| parse_command(next).is_none())
+        {
+            let position = [
+                tokens.next()?.parse::<f64>().ok()?,
+                tokens.next()?.parse::<f64>().ok()?,
+            ];
+            if !position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 16_000_000.)
             {
-                let (start, x) = tokens.next()?;
-                let (end, y) = tokens.next()?;
-                let position = [x.parse::<f64>().ok()?, y.parse::<f64>().ok()?];
-                if !position
-                    .iter()
-                    .all(|v| v.is_finite() && v.abs() <= 16_000_000.0)
-                {
-                    return None;
-                }
-                let index = vertices.len() - from;
-                vertices.push(Vertex {
-                    position,
-                    control: command.is_control(index),
-                    coordinates: start..end + y.len(),
-                });
-            }
-            if !command.accepts(vertices.len() - from) {
                 return None;
             }
-            commands.push((command, from..vertices.len()));
+            points.push(position.map(|v| v / divisor));
         }
-        let starts_path = matches!(commands.first()?.0, Command::Move | Command::MoveOpen);
-        (starts_path && vertices.len() >= 2).then_some(Self { commands, vertices })
-    }
-
-    pub(in crate::formats) fn into_geometry(self) -> Geometry {
-        Geometry(
-            self.commands
-                .into_iter()
-                .map(|(command, range)| Segment {
-                    command,
-                    points: self.vertices[range]
-                        .iter()
-                        .map(|vertex| vertex.position)
-                        .collect(),
-                })
-                .collect(),
-        )
-    }
-
-    fn from_geometry(geometry: &Geometry) -> Self {
-        let mut vertices = Vec::new();
-        let commands = geometry
-            .0
-            .iter()
-            .map(|segment| {
-                let from = vertices.len();
-                vertices.extend(segment.points.iter().enumerate().map(|(index, &position)| {
-                    Vertex {
-                        position,
-                        control: segment.command.is_control(index),
-                        coordinates: 0..0,
-                    }
-                }));
-                (segment.command, from..vertices.len())
-            })
-            .collect();
-        Self { vertices, commands }
-    }
-
-    pub fn bounds(&self) -> [[f64; 2]; 2] {
-        point_bounds(self.vertices.iter().map(|vertex| vertex.position))
-    }
-
-    pub fn with_positions(&self, source: &str, points: &[[f64; 2]]) -> String {
-        let mut text = source.to_owned();
-        for (vertex, position) in self.vertices.iter().zip(points).rev() {
-            if vertex.position != *position {
-                let [x, y] = position.map(|v| {
-                    let v = (v.clamp(-16_000_000.0, 16_000_000.0) * 64.0).round() / 64.0;
-                    if v == 0.0 { 0.0 } else { v }
-                });
-                text.replace_range(vertex.coordinates.clone(), &format!("{x} {y}"));
-            }
+        if !command.accepts(points.len()) {
+            return None;
         }
-        text
+        count += points.len();
+        segments.push(Segment { command, points });
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct Drawing {
-    pub bytes: Range<usize>,
-    pub scale: u8,
-    pub baseline: f64,
-    pub path: Path,
-    pub clip: Option<usize>,
-    native: bool,
-    formatting: Option<(usize, usize)>,
-}
-
-impl Drawing {
-    pub fn edit_polygon(&self, cue: &mut Cue, edit: crate::model::vector::PolygonEdit) -> bool {
-        use crate::model::vector::{Kind, PolygonEdit};
-        let shape = if let Some((block, index)) = self.formatting {
-            match &mut cue.layout.formatting[block].changes[index] {
-                Change::Mask(mask) => return mask.edit_polygon(edit),
-                Change::Graphic(shape) => Some(shape),
-                _ => None,
-            }
-        } else if let Some(block) = self.clip {
-            return cue
-                .layout
-                .ass_overrides
-                .get_mut(block)
-                .and_then(|b| b.mask.as_mut())
-                .is_some_and(|mask| mask.edit_polygon(edit));
-        } else if self.native {
-            cue.shape.as_mut()
-        } else {
-            None
-        };
-        let Some(shape) = shape else {
-            return false;
-        };
-        if !shape.geometry.edit_polygon(edit) {
-            return false;
-        }
-        shape.kind = if matches!(edit, PolygonEdit::Curves) {
-            Kind::Path
-        } else {
-            Kind::Polygon
-        };
-        true
-    }
-
-    pub fn edit(&self, cue: &mut Cue, points: &[[f64; 2]], time: f64) {
-        if let Some((block, change)) = self.formatting {
-            let local = cue.local(time);
-            let mut points = points.iter().copied();
-            let map = |original| points.next().unwrap_or(original);
-            if let Some(shape) = cue.layout.formatting[block].changes[change].path_mut() {
-                let mut path = shape.path_at(local).into_owned();
-                path.map_points(map);
-                shape.edit_path(local, path);
-            }
-            return;
-        }
-        if self.native {
-            let mut points = points.iter().copied();
-            if let Some(block) = self.clip {
-                if let Some(mask) = cue.layout.ass_overrides[block].mask.as_mut() {
-                    mask.path
-                        .map_points(|original| points.next().unwrap_or(original));
-                }
-            } else {
-                let local = cue.local(time);
-                if let Some(shape) = cue.shape.as_mut() {
-                    let current = shape.path_at(local);
-                    let mut path = current.clone().into_owned();
-                    path.map_points(|original| points.next().unwrap_or(original));
-                    if path != *current {
-                        shape.edit_path(local, path);
-                    }
-                }
-            }
-        } else if let Some(block) = self.clip {
-            let code = &mut cue.layout.ass_overrides[block].code;
-            let result = self.path.with_positions(&code[self.bytes.clone()], points);
-            code.replace_range(self.bytes.clone(), &result);
-        } else {
-            let result = self
-                .path
-                .with_positions(&cue.text[self.bytes.clone()], points);
-            cue.replace_text_span(self.bytes.clone(), &result);
-        }
-    }
+    (matches!(segments.first()?.command, Command::Move | Command::MoveOpen) && count >= 2)
+        .then_some(Geometry(segments))
 }
 
 pub fn spans(cue: &Cue) -> impl Iterator<Item = (Range<usize>, u8, f64)> + '_ {
@@ -385,58 +222,6 @@ pub fn spans(cue: &Cue) -> impl Iterator<Item = (Range<usize>, u8, f64)> + '_ {
     })
 }
 
-pub fn drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
-    let native = cue.shape.as_ref().map(|shape| Drawing {
-        bytes: 0..0,
-        scale: 1,
-        baseline: shape.baseline,
-        path: Path::from_geometry(&shape.path_at(cue.local(time))),
-        clip: None,
-        native: true,
-        formatting: None,
-    });
-    native
-        .into_iter()
-        .chain(
-            cue.layout
-                .formatting
-                .iter()
-                .enumerate()
-                .flat_map(move |(block, markup)| {
-                    markup
-                        .changes
-                        .iter()
-                        .enumerate()
-                        .filter_map(move |(index, change)| {
-                            let Change::Graphic(shape) = change else {
-                                return None;
-                            };
-                            Some(Drawing {
-                                bytes: 0..0,
-                                scale: 1,
-                                baseline: shape.baseline,
-                                path: Path::from_geometry(&shape.path_at(cue.local(time))),
-                                clip: None,
-                                native: true,
-                                formatting: Some((block, index)),
-                            })
-                        })
-                }),
-        )
-        .chain(spans(cue).filter_map(|(bytes, scale, baseline)| {
-            let path = Path::parse(&cue.text[bytes.clone()])?;
-            Some(Drawing {
-                bytes,
-                scale,
-                baseline,
-                path,
-                clip: None,
-                native: false,
-                formatting: None,
-            })
-        }))
-}
-
 /// Decode a standalone drawing into local coordinates, retaining its paint
 /// and layout overrides. A trailing override uses boundary 1, after the shape.
 pub(in crate::formats) fn promote(cue: &mut Cue) {
@@ -453,13 +238,11 @@ pub(in crate::formats) fn promote(cue: &mut Cue) {
     }) else {
         return;
     };
-    let Some(path) = Path::parse(&cue.text[bytes.clone()]) else {
+    let Some(path) = parse_geometry(&cue.text[bytes.clone()], scale) else {
         return;
     };
     let precision = scale - 1;
     let divisor = 2.0_f64.powi(i32::from(precision));
-    let mut path = path.into_geometry();
-    path.map_points(|point| point.map(|coordinate| coordinate / divisor));
     cue.shape = Some(Shape {
         kind: path.kind(),
         geometry: path.into(),
@@ -494,7 +277,7 @@ pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
     for tag in std::mem::take(&mut cue.layout.ass_overrides) {
         let mut start = 0;
         for (name, value) in tags_iter(&tag.code) {
-            let Some((_, scale, path)) = vector_clip(name, value) else {
+            let Some(path) = vector_clip(name, value) else {
                 continue;
             };
             let at = name.as_ptr() as usize - tag.code.as_ptr() as usize - 1;
@@ -506,10 +289,6 @@ pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
                 });
             }
             start = at + 1 + name.len() + value.len();
-            let precision = scale - 1;
-            let unit = 2.0_f64.powi(-i32::from(precision));
-            let mut path = path.into_geometry();
-            path.map_points(|point| point.map(|coordinate| coordinate * unit));
             promoted.push(AssOverride {
                 character: tag.character,
                 code: String::new(),
@@ -529,10 +308,7 @@ pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
     cue.layout.ass_overrides = promoted;
 }
 
-pub(in crate::formats) fn vector_clip<'a>(
-    name: &str,
-    value: &'a str,
-) -> Option<(&'a str, u8, Path)> {
+pub(in crate::formats) fn vector_clip(name: &str, value: &str) -> Option<Geometry> {
     if !matches!(name, "clip" | "iclip") {
         return None;
     }
@@ -542,74 +318,10 @@ pub(in crate::formats) fn vector_clip<'a>(
     } else {
         (content, 1)
     };
-    (1..=31)
-        .contains(&scale)
-        .then_some((path, scale, Path::parse(path)?))
-}
-
-#[cfg(test)]
-pub fn clip_drawings(cue: &Cue) -> impl Iterator<Item = Drawing> + '_ {
-    clip_drawings_at(cue, cue.start)
-}
-pub fn clip_drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> + '_ {
-    let local = cue.local(time);
-    let formatting = cue
-        .layout
-        .formatting
-        .iter()
-        .enumerate()
-        .flat_map(move |(block, markup)| {
-            markup
-                .changes
-                .iter()
-                .enumerate()
-                .filter_map(move |(index, change)| {
-                    let Change::Mask(mask) = change else {
-                        return None;
-                    };
-                    Some(Drawing {
-                        bytes: 0..0,
-                        scale: 1,
-                        baseline: 0.0,
-                        path: Path::from_geometry(&mask.path_at(local)),
-                        clip: Some(block),
-                        native: true,
-                        formatting: Some((block, index)),
-                    })
-                })
-        });
-    formatting.chain(
-        cue.layout
-            .ass_overrides
-            .iter()
-            .enumerate()
-            .flat_map(|(block, tag)| {
-                let native = tag.mask.as_ref().map(|mask| Drawing {
-                    bytes: 0..0,
-                    scale: 1,
-                    baseline: 0.0,
-                    path: Path::from_geometry(&mask.path),
-                    clip: Some(block),
-                    native: true,
-                    formatting: None,
-                });
-                native
-                    .into_iter()
-                    .chain(tags_iter(&tag.code).filter_map(move |(name, value)| {
-                        let (source, scale, path) = vector_clip(name, value)?;
-                        let bytes = source.as_ptr() as usize - tag.code.as_ptr() as usize;
-                        Some(Drawing {
-                            bytes: bytes..bytes + source.len(),
-                            scale,
-                            baseline: 0.0,
-                            path,
-                            clip: Some(block),
-                            native: false,
-                            formatting: None,
-                        })
-                    }))
-            }),
-    )
+    if !(1..=31).contains(&scale) {
+        return None;
+    }
+    parse_geometry(path, scale)
 }
 
 pub fn clip_inverse(cue: &Cue) -> Option<bool> {
@@ -624,42 +336,6 @@ pub fn clip_inverse(cue: &Cue) -> Option<bool> {
                 })
             })
         })
-}
-
-pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
-    if cue.ass_event.is_none() && cue.layout.ass_overrides.is_empty() {
-        if let Some(inverse) = inverse {
-            cue.layout.inverse_clip = inverse;
-        } else {
-            cue.clear_clip();
-        }
-        return;
-    }
-    for tag in &mut cue.layout.ass_overrides {
-        if let Some(mask) = &mut tag.mask {
-            if let Some(inverse) = inverse {
-                mask.inverse = inverse;
-            } else {
-                tag.mask = None;
-            }
-        }
-        let edits: Vec<_> = tags_iter(&tag.code)
-            .filter_map(|(name, value)| {
-                vector_clip(name, value)?;
-                let at = name.as_ptr() as usize - tag.code.as_ptr() as usize;
-                Some(match inverse {
-                    Some(inverse) => (at..at + name.len(), if inverse { "iclip" } else { "clip" }),
-                    None => (at - 1..at + name.len() + value.len(), ""),
-                })
-            })
-            .collect();
-        for (range, code) in edits.into_iter().rev() {
-            tag.code.replace_range(range, code);
-        }
-    }
-    cue.layout
-        .ass_overrides
-        .retain(|tag| tag.mask.is_some() || !tag.code.is_empty());
 }
 
 pub fn without_drawings(cue: &Cue) -> String {
@@ -697,17 +373,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_every_drawing_command_and_rewrites_only_coordinates() {
+    fn parses_all_commands_directly_into_native_geometry() {
         let source = "m 0 0 l 10 0 b 13 0 20 1 20 8 n 13 9 s 0 4 2 4 2 7 p 0 8 c";
-        let path = Path::parse(source).unwrap();
-        assert_eq!(path.commands.len(), 7);
-        let mut points: Vec<_> = path.vertices.iter().map(|v| v.position).collect();
-        points[1] = [11.5, 0.0];
-        assert_eq!(
-            path.with_positions(source, &points),
-            source.replacen("10 0", "11.5 0", 1)
-        );
-        assert!(Path::parse("m0 0l100-10 2.5e1 1").is_some());
+        let mut path = parse_geometry(source, 1).unwrap();
+        assert_eq!(path.0.len(), 7);
+        path.0[1].points[0] = [11.5, 0.];
+        assert_eq!(parse_geometry(&compile(&path, 1.), 1), Some(path));
+        assert!(parse_geometry("m0 0l100-10 2.5e1 1", 1).is_some());
     }
 
     #[test]
@@ -725,10 +397,10 @@ mod tests {
                 mask: None,
             },
         ];
-        let drawing = drawings_at(&cue, cue.start).next().unwrap();
-        assert_eq!(drawing.scale, 2);
-        assert_eq!(drawing.baseline, 3.0);
-        assert_eq!(&cue.text[drawing.bytes], "m 0 0 l 10 0 10 10");
+        let (bytes, scale, baseline) = spans(&cue).next().unwrap();
+        assert_eq!(scale, 2);
+        assert_eq!(baseline, 3.);
+        assert_eq!(&cue.text[bytes], "m 0 0 l 10 0 10 10");
         assert_eq!(without_drawings(&cue), "αβ");
     }
 
@@ -749,12 +421,9 @@ mod tests {
         assert_eq!(shape.dimension(0, 0.0), 25.0);
         assert_eq!(shape.baseline, 3.0);
         assert_eq!(shape_text(shape), r"{\p1\pbo3}m 0 0 l 25 0 25 20 0 20");
-        let drawing = drawings_at(&cue, cue.start).next().unwrap();
-        drawing.edit(
-            &mut cue,
-            &[[1.5, 2.0], [25.0, 0.0], [25.0, 20.0], [0.0, 20.0]],
-            0.0,
-        );
+        let mut geometry = shape.path.clone();
+        geometry.0[0].points[0] = [1.5, 2.];
+        cue.shape.as_mut().unwrap().edit_path(0., geometry);
         assert_eq!(cue.shape.unwrap().path.points().next(), Some([1.5, 2.0]));
         assert!(cue.text.is_empty());
     }
@@ -788,15 +457,14 @@ mod tests {
             mask: None,
         });
         promote_masks(&mut cue);
-        let drawing = clip_drawings(&cue).next().unwrap();
         let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
         assert_eq!(mask_code(mask), r"\iclip(m 0 0 l 5 0 5 5)");
         assert_eq!(mask.path.points().nth(1), Some([5.0, 0.0]));
-        drawing.edit(&mut cue, &[[2.0, 3.0], [5.0, 0.0], [5.0, 5.0]], 0.0);
-        change_clip(&mut cue, Some(false));
-        let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
+        let mask = cue.layout.ass_overrides[1].mask.as_mut().unwrap();
+        mask.path.0[0].points[0] = [2., 3.];
+        mask.inverse = false;
         assert_eq!(mask_code(mask), r"\clip(m 2 3 l 5 0 5 5)");
-        change_clip(&mut cue, None);
+        cue.layout.ass_overrides.retain(|tag| tag.mask.is_none());
         let remaining: Vec<_> = cue
             .layout
             .ass_overrides
@@ -814,14 +482,26 @@ mod tests {
             code: "\\pos(10,20)\\iclip(2,m 0 0 l 10 0 10 10)\\b1".into(),
             mask: None,
         });
-        let clip = clip_drawings(&cue).next().unwrap();
-        assert_eq!(clip.scale, 2);
-        clip.edit(&mut cue, &[[1.0, 1.0], [10.0, 0.0], [10.0, 10.0]], 0.0);
-        assert!(cue.layout.ass_overrides[0].code.contains("m 1 1"));
-        assert_eq!(clip_inverse(&cue), Some(true));
-        change_clip(&mut cue, Some(false));
-        assert_eq!(clip_inverse(&cue), Some(false));
-        change_clip(&mut cue, None);
-        assert_eq!(cue.layout.ass_overrides[0].code, "\\pos(10,20)\\b1");
+        let p = crate::model::Project {
+            cues: vec![cue],
+            ..Default::default()
+        };
+        let (mut native, _) = crate::formats::for_editing(p, Vec::new());
+        let cue = &mut native.cues[0];
+        assert_eq!(cue.mask_inverse(), Some(true));
+        let mask = cue.masks_mut().next().unwrap();
+        assert_eq!(mask.path.points().nth(1), Some([5., 0.]));
+        mask.path.0[0].points[0] = [0.5, 0.5];
+        cue.layout.inverse_clip = false;
+        assert_eq!(cue.mask_inverse(), Some(false));
+        cue.clear_clip();
+        assert_eq!(cue.mask_inverse(), None);
+        assert!(
+            cue.layout
+                .formatting
+                .iter()
+                .flat_map(|b| &b.changes)
+                .any(|op| matches!(op, Change::FontWeight(_)))
+        );
     }
 }

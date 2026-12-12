@@ -211,7 +211,7 @@ impl Editor {
             return None;
         }
         let cue = self.cue()?;
-        if !cue.contains(self.playback.time) || crate::formats::automatic_placement(cue) {
+        if !cue.contains(self.playback.time) || cue.automatic_placement() {
             return None;
         }
         MotionPath::new(cue, self.playback.time)

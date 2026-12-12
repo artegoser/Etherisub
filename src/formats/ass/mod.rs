@@ -25,6 +25,13 @@ pub(super) const EVENT_FIELDS: [&str; 10] = [
     "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text",
 ];
 
+fn alpha_byte(opacity: f64) -> u8 {
+    ((1. - opacity) * 255.).round() as u8
+}
+fn opacity_from_alpha(alpha: u8) -> f64 {
+    1. - f64::from(alpha) / 255.
+}
+
 pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
     let mut project = Project::default();
     let mut warnings = Vec::new();
@@ -225,7 +232,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                             cue.set_value(
                                 Property::Opacity,
                                 start,
-                                1.0 - f64::from(value as u8) / 255.0,
+                                opacity_from_alpha(value as u8),
                             );
                             for property in [
                                 Property::FillOpacity,
@@ -435,7 +442,7 @@ pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
             } else {
                 (value >> 24) as u8
             };
-            cue.set_value(opacity, start, 1. - f64::from(alpha) / 255.);
+            cue.set_value(opacity, start, opacity_from_alpha(alpha));
         }
     }
 }
@@ -560,7 +567,7 @@ pub(super) fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
                 "4a" => ShadowOpacity,
                 _ => Opacity,
             },
-            1.0 - f64::from(color(value)? as u8) / 255.0,
+            opacity_from_alpha(color(value)? as u8),
         ),
         "c" | "1c" | "2c" | "3c" | "4c" => {
             let property = match tag {
@@ -901,8 +908,7 @@ fn write_native_style(
     style.apply(&mut cue);
     let color = |property, opacity| {
         let [r, g, b] = cue.color(property, 0.0);
-        let alpha = ((1.0 - cue.sample(opacity, 0.0) * cue.sample(Property::Opacity, 0.0)) * 255.0)
-            .round() as u8;
+        let alpha = alpha_byte(cue.sample(opacity, 0.) * cue.sample(Property::Opacity, 0.));
         format!("&H{alpha:02X}{b:02X}{g:02X}{r:02X}")
     };
     writeln!(
@@ -1535,7 +1541,7 @@ fn encode_cue(
             } else {
                 value(Property::Opacity)
             };
-            let alpha = ((1.0 - opacity_base * value(opacity)) * 255.0).round() as u8;
+            let alpha = alpha_byte(opacity_base * value(opacity));
             write!(
                 colors,
                 "\\{index}c&H{b:02X}{g:02X}{r:02X}&\\{index}a&H{alpha:02X}&"

@@ -228,11 +228,7 @@ mod tests {
             close(before, after);
         }
         assert!(restored.cues[0].text.is_empty());
-        assert!(
-            crate::formats::ass::drawing::clip_drawings(&restored.cues[1])
-                .next()
-                .is_some()
-        );
+        assert!(restored.cues[1].masks().next().is_some());
         assert!(restored.styles.contains_key("Styled"));
         let exported = crate::formats::ass_source(&restored).unwrap().text;
         for value in [

@@ -4,7 +4,6 @@ use gpui::{Bounds, LineFragment, LineWrapperHandle, Pixels, TextSystem, point, p
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{drawing::cue_font, inline_text::ink_lines};
-use crate::formats::ass::drawing as ass_drawing;
 use crate::libass;
 use crate::model::{Cue, Project, Property};
 use crate::subtitle_tracks;
@@ -54,7 +53,7 @@ impl<'a> CueCheck<'a> {
             return false;
         };
         let wrap = cue.wrapping(self.render.sample.rendering.wrapping);
-        if wrap == 2 {
+        if wrap == u8::from(crate::model::Wrapping::Manual) {
             return true;
         }
 
@@ -144,9 +143,11 @@ impl<'a> CueRender<'a> {
     fn overlaps(&mut self, project: &Project) -> BTreeMap<u64, Vec<u64>> {
         let mut overlaps = BTreeMap::<_, Vec<_>>::new();
         let mut active = Vec::<&Cue>::new();
-        for cue in project.sorted().into_iter().filter(|cue| {
-            !ass_drawing::is_drawing(cue) && !ass_drawing::display_text(cue).trim().is_empty()
-        }) {
+        for cue in project
+            .sorted()
+            .into_iter()
+            .filter(|cue| !cue.is_drawing() && !cue.display_text().trim().is_empty())
+        {
             active.retain(|previous| previous.end - cue.start >= 1e-8);
             for previous in &active {
                 let duration = previous.end.min(cue.end) - cue.start;

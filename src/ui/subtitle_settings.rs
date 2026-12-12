@@ -23,18 +23,30 @@ const MATRICES: [(ColorMatrix, &str); 9] = [
     (ColorMatrix::FccFull, "FCC full"),
 ];
 
+pub(super) fn border_choices() -> Vec<Choice<u8>> {
+    use crate::model::Border::*;
+    [
+        (Outline, "Outline"),
+        (Box, "Box"),
+        (Background, "Background"),
+    ]
+    .into_iter()
+    .map(|(value, label)| Choice::new(value.into(), label))
+    .collect()
+}
+
 pub(super) fn wrapping_choices(default: &'static str) -> Vec<Choice<Option<u8>>> {
+    use crate::model::Wrapping::*;
     std::iter::once(Choice::new(None, default))
         .chain(
             [
-                "Balanced lines, longer at top",
-                "Wrap at words",
-                "Manual line breaks only",
-                "Balanced lines, longer at bottom",
+                (BalancedTop, "Balanced lines, longer at top"),
+                (Word, "Wrap at words"),
+                (Manual, "Manual line breaks only"),
+                (BalancedBottom, "Balanced lines, longer at bottom"),
             ]
             .into_iter()
-            .enumerate()
-            .map(|(index, label)| Choice::new(Some(index as u8), label)),
+            .map(|(value, label)| Choice::new(Some(value.into()), label)),
         )
         .collect()
 }

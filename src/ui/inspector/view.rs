@@ -2,7 +2,6 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{Disableable, Sizable};
 
-use crate::formats::ass::drawing as ass_drawing;
 use crate::model::{Cue, Property};
 use crate::ui::formatting::Section as FormatSection;
 use crate::ui::theme::palette;
@@ -21,7 +20,7 @@ impl Editor {
         let p = palette(cx);
         let project_settings = self.subtitle_settings_open;
         let selected = if project_settings { None } else { self.cue() };
-        let vector = selected.is_some_and(ass_drawing::is_drawing);
+        let vector = selected.is_some_and(crate::model::Cue::is_drawing);
         let tab = self.inspector.tab;
         let scroll = if project_settings {
             &self.subtitle_settings_scroll
@@ -186,7 +185,7 @@ impl Editor {
     ) -> Div {
         let p = palette(cx);
         let tab = self.inspector.tab;
-        let vector = selected.is_some_and(ass_drawing::is_drawing);
+        let vector = selected.is_some_and(crate::model::Cue::is_drawing);
         div()
             .flex()
             .flex_col()
@@ -419,7 +418,7 @@ impl Editor {
     fn caption_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let id = cue.id;
-        let vector = ass_drawing::is_drawing(cue);
+        let vector = cue.is_drawing();
         let content = if let Some(shape) = &cue.shape {
             section(shape.kind.label(), p)
                 .child(
@@ -518,7 +517,7 @@ impl Editor {
         use Property::*;
 
         let p = palette(cx);
-        let vector = ass_drawing::is_drawing(cue);
+        let vector = cue.is_drawing();
         section(
             if vector {
                 "Fill & stroke"
@@ -557,24 +556,22 @@ impl Editor {
                     .child(
                         labeled_group("Stroke", p)
                             .child(self.properties(cue, &[StrokeOpacity, OutlineX, OutlineY], cx))
-                            .child(div().flex().child(button(
-                                "border-style",
-                                if cue.layout.border_style == 3 {
-                                    "Border: Box"
-                                } else {
-                                    "Border: Outline"
-                                },
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(cue) = this.cue_mut() {
-                                        cue.style_overrides.border = cue.style.is_some();
-                                        cue.layout.border_style =
-                                            if cue.layout.border_style == 3 { 1 } else { 3 };
-                                        this.note_change(cx);
-                                    }
-                                }),
-                                cx,
-                            ))),
+                            .child(
+                                crate::ui::selector::Selector::new(
+                                    "border-style",
+                                    "Border",
+                                    cx.entity().downgrade(),
+                                    |value, editor, _, cx| {
+                                        if let Some(cue) = editor.cue_mut() {
+                                            cue.style_overrides.border = cue.style.is_some();
+                                            cue.layout.border_style = value;
+                                            editor.note_change(cx);
+                                        }
+                                    },
+                                )
+                                .group("Border", crate::ui::subtitle_settings::border_choices())
+                                .selected(Some(cue.layout.border_style)),
+                            ),
                     )
                     .child(labeled_group("Shadow and blur", p).child(self.properties(
                         cue,

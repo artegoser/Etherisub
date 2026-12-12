@@ -342,7 +342,7 @@ impl Editor {
                 },
             ),
         ] {
-            if properties == Property::TYPE && crate::formats::ass::drawing::is_drawing(cue) {
+            if properties == Property::TYPE && cue.is_drawing() {
                 continue;
             }
             let choices = properties

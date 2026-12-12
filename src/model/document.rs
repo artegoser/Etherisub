@@ -42,7 +42,7 @@ macro_rules! named_choices {
     ($module:ident, $($number:literal => $name:ident),+) => {
         pub(super) mod $module {
             use serde::{Serialize,Deserialize,Serializer,Deserializer};
-            #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+            #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
             #[serde(rename_all="snake_case")]
             pub(crate) enum Choice { $($name),+ }
             impl TryFrom<u8> for Choice {
@@ -73,6 +73,9 @@ macro_rules! named_choices {
     };
 }
 
+pub(crate) use alignment::Choice as Alignment;
+pub(crate) use border::Choice as Border;
+pub(crate) use wrapping::Choice as Wrapping;
 named_choices!(alignment,1=>BottomLeft,2=>Bottom,3=>BottomRight,4=>Left,5=>Center,6=>Right,7=>TopLeft,8=>Top,9=>TopRight);
 named_choices!(border,1=>Outline,3=>Box,4=>Background);
 named_choices!(wrapping,0=>BalancedTop,1=>Word,2=>Manual,3=>BalancedBottom);

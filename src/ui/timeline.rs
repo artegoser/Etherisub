@@ -312,12 +312,13 @@ impl Clip {
             id: cue.id,
             start: cue.start,
             end: cue.end,
-            text: crate::formats::ass::drawing::display_text(cue)
+            text: cue
+                .display_text()
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .to_owned(),
-            vector: crate::formats::ass::drawing::is_drawing(cue),
+            vector: cue.is_drawing(),
             lane,
         }
     }

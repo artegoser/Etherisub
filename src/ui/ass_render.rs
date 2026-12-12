@@ -836,7 +836,7 @@ fn hit_masks(
     };
     let mut automatic = BTreeMap::<_, Vec<_>>::new();
     for cue in &project.cues {
-        if crate::formats::automatic_placement(cue) {
+        if cue.automatic_placement() {
             automatic.entry(cue.render_layer()).or_default().push(cue);
         }
     }
@@ -847,7 +847,7 @@ fn hit_masks(
         .rev()
         .filter_map(|cue| {
             sample.cues.clear();
-            if crate::formats::automatic_placement(cue) {
+            if cue.automatic_placement() {
                 // Keep the other automatic cues in their original order so
                 // libass places this cue as it did in the full scene.
                 for &other in &automatic[&cue.render_layer()] {
@@ -887,9 +887,6 @@ fn hide_pick_context(cue: &mut Cue) {
             }
         }
         block.changes.push(hide.clone());
-    }
-    for tag in &mut cue.layout.ass_overrides {
-        tag.code.push_str(r"\alpha&HFF&");
     }
 }
 
@@ -985,11 +982,13 @@ mod tests {
                     }],
                 });
             cue.layout
-                .ass_overrides
-                .push(crate::formats::ass::source::AssOverride {
+                .formatting
+                .push(crate::model::formatting::FormatChange {
                     character: 4,
-                    code: r"\1a&H00&".into(),
-                    mask: None,
+                    changes: vec![Change::Property {
+                        property: Property::FillOpacity,
+                        value: Value::Scalar(1.),
+                    }],
                 });
         }
         project.separate_layer_overlaps();

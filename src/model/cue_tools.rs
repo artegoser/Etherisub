@@ -57,8 +57,7 @@ impl Project {
             .collect();
         ensure!(cues.len() >= 2, "Select at least two cues to merge");
         ensure!(
-            cues.iter()
-                .all(|cue| !crate::formats::ass::drawing::is_drawing(cue)),
+            cues.iter().all(|cue| !cue.is_drawing()),
             "Choose text cues to merge"
         );
         cues.sort_unstable_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
@@ -89,10 +88,7 @@ impl Project {
     }
 
     pub fn split_point<'a>(&self, cue: &'a Cue, at: usize) -> Result<(f64, &'a str, &'a str)> {
-        ensure!(
-            cue.shape.is_none() && crate::formats::ass::drawing::spans(cue).next().is_none(),
-            "Choose a text cue to split"
-        );
+        ensure!(!cue.is_drawing(), "Choose a text cue to split");
         ensure!(
             cue.text
                 .grapheme_indices(true)

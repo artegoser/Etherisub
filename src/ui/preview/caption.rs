@@ -1,7 +1,6 @@
 use gpui::{prelude::*, *};
 
-use crate::formats::ass::drawing as ass_drawing;
-use crate::model::{Cue, Property, horizontal_anchor};
+use crate::model::{Alignment, Cue, Property};
 use crate::ui::Editor;
 use crate::ui::ass_render::{Renderer, Sync};
 use crate::ui::drawing::{cue_font, fill_rect, line, offset, rect, text_run};
@@ -46,7 +45,6 @@ impl CaptionInk {
 pub(in crate::ui) struct InlineEdit {
     pub id: u64,
     initial: String,
-    overrides: Vec<crate::formats::ass::source::AssOverride>,
     formatting: Vec<crate::model::formatting::FormatChange>,
     soft_breaks: std::collections::BTreeSet<usize>,
     created: bool,
@@ -172,19 +170,18 @@ pub(super) fn shape(
         .sum::<usize>()
         .max(1);
     let box_height = height * rows as f32;
-    let anchor_x = horizontal_anchor(caption.alignment);
-    let anchor_y = match caption.alignment {
-        1..=3 => 1.0,
-        4..=6 => 0.5,
-        _ => 0.0,
-    };
-    let align = match caption.alignment % 3 {
-        1 => TextAlign::Left,
-        0 => TextAlign::Right,
-        _ => TextAlign::Center,
+    let [anchor_x, anchor_y] = Alignment::try_from(caption.alignment)
+        .unwrap_or(Alignment::Center)
+        .anchor();
+    let align = if anchor_x == 0. {
+        TextAlign::Left
+    } else if anchor_x == 1. {
+        TextAlign::Right
+    } else {
+        TextAlign::Center
     };
     let bounds = Bounds::new(
-        anchor - point(width * anchor_x as f32, box_height * anchor_y),
+        anchor - point(width * anchor_x as f32, box_height * anchor_y as f32),
         gpui::size(width, box_height),
     );
     Shaped {
@@ -342,11 +339,7 @@ impl Editor {
             .project
             .cues
             .iter()
-            .filter(|cue| {
-                cue.contains(self.playback.time)
-                    && cue.shape.is_none()
-                    && ass_drawing::spans(cue).next().is_none()
-            })
+            .filter(|cue| cue.contains(self.playback.time) && !cue.is_drawing())
             .max_by_key(|cue| {
                 (
                     picked == Some(cue.id),
@@ -410,7 +403,6 @@ impl Editor {
         self.inline_edit = Some(InlineEdit {
             id,
             initial: initial.clone(),
-            overrides: cue.layout.ass_overrides.clone(),
             formatting: cue.layout.formatting.clone(),
             soft_breaks: cue.layout.soft_breaks.clone(),
             created,
@@ -460,7 +452,6 @@ impl Editor {
                 .find(|cue| cue.id == edit.id)
         {
             cue.text = edit.initial;
-            cue.layout.ass_overrides = edit.overrides;
             cue.layout.formatting = edit.formatting;
             cue.layout.soft_breaks = edit.soft_breaks;
         }

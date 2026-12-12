@@ -3,13 +3,13 @@ use gpui::*;
 use super::drawing::{fill_rect, line, offset};
 use super::theme::mix;
 use super::{Editor, Property};
-use crate::formats::ass::drawing::{
-    Drawing, clip_drawings_at, clip_inverse, drawings_at, point_bounds,
-};
+mod drawing;
+use crate::model::vector::point_bounds;
 use crate::model::vector::{
     Command, Geometry, Kind, Mask, MaskOperation, PolygonEdit, Shape as VectorShape,
 };
-use crate::model::{Cue, horizontal_anchor};
+use crate::model::{Alignment, Cue};
+use drawing::{Drawing, clip_drawings_at, drawings_at};
 
 const NODE_TARGET: f64 = 8.0;
 
@@ -50,15 +50,11 @@ impl Projection {
         time: f64,
     ) -> Self {
         let sample = |p| cue.sample(p, time);
-        let unit = 2.0_f64.powi(1 - i32::from(drawing.scale));
-        let scale = [
-            sample(Property::ScaleX) * unit,
-            sample(Property::ScaleY) * unit,
-        ];
+        let scale = [sample(Property::ScaleX), sample(Property::ScaleY)];
         let [min, max] = drawing.path.bounds();
-        let alignment = cue.canvas_alignment();
-        let hor = horizontal_anchor(alignment);
-        let ver = f64::from(2 - (alignment.clamp(1, 9) - 1) / 3) * 0.5;
+        let [hor, ver] = Alignment::try_from(cue.canvas_alignment())
+            .unwrap_or(Alignment::Center)
+            .anchor();
         let descent = drawing.baseline * scale[1];
         let ascent = (max[1] - min[1]) * scale[1] - descent;
         let vertical_base = -ascent + (ascent + descent) * ver;
@@ -106,13 +102,12 @@ impl Projection {
             )
     }
 
-    fn clip(frame: Bounds<Pixels>, script: [f64; 2], scale: u8) -> Self {
-        let unit = 2.0_f64.powi(1 - i32::from(scale));
+    fn clip(frame: Bounds<Pixels>, script: [f64; 2]) -> Self {
         Self {
             frame,
             script,
             origin: [0.0; 2],
-            plane: [[unit, 0.0, 0.0], [0.0, unit, 0.0], [0.0, 0.0, 1.0]],
+            plane: [[1., 0.0, 0.0], [0.0, 1., 0.0], [0.0, 0.0, 1.0]],
         }
     }
 
@@ -201,9 +196,7 @@ impl Shape {
                 let [min, max] = drawing.path.bounds();
                 let mut projection = Projection::new(cue, &drawing, frame, script, time);
                 projection.origin[0] += advance;
-                advance += (max[0] - min[0])
-                    * cue.sample(Property::ScaleX, time)
-                    * 2.0_f64.powi(1 - i32::from(drawing.scale));
+                advance += (max[0] - min[0]) * cue.sample(Property::ScaleX, time);
                 Self {
                     id: cue.id,
                     layer: cue.render_layer(),
@@ -258,7 +251,7 @@ impl Shape {
         clip_drawings_at(cue, time).map(move |drawing| Self {
             id: cue.id,
             layer: cue.render_layer(),
-            projection: Projection::clip(frame, script, drawing.scale),
+            projection: Projection::clip(frame, script),
             drawing,
         })
     }
@@ -517,7 +510,7 @@ pub(super) struct Edit {
 
 impl Editor {
     pub(super) fn can_edit_mask(&self) -> bool {
-        self.cue().is_some_and(|cue| clip_inverse(cue).is_some())
+        self.cue().is_some_and(|cue| cue.mask_inverse().is_some())
     }
 
     pub(super) fn leave_mask_edit(&mut self) {
@@ -537,7 +530,7 @@ impl Editor {
             self.choose_preview_tool(Tool::Select, window, cx);
         } else if let Some(start) = self
             .cue()
-            .filter(|cue| crate::formats::ass::drawing::is_drawing(cue))
+            .filter(|cue| cue.is_drawing())
             .map(|cue| cue.start)
         {
             if self.playback.clock.is_some() {
@@ -729,7 +722,7 @@ impl Editor {
         if let Some(handle) = handle
             && let Some(initial_pointer) = shape.projection.unproject(at)
         {
-            let time = if shape.drawing.clip.is_none() {
+            let time = if shape.drawing.is_shape() {
                 self.path_edit_time()
             } else {
                 self.playback.time
@@ -806,7 +799,7 @@ impl Editor {
                 edit.drawing.edit(&mut next, &points, edit.time);
                 if matches!(edit.handle, Handle::Vertex(_))
                     && let Some(shape) = &mut next.shape
-                    && edit.drawing.clip.is_none()
+                    && edit.drawing.is_shape()
                     && points
                         .iter()
                         .zip(&edit.drawing.path.vertices)
@@ -817,10 +810,10 @@ impl Editor {
                 }
                 let old_bounds = edit.drawing.path.bounds();
                 let new_bounds = point_bounds(points.iter().copied());
-                let next_shape = (edit.drawing.clip.is_none() && new_bounds != old_bounds)
+                let next_shape = (edit.drawing.is_shape() && new_bounds != old_bounds)
                     .then(|| {
                         drawings_at(&next, edit.time)
-                            .find(|drawing| drawing.bytes.start == edit.drawing.bytes.start)
+                            .find(|drawing| drawing.target == edit.drawing.target)
                     })
                     .flatten();
                 if let Some(next_shape) = next_shape {
@@ -1050,7 +1043,7 @@ impl Editor {
             .last_mut()
             .expect("new vector cue");
         cue.shape = Some(shape);
-        cue.layout.alignment = 7;
+        cue.layout.alignment = Alignment::TopLeft.into();
         cue.set_value(Property::X, start, min[0]);
         cue.set_value(Property::Y, start, min[1]);
         cue.set_value(Property::Outline, start, 0.0);
@@ -1094,21 +1087,17 @@ pub(super) fn translate_clipping(
             }
         }
     } else {
-        // ASS masks use script coordinates, independently of the shape's position.
-        cue.layout
-            .ass_overrides
-            .clone_from(&initial.layout.ass_overrides);
+        // Masks are positioned in canvas coordinates independently of their shapes.
         cue.layout.formatting.clone_from(&initial.layout.formatting);
         if delta != [0.0, 0.0] {
             for mask in masks.into_iter().rev() {
-                let scale = 2.0_f64.powi(i32::from(mask.scale) - 1);
                 let points: Vec<_> = mask
                     .path
                     .vertices
                     .iter()
                     .map(|vertex| {
                         std::array::from_fn(|axis| {
-                            vertex.position[axis] + delta[axis] * script[axis] * scale
+                            vertex.position[axis] + delta[axis] * script[axis]
                         })
                     })
                     .collect();
@@ -1139,7 +1128,8 @@ mod tests {
                 "m 0 0 l 50 0 l 50 140 l 0 140\n",
             ),
         )?;
-        let (mut project, _) = crate::formats::read(fixture.path())?;
+        let (project, warnings) = crate::formats::read(fixture.path())?;
+        let (mut project, _) = crate::formats::for_editing(project, warnings);
         renderer.render(&project, 0.0, (640, 360))?;
         let original = renderer.overlay().unwrap().ink_bands.clone();
         let cue = &mut project.cues[0];
@@ -1176,7 +1166,8 @@ mod tests {
             );
             let fixture = tempfile::Builder::new().suffix(".ass").tempfile().unwrap();
             std::fs::write(fixture.path(), source).unwrap();
-            let project = crate::formats::read(fixture.path()).unwrap().0;
+            let (project, warnings) = crate::formats::read(fixture.path()).unwrap();
+            let (project, _) = crate::formats::for_editing(project, warnings);
             let shapes = Shape::all(&project.cues[0], frame, [640.0, 360.0], 0.0);
             let shape = &shapes[0];
             let expected = point_bounds(shape.corners().into_iter().map(|corner| {

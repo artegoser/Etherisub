@@ -167,7 +167,7 @@ fn fade(track: &Track, duration: f64) -> Option<String> {
             millis(d.at - c.at)
         ));
     }
-    let [a1, a2, a3] = values.map(|v| ((1.0 - v) * 255.0).round() as u8);
+    let [a1, a2, a3] = values.map(super::alpha_byte);
     let [t1, t2, t3, t4] = [a, b, c, d].map(|key| millis(key.at));
     Some(format!(r"\fade({a1},{a2},{a3},{t1},{t2},{t3},{t4})"))
 }

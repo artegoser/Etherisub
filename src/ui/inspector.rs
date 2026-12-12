@@ -15,7 +15,6 @@ use super::number_input::{self, FrameUnits, Length, NumberFormat, NumberInput};
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
 use super::{Editor, button_label, icon};
-use crate::formats::ass::drawing as ass_drawing;
 use crate::model::inline::{self, Emphasis};
 use crate::model::{Cue, Property, Value, formatting::Change, parse_time, timecode};
 
@@ -227,7 +226,7 @@ impl Inspector {
                             .iter_mut()
                             .enumerate()
                             .find(|(_, cue)| editor.selected == Some(cue.id))
-                            && !ass_drawing::is_drawing(cue)
+                            && !cue.is_drawing()
                             && cue.text != value.as_str()
                         {
                             cue.replace_text(&value);
@@ -1143,7 +1142,7 @@ impl Editor {
                 .disabled(!enabled)
                 .tooltip(label)
         };
-        let in_toolbar = !ass_drawing::is_drawing(cue) && property == Property::FillColor;
+        let in_toolbar = !cue.is_drawing() && property == Property::FillColor;
         let input = if in_toolbar {
             let [r, g, b] = self.value_at(cue, property, self.playback.time).rgb();
             div()
@@ -1320,18 +1319,9 @@ impl Editor {
     }
 }
 
-fn cue_alignment(cue: &Cue) -> u8 {
-    let alignment = cue
-        .layout
-        .formatting
-        .iter()
-        .flat_map(|block| &block.changes)
-        .find_map(|change| match change {
-            Change::Alignment(value) => Some(*value),
-            _ => None,
-        })
-        .unwrap_or(cue.layout.alignment);
-    alignment.clamp(1, 9) - 1
+fn cue_alignment(cue: &Cue) -> crate::model::Alignment {
+    crate::model::Alignment::try_from(cue.canvas_alignment())
+        .unwrap_or(crate::model::Alignment::Center)
 }
 
 fn labeled_group(label: &'static str, p: Palette) -> Div {

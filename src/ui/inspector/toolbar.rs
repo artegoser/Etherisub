@@ -3,7 +3,6 @@ use gpui_component::button::Button;
 use gpui_component::input::SelectAll;
 use gpui_component::{Disableable, Sizable};
 
-use crate::formats::ass::drawing as ass_drawing;
 use crate::model::Cue;
 use crate::model::inline::Emphasis;
 use crate::ui::selector::{Choice, Selector, SelectorTrigger};
@@ -26,7 +25,7 @@ impl Editor {
     pub(in crate::ui) fn text_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let cue = self
             .cue()
-            .filter(|cue| !ass_drawing::is_drawing(cue) && !self.subtitle_settings_open);
+            .filter(|cue| !cue.is_drawing() && !self.subtitle_settings_open);
         let enabled = cue.is_some();
         let p = palette(cx);
         let emphasis =
@@ -94,7 +93,7 @@ impl Editor {
         }
         let cue_id = cue.map(|cue| cue.id);
         let alignment = cue.map(cue_alignment);
-        let horizontal = (alignment.unwrap_or(0) / 3) * 3;
+        let [left, center, right] = alignment.unwrap_or(crate::model::Alignment::Center).row();
         let group = || div().flex().flex_none().items_center().gap(px(6.0));
         let slot = |width| div().w(px(width)).flex_none();
         let disabled_field = |id| {
@@ -224,9 +223,9 @@ impl Editor {
                     .child(self.alignment_buttons(
                         alignment,
                         [
-                            ("align-left", horizontal),
-                            ("align-center", horizontal + 1),
-                            ("align-right", horizontal + 2),
+                            ("align-left", left),
+                            ("align-center", center),
+                            ("align-right", right),
                         ],
                         toolbar_choice_button,
                         cx,

@@ -37,9 +37,7 @@ impl Editor {
                 read(Property::OriginX),
                 read(Property::OriginY),
             ]))
-        } else if Property::CLIP.contains(&self.property)
-            && crate::formats::ass::drawing::clip_inverse(cue).is_none()
-        {
+        } else if Property::CLIP.contains(&self.property) && cue.mask_inverse().is_none() {
             Some(Handles::Clip([
                 read(Property::ClipLeft),
                 read(Property::ClipTop),

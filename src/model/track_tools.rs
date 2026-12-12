@@ -588,10 +588,10 @@ impl Project {
             {
                 add("Keyframe after cue end");
             }
-            if crate::formats::ass::drawing::is_drawing(cue) {
+            if cue.is_drawing() {
                 continue;
             }
-            let text = crate::formats::ass::drawing::display_text(cue);
+            let text = cue.display_text();
             if text.trim().is_empty() {
                 add("Empty subtitle");
                 continue;
