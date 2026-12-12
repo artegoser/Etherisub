@@ -46,6 +46,34 @@ pub(super) fn dialogue_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Direct copies retain raw event tags, comments, line endings and script sections.
+pub(super) fn copy_used_styles(text: &str, project: &Project, out: &mut impl Write) -> Result<()> {
+    let used = project.style_usage();
+    let needs_default = project.cues.iter().any(|cue| cue.style.is_none());
+    let mut in_styles = false;
+    let mut name_column = None;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_start_matches('\u{feff}').trim();
+        if line.starts_with('[') {
+            in_styles = matches!(line, "[V4+ Styles]" | "[V4 Styles]" | "[V4++ Styles]");
+            name_column = None;
+        } else if in_styles && let Some(fields) = line.strip_prefix("Format:") {
+            name_column = fields.split(',').position(|key| key.trim() == "Name");
+        } else if in_styles
+            && let Some(index) = name_column
+            && let Some(row) = line.strip_prefix("Style:")
+            && let Some(name) = row.split(',').nth(index).map(str::trim)
+            && let Some((key, _)) = project.styles.get_key_value(name)
+            && !used.contains_key(key)
+            && !(needs_default && name == "Default")
+        {
+            continue;
+        }
+        out.write_all(raw.as_bytes())?;
+    }
+    Ok(())
+}
+
 pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
     let mut project = Project::default();
     let mut warnings = Vec::new();
@@ -814,6 +842,7 @@ pub(super) fn transform_tracks(
 pub(super) enum Mode {
     Ass,
     Ssa,
+    Source,
     Preview,
 }
 
@@ -850,32 +879,40 @@ pub(super) fn encode_mapped(
         project.height,
     )?;
     write_render_settings(out, project, preview)?;
+    let mut needed = [false; 2];
+    let mut used = std::collections::BTreeSet::new();
+    for cue in &project.cues {
+        if let Some((name, _)) = linked_style(project, cue) {
+            used.insert(name);
+        } else {
+            needed[fallback_index(cue)] = true;
+        }
+        used.extend(cue.inline_styles().map(String::as_str));
+    }
+    let include = |name: &str| mode == Mode::Source || used.contains(name);
+    let styles = project.styles.iter().filter(|(name, _)| include(name));
     let fallback_styles = ["Default", "Box"].map(|name| {
-        if !project.styles.contains_key(name) {
+        let available =
+            |candidate: &str| !include(candidate) || !project.styles.contains_key(candidate);
+        if available(name) {
             return name.to_owned();
         }
         (0..)
             .map(|index| format!("Etherisub {name} {index}"))
-            .find(|candidate| !project.styles.contains_key(candidate))
+            .find(|candidate| available(candidate))
             .expect("finite style catalog")
     });
     let fallback_styles = fallback_styles.each_ref().map(String::as_str);
-    let mut needed = [false; 2];
-    for cue in &project.cues {
-        if linked_style(project, cue).is_none() {
-            needed[fallback_index(cue)] = true;
-        }
-    }
     let fallbacks = fallback_styles
         .into_iter()
         .zip([1, 3])
         .zip(needed)
         .filter_map(|(style, used)| used.then_some(style));
     if ssa {
-        ssa::styles(out, project, fallbacks)?;
+        ssa::styles(out, styles, fallbacks)?;
     } else {
         write_editor_styles(out, fallbacks)?;
-        for (name, style) in &project.styles {
+        for (name, style) in styles {
             write_native_style(out, name, style)?;
         }
     }
@@ -1655,17 +1692,22 @@ mod tests {
     }
 
     #[test]
-    fn ass_round_trips_keep_unused_styles_without_growing_the_catalog() -> Result<()> {
+    fn ass_round_trips_only_export_referenced_styles_without_growing_the_catalog() -> Result<()> {
         let mut project = Project::default();
         let id = project.add(0., 2., "Sign");
         assert!(project.save_style(id, "Default", 0.));
         assert!(project.save_style(id, "Caption", 0.));
+        assert!(
+            crate::formats::ass_source(&project)?
+                .text
+                .contains("Style: Default,")
+        );
         for _ in 0..3 {
             let mut bytes = vec![];
             encode(&project, &mut bytes, false)?;
             project = decode(std::str::from_utf8(&bytes)?)?.0;
-            assert_eq!(project.styles.len(), 2);
-            assert!(project.styles.contains_key("Default"));
+            assert_eq!(project.styles.len(), 1);
+            assert!(!project.styles.contains_key("Default"));
             assert_eq!(project.cues[0].style.as_deref(), Some("Caption"));
         }
         Ok(())

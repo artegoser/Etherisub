@@ -29,8 +29,17 @@ struct Subtitles {
 }
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
-    project.validate()?;
     let mut project = project.clone();
+    project.retain_used_styles();
+    let speakers: BTreeSet<_> = project.cues.iter().map(|cue| &cue.layout.actor).collect();
+    project.speakers.retain(|name| speakers.contains(name));
+    let layers: BTreeSet<_> = project.cues.iter().map(|cue| cue.layer).collect();
+    project.layers.retain(|layer, _| layers.contains(layer));
+    write_track(project, out)
+}
+
+pub(super) fn write_track(mut project: Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
+    project.validate()?;
     project.normalize_track();
     let subtitles = Subtitles {
         cues: project
@@ -41,10 +50,10 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
                 StoredCue::store(cue, &project.styles)
             })
             .collect(),
-        layers: project.layers.clone(),
-        speakers: project.speakers.clone(),
-        styles: project.styles.clone(),
-        rendering: project.rendering.clone(),
+        layers: project.layers,
+        speakers: project.speakers,
+        styles: project.styles,
+        rendering: project.rendering,
     };
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
@@ -404,11 +413,14 @@ mod tests {
         let cue = project.add(1.0, 3.0, "Dialogue");
         project.set_speaker(&BTreeSet::from([cue]), "Narrator");
         project.set_speaker(&BTreeSet::new(), "Guest");
+        project.layers.insert(50, "Empty".into());
         project.save_style(cue, "Dialogue", 1.0);
         let mut bytes = Vec::new();
         write(&project, &mut bytes).unwrap();
         let read = read(&bytes).unwrap();
-        assert_eq!(read.speakers, project.speakers);
+        assert_eq!(read.speakers, BTreeSet::from(["Narrator".into()]));
+        assert!(read.layers.is_empty());
+        assert!(project.speakers.contains("Guest"));
         let style = &read.styles["Dialogue"];
         for property in [
             Property::Size,

@@ -1,5 +1,5 @@
 //! SSA v4 has a different style schema, alignment codes and event prefix.
-use super::{Cue, Project, Property};
+use super::{Cue, CueStyle, Property};
 use anyhow::Result;
 use std::io::Write;
 
@@ -13,7 +13,7 @@ pub(super) fn alignment(n: u8) -> u8 {
 
 pub(super) fn styles<'a>(
     out: &mut impl Write,
-    project: &Project,
+    styles: impl Iterator<Item = (&'a String, &'a CueStyle)>,
     fallbacks: impl Iterator<Item = (&'a str, u8)>,
 ) -> Result<()> {
     writeln!(
@@ -26,7 +26,7 @@ pub(super) fn styles<'a>(
             "Style: {name},sans-serif,54,16777215,16777215,1184274,0,0,0,{border},3,0,10,0,0,0,0,1"
         )?;
     }
-    for (name, style) in &project.styles {
+    for (name, style) in styles {
         use Property::*;
         let mut cue = Cue::new(0, 0., 1., "");
         style.apply(&mut cue);

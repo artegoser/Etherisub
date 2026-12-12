@@ -30,7 +30,7 @@ struct ProjectFile {
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
     let mut subtitles = Vec::new();
-    super::eths::write(project, &mut subtitles)?;
+    super::eths::write_track(project.clone(), &mut subtitles)?;
     let file = ProjectFile {
         subtitles: ByteBuf::from(subtitles),
         placements: project

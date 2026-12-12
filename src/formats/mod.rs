@@ -91,7 +91,7 @@ pub(crate) struct AssSource {
 pub(crate) fn ass_source(project: &Project) -> Result<AssSource> {
     let mut buffer = Vec::new();
     let mut report = Report::default();
-    ass::encode_mapped(project, &mut buffer, ass::Mode::Ass, Some(&mut report))?;
+    ass::encode_mapped(project, &mut buffer, ass::Mode::Source, Some(&mut report))?;
     Ok(AssSource {
         text: String::from_utf8(buffer)?,
         groups: report.groups,
@@ -225,10 +225,14 @@ fn decode_bytes(format: Format, bytes: &[u8]) -> Result<(Project, Vec<&'static s
 
 /// Direct ASS copies preserve script sections and tags that have no native equivalent.
 pub fn copy_ass(input: &Path, output: &Path) -> Result<()> {
-    let bytes = fs::read(input).with_context(|| format!("Read {}", input.display()))?;
-    decode_bytes(Format::Ass, &bytes).with_context(|| format!("Parse {}", input.display()))?;
+    let text = fs::read_to_string(input).with_context(|| format!("Read {}", input.display()))?;
+    let (project, _) =
+        decode(Format::Ass, &text).with_context(|| format!("Parse {}", input.display()))?;
     let mut file = export::temporary_file(output)?;
-    file.write_all(&bytes)?;
+    let mut out = std::io::BufWriter::new(file.as_file_mut());
+    ass::copy_used_styles(&text, &project, &mut out)?;
+    out.flush()?;
+    drop(out);
     file.as_file().sync_all()?;
     file.persist(output)
         .with_context(|| format!("Save {}", output.display()))?;
@@ -328,6 +332,18 @@ mod tests {
         );
         restored.retain_used_styles();
         assert_eq!(restored.styles.keys().collect::<Vec<_>>(), ["Body", "Top"]);
+        for format in [Format::Eths, Format::Ass, Format::Ssa] {
+            let mut bytes = Vec::new();
+            encode(&project, format, &mut bytes)?;
+            let (export, _) = decode_bytes(format, &bytes)?;
+            assert_eq!(
+                export.styles.keys().collect::<Vec<_>>(),
+                ["Body", "Top"],
+                "{format:?}"
+            );
+            assert!(export.cues[0].inline_styles().any(|name| name == "Top"));
+        }
+        assert_eq!(project.styles.len(), 4);
         Ok(())
     }
 
@@ -513,9 +529,18 @@ mod tests {
         fs::write(&input, source)?;
         copy_ass(&input, &output)?;
         assert_eq!(fs::read(&output)?, source.as_bytes());
+        let source = concat!(
+            "\u{feff}[V4+ Styles]\r\nFormat: Fontname, Name, Fontsize\r\n",
+            "Style: Arial,Body,45\r\nStyle: Arial,Unused,24\r\nStyle: Arial,Inline,30\r\n",
+            "[Events]\r\nDialogue: 0,0:00:00.00,0:00:02.00,Body,,0,0,0,,{\\unknown42}a{\\rInline}b\r\n"
+        );
+        fs::write(&input, source)?;
+        copy_ass(&input, &output)?;
+        let expected = source.replace("Style: Arial,Unused,24\r\n", "");
+        assert_eq!(fs::read(&output)?, expected.as_bytes());
         fs::write(&input, "[Events]\nDialogue: bad")?;
         assert!(copy_ass(&input, &output).is_err());
-        assert_eq!(fs::read(&output)?, source.as_bytes());
+        assert_eq!(fs::read(&output)?, expected.as_bytes());
         Ok(())
     }
 
