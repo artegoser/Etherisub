@@ -702,6 +702,9 @@ impl Cue {
             })
             .collect();
         self.text.replace_range(bytes, text);
+        if new_len < old_len && self.has_karaoke() {
+            self.clean_word_boundaries();
+        }
     }
 
     pub fn replace_text(&mut self, text: &str) {
@@ -973,24 +976,30 @@ impl Project {
         (first <= last).then(|| self.frame_time(self.frame(self.snap(time)).clamp(first, last)))
     }
 
-    pub(crate) fn apply_frame_grid(&mut self, frames: FrameGrid) -> bool {
+    pub(crate) fn apply_frame_grid(&mut self, frames: FrameGrid) {
         self.frames = frames;
-        let changed = self.normalize_frame_timings();
-        if changed {
-            self.separate_layer_overlaps();
-        }
-        changed
     }
 
-    pub fn normalize_frame_timings(&mut self) -> bool {
-        if self.frames.starts().is_empty() {
-            return false;
+    pub(crate) fn quantize(&mut self, ids: Option<&BTreeSet<u64>>) -> Result<usize> {
+        let mut edits = Vec::new();
+        for (index, cue) in self.cues.iter().enumerate() {
+            if ids.is_some_and(|ids| !ids.contains(&cue.id)) {
+                continue;
+            }
+            let mut next = cue.clone();
+            if self.frames.normalize_cue(&mut next, self.fps)? {
+                self.validate_cue(&next)?;
+                edits.push((index, next));
+            }
         }
-        let mut changed = false;
-        for cue in &mut self.cues {
-            changed |= self.frames.normalize_cue(cue, self.fps);
+        let count = edits.len();
+        if count > 0 {
+            for (index, next) in edits {
+                self.cues[index] = next;
+            }
+            self.separate_layer_overlaps();
         }
-        changed
+        Ok(count)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1029,125 +1038,125 @@ impl Project {
                 cue.id > 0 && cue.id < u64::MAX && ids.insert(cue.id),
                 "Invalid or repeated cue ID"
             );
-            ensure!(
-                cue.start.is_finite()
-                    && cue.end.is_finite()
-                    && cue.start >= 0.0
-                    && cue.end > cue.start,
-                "Invalid timing for cue {}",
-                cue.id
-            );
-            ensure!(
-                cue.shape.as_ref().is_none_or(vector::Shape::valid)
-                    && cue
-                        .layout
-                        .ass_overrides
-                        .iter()
-                        .all(|block| { block.mask.as_ref().is_none_or(|m| m.valid()) }),
-                "Invalid vector geometry for cue {}",
-                cue.id
-            );
-            ensure!(
-                cue.style
-                    .as_ref()
-                    .is_none_or(|name| self.styles.contains_key(name)),
-                "Missing style for cue {}",
-                cue.id
-            );
-            let layout = &cue.layout;
-            let count = cue.text.chars().count();
-            ensure!(
-                (1..=9).contains(&layout.alignment)
-                    && layout.wrap <= 3
-                    && matches!(layout.border_style, 1 | 3 | 4)
-                    && layout
-                        .margins
-                        .is_none_or(|m| m.into_iter().all(f64::is_finite)),
-                "Invalid layout for cue {}",
-                cue.id
-            );
-            ensure!(
-                layout.formatting.is_sorted_by_key(|b| b.character)
-                    && layout
-                        .formatting
-                        .iter()
-                        .all(|b| b.character <= count
-                            && b.changes.iter().all(formatting::Change::valid))
-                    && cue
-                        .text
-                        .chars()
-                        .enumerate()
-                        .filter(|(i, ch)| *ch == '\n' && layout.soft_breaks.contains(i))
-                        .count()
-                        == layout.soft_breaks.len(),
-                "Invalid text ranges or graphics for cue {}",
-                cue.id
-            );
-            let mut last_end = 0.;
-            for change in layout.formatting.iter().flat_map(|b| &b.changes) {
-                match change {
-                    formatting::Change::Highlight { start, end, .. } => {
-                        ensure!(
-                            *start >= last_end,
-                            "Invalid or overlapping word timing in cue {}",
-                            cue.id
-                        );
-                        last_end = *end;
-                    }
-                    formatting::Change::ResetStyle(Some(name)) => {
-                        ensure!(
-                            self.styles.contains_key(name),
-                            "Missing inline style {name} in cue {}",
-                            cue.id
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(placement) = &cue.original_placement {
-                ensure!(
-                    (1..=9).contains(&placement.alignment)
-                        && placement
-                            .tracks
-                            .keys()
-                            .all(|property| PLACEMENT_PROPERTIES.contains(property)),
-                    "Invalid original placement for cue {}",
-                    cue.id
-                );
-            }
-            let inline = cue
-                .layout
-                .formatting
-                .iter()
-                .flat_map(|block| &block.changes)
-                .filter_map(|change| match change {
-                    formatting::Change::Animated { property, track } => Some((property, track)),
-                    _ => None,
-                });
-            for (&property, track) in cue.tracks.iter().chain(inline).chain(
-                cue.original_placement
+            self.validate_cue(cue)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_cue(&self, cue: &Cue) -> Result<()> {
+        ensure!(
+            cue.start.is_finite() && cue.end.is_finite() && cue.start >= 0.0 && cue.end > cue.start,
+            "Invalid timing for cue {}",
+            cue.id
+        );
+        ensure!(
+            cue.shape.as_ref().is_none_or(vector::Shape::valid)
+                && cue
+                    .layout
+                    .ass_overrides
                     .iter()
-                    .flat_map(|placement| placement.tracks.iter()),
-            ) {
-                ensure!(
-                    property.valid(track.value)
-                        && (!track.keys.is_empty() || property.in_bounds(track.value)),
-                    "Invalid track value for cue {}",
-                    cue.id
-                );
-                let mut previous = -1.0;
-                for key in &track.keys {
+                    .all(|block| { block.mask.as_ref().is_none_or(|m| m.valid()) }),
+            "Invalid vector geometry for cue {}",
+            cue.id
+        );
+        ensure!(
+            cue.style
+                .as_ref()
+                .is_none_or(|name| self.styles.contains_key(name)),
+            "Missing style for cue {}",
+            cue.id
+        );
+        let layout = &cue.layout;
+        let count = cue.text.chars().count();
+        ensure!(
+            (1..=9).contains(&layout.alignment)
+                && layout.wrap <= 3
+                && matches!(layout.border_style, 1 | 3 | 4)
+                && layout
+                    .margins
+                    .is_none_or(|m| m.into_iter().all(f64::is_finite)),
+            "Invalid layout for cue {}",
+            cue.id
+        );
+        ensure!(
+            layout.formatting.is_sorted_by_key(|b| b.character)
+                && layout.formatting.iter().all(
+                    |b| b.character <= count && b.changes.iter().all(formatting::Change::valid)
+                )
+                && cue
+                    .text
+                    .chars()
+                    .enumerate()
+                    .filter(|(i, ch)| *ch == '\n' && layout.soft_breaks.contains(i))
+                    .count()
+                    == layout.soft_breaks.len(),
+            "Invalid text ranges or graphics for cue {}",
+            cue.id
+        );
+        let mut last_end = 0.;
+        for change in layout.formatting.iter().flat_map(|b| &b.changes) {
+            match change {
+                formatting::Change::Highlight { start, end, .. } => {
                     ensure!(
-                        key.at.is_finite()
-                            && key.at >= 0.0
-                            && key.at > previous
-                            && property.valid(key.value)
-                            && key.curve.valid(),
-                        "Invalid key for cue {}",
+                        *start >= last_end,
+                        "Invalid or overlapping word timing in cue {}",
                         cue.id
                     );
-                    previous = key.at;
+                    last_end = *end;
                 }
+                formatting::Change::ResetStyle(Some(name)) => {
+                    ensure!(
+                        self.styles.contains_key(name),
+                        "Missing inline style {name} in cue {}",
+                        cue.id
+                    );
+                }
+                _ => {}
+            }
+        }
+        if let Some(placement) = &cue.original_placement {
+            ensure!(
+                (1..=9).contains(&placement.alignment)
+                    && placement
+                        .tracks
+                        .keys()
+                        .all(|property| PLACEMENT_PROPERTIES.contains(property)),
+                "Invalid original placement for cue {}",
+                cue.id
+            );
+        }
+        let inline = cue
+            .layout
+            .formatting
+            .iter()
+            .flat_map(|block| &block.changes)
+            .filter_map(|change| match change {
+                formatting::Change::Animated { property, track } => Some((property, track)),
+                _ => None,
+            });
+        for (&property, track) in cue.tracks.iter().chain(inline).chain(
+            cue.original_placement
+                .iter()
+                .flat_map(|placement| placement.tracks.iter()),
+        ) {
+            ensure!(
+                property.valid(track.value)
+                    && (!track.keys.is_empty() || property.in_bounds(track.value)),
+                "Invalid track value for cue {}",
+                cue.id
+            );
+            let mut previous = -1.0;
+            for key in &track.keys {
+                ensure!(
+                    key.at.is_finite()
+                        && key.at >= 0.0
+                        && key.at > previous
+                        && property.valid(key.value)
+                        && key.curve.valid(),
+                    "Invalid key for cue {}",
+                    cue.id
+                );
+                previous = key.at;
             }
         }
         Ok(())

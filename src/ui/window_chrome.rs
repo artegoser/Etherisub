@@ -539,6 +539,17 @@ impl Editor {
                             .separator()
                             .item(menu_item(
                                 &edit_menu,
+                                "Quantize selected cues to frames",
+                                |editor, window, cx| editor.quantize_cues(false, window, cx),
+                            ))
+                            .item(menu_item(
+                                &edit_menu,
+                                "Quantize project to frames",
+                                |editor, window, cx| editor.quantize_cues(true, window, cx),
+                            ))
+                            .separator()
+                            .item(menu_item(
+                                &edit_menu,
                                 "Find / Replace…",
                                 Editor::open_cue_find,
                             ))

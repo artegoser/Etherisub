@@ -109,6 +109,37 @@ impl Change {
 }
 
 impl super::Cue {
+    pub(super) fn clean_word_boundaries(&mut self) {
+        use super::document::Attribute;
+        let mut next = self.text.chars().count();
+        for block in self.layout.formatting.iter_mut().rev() {
+            let at = block.character;
+            for index in (0..block.changes.len()).rev() {
+                if matches!(
+                    block.changes[index],
+                    Change::Highlight { .. } | Change::Inherit(Attribute::Highlight)
+                ) {
+                    if at >= next {
+                        block.changes.remove(index);
+                    }
+                    next = at;
+                }
+            }
+        }
+        let mut timed = false;
+        for block in &mut self.layout.formatting {
+            block.changes.retain(|c| match c {
+                Change::Highlight { .. } => {
+                    timed = true;
+                    true
+                }
+                Change::Inherit(Attribute::Highlight) => std::mem::take(&mut timed),
+                _ => true,
+            });
+        }
+        self.layout.formatting.retain(|b| !b.changes.is_empty());
+    }
+
     pub(crate) fn has_karaoke(&self) -> bool {
         self.layout
             .formatting

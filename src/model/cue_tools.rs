@@ -78,6 +78,8 @@ impl Project {
             append_styled_text(&mut merged, cue);
         }
         merged.ass_event = None;
+        self.validate_cue(&merged)
+            .context("Cannot merge these cues")?;
         let id = merged.id;
         self.cues
             .retain(|cue| cue.id == id || !ids.contains(&cue.id));
@@ -218,6 +220,10 @@ impl Project {
                     .insert(property, b);
             }
         }
+        left.clean_word_boundaries();
+        right.clean_word_boundaries();
+        self.validate_cue(&left)?;
+        self.validate_cue(&right)?;
         let new_id = right.id;
         self.cues[index] = left;
         self.cues.push(right);
@@ -561,6 +567,27 @@ fn subdivide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_karaoke_cannot_leave_an_unsavable_merge() {
+        let mut project = Project::default();
+        for i in 0..2 {
+            project.add(i as f64, 2. + i as f64, "word");
+            project.cues[i].layout.formatting.push(FormatChange {
+                character: 0,
+                changes: vec![Change::Highlight {
+                    mode: super::super::formatting::Highlight::Sweep,
+                    start: 0.,
+                    end: 2.,
+                }],
+            });
+        }
+        let before = project.clone();
+        assert!(project.merge_cues(&[1, 2].into()).is_err());
+        assert_eq!(project, before);
+        project.cues[0].replace_text("");
+        assert!(!project.cues[0].has_karaoke());
+    }
 
     #[test]
     fn merges_in_time_order_with_independent_line_styles_and_offsets() -> Result<()> {

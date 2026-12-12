@@ -30,11 +30,9 @@ pub(super) struct Document {
 }
 
 impl Document {
-    pub(super) fn commit_edit(&mut self) -> bool {
-        let timings_changed = self.project.normalize_frame_timings();
+    pub(super) fn commit_edit(&mut self) {
         self.history.record(&self.project);
         self.refresh_dirty();
-        timings_changed
     }
 
     pub(super) fn record_caption_edit(&mut self, index: usize) {
@@ -88,10 +86,8 @@ impl Document {
         self.refresh_dirty();
     }
 
-    pub(super) fn update_frame_grid(&mut self, frames: FrameGrid) -> bool {
-        let timings_changed = self.history.update_frame_grid(&mut self.project, frames);
-        self.refresh_dirty();
-        timings_changed
+    pub(super) fn update_frame_grid(&mut self, frames: FrameGrid) {
+        self.history.update_frame_grid(&mut self.project, frames);
     }
 
     pub(super) fn relink_media(&mut self, source: &Path, path: &Path) {
@@ -181,9 +177,7 @@ impl Editor {
     }
 
     pub(super) fn finish_history(&mut self) {
-        if self.document.commit_edit() {
-            self.cue_list_rows.invalidate();
-        }
+        self.document.commit_edit();
     }
 
     pub(super) fn restore_history(

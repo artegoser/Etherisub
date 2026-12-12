@@ -162,6 +162,27 @@ impl Editor {
         }
     }
 
+    pub(super) fn quantize_cues(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_cue_list_edit(false, window, cx);
+        self.finish_inline(false, window, cx);
+        let ids = self.selected_cue_ids();
+        if !all && ids.is_empty() {
+            self.status("Select a cue to quantize", cx);
+            return;
+        }
+        match self.document.project.quantize((!all).then_some(&ids)) {
+            Ok(count) => {
+                if count > 0 {
+                    self.clear_key_selection();
+                    self.note_change(cx);
+                    self.sync_inspector(self.playback.time, true, window, cx);
+                }
+                self.status(format!("Quantized {count} cues to frames"), cx);
+            }
+            Err(error) => self.report(error, cx),
+        }
+    }
+
     pub(super) fn merge_selected_cues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_inline(false, window, cx);

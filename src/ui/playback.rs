@@ -446,21 +446,8 @@ impl Editor {
             "media.frame_grid.ready",
             format_args!("frames={}", frames.starts().len()),
         );
-        let at_cue_start = self.playback.clock.is_none()
-            && self
-                .cue()
-                .is_some_and(|cue| (self.playback.time - cue.start).abs() < 1e-6);
-        if self.document.update_frame_grid(frames) {
-            self.cue_list_rows.invalidate();
-            self.selected_layer = self.cue().map(|cue| cue.layer).or(self.selected_layer);
-            self.clear_key_selection();
-            self.timeline_selection.keys.clear();
-            if at_cue_start && let Some(start) = self.cue().map(|cue| cue.start) {
-                self.set_time(start, media::Seek::CueStart, window, cx);
-            } else {
-                self.sync_inspector(self.playback.time, false, window, cx);
-            }
-        }
+        self.document.update_frame_grid(frames);
+        self.sync_inspector(self.playback.time, false, window, cx);
         cx.notify();
     }
 

@@ -494,14 +494,41 @@ impl Project {
         mut has_long_line: impl FnMut(&Cue, &str) -> bool,
     ) -> BTreeMap<u64, Vec<&'static str>> {
         let mut issues = BTreeMap::<_, Vec<_>>::new();
-        for cue in self
-            .sorted()
-            .into_iter()
-            .filter(|cue| !crate::formats::ass::drawing::is_drawing(cue))
-        {
-            let text = crate::formats::ass::drawing::display_text(cue);
+        for cue in self.sorted() {
+            use super::formatting::Change;
             let duration = cue.end - cue.start;
             let mut add = |issue| issues.entry(cue.id).or_default().push(issue);
+            if self.validate_cue(cue).is_err() {
+                add("Invalid cue data, geometry or animation");
+            }
+            let changes = || cue.layout.formatting.iter().flat_map(|b| &b.changes);
+            if changes().any(|c| matches!(c, Change::Highlight{start,end,..} if start >= end || *end > duration + 1e-6)) {
+                add("Word timing outside cue or empty");
+            }
+            let inline = changes().filter_map(|c| {
+                if let Change::Animated { track, .. } = c {
+                    Some(track)
+                } else {
+                    None
+                }
+            });
+            if cue
+                .tracks
+                .values()
+                .chain(inline)
+                .flat_map(|t| &t.keys)
+                .any(|k| k.at > duration + 1e-6)
+                || cue
+                    .paths()
+                    .flat_map(|p| p.keys.iter())
+                    .any(|k| k.at > duration + 1e-6)
+            {
+                add("Keyframe after cue end");
+            }
+            if crate::formats::ass::drawing::is_drawing(cue) {
+                continue;
+            }
+            let text = crate::formats::ass::drawing::display_text(cue);
             if text.trim().is_empty() {
                 add("Empty subtitle");
                 continue;

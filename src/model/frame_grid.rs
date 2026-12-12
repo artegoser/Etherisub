@@ -74,7 +74,8 @@ impl FrameGrid {
         }
     }
 
-    pub(super) fn normalize_cue(&self, cue: &mut Cue, fps: f64) -> bool {
+    pub(super) fn normalize_cue(&self, cue: &mut Cue, fps: f64) -> anyhow::Result<bool> {
+        let id = cue.id;
         let old_start = cue.start;
         let old_duration = cue.end - old_start;
         let first = self.nearest_frame(old_start, fps);
@@ -110,47 +111,51 @@ impl FrameGrid {
                 last,
                 align,
                 offset,
-            );
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!("Cue #{} has more keys than frames. No timings changed", id)
+            })?;
         }
         for shape in cue.paths_mut().filter(|s| !s.keys.is_empty()) {
             changed |= align_keys(
-                Arc::make_mut(&mut shape.keys),
+                Arc::make_mut(&mut shape.keys).as_mut_slice(),
                 |key| &mut key.at,
                 old_duration,
                 first,
                 last,
                 align,
                 offset,
-            );
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!("Cue #{} has more keys than frames. No timings changed", id)
+            })?;
         }
-        changed
+        Ok(changed)
     }
 }
 
 fn align_keys<K>(
-    keys: &mut Vec<K>,
+    keys: &mut [K],
     time: impl Fn(&mut K) -> &mut f64,
     old_duration: f64,
     first: u64,
     last: u64,
     frame: impl Fn(f64) -> u64,
     offset: impl Fn(u64) -> f64,
-) -> bool {
+) -> Option<bool> {
     let active = keys
         .iter_mut()
         .position(|key| *time(key) > old_duration + EPSILON)
         .unwrap_or(keys.len());
-    let room = active as u64 <= (last - first).saturating_add(1);
+    if active as u64 > (last - first).saturating_add(1) {
+        return None;
+    }
     let mut previous = first;
     let mut changed = false;
     for (index, key) in keys.iter_mut().enumerate() {
         let at = time(key);
         let frame = if index < active {
-            let maximum = if room {
-                last - (active - index - 1) as u64
-            } else {
-                last
-            };
+            let maximum = last - (active - index - 1) as u64;
             frame(*at).clamp(previous, maximum)
         } else {
             // Retain keys that were outside the cue for later trimming.
@@ -159,23 +164,9 @@ fn align_keys<K>(
         let next = offset(frame);
         changed |= *at != next;
         *at = next;
-        previous = if room || index >= active {
-            frame.saturating_add(1)
-        } else {
-            frame
-        };
+        previous = frame.saturating_add(1);
     }
-    // When there are more keys than available frames, the later key wins.
-    let length = keys.len();
-    keys.dedup_by(|later, earlier| {
-        if *time(later) == *time(earlier) {
-            std::mem::swap(later, earlier);
-            true
-        } else {
-            false
-        }
-    });
-    changed || keys.len() != length
+    Some(changed)
 }
 
 #[cfg(test)]
@@ -220,7 +211,7 @@ mod tests {
         track.set_key(0.055, Value::Scalar(0.75));
         track.set_key(0.139, Value::Scalar(0.9));
 
-        assert!(project.normalize_frame_timings());
+        assert_eq!(project.quantize(None).unwrap(), 1);
         let cue = &project.cues[0];
         assert_eq!((cue.start, cue.end), (0.031, 0.160));
         let track = &cue.tracks[&Property::X];
@@ -243,8 +234,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0.082, 0.095]
         );
-        assert!(!project.normalize_frame_timings());
+        assert_eq!(project.quantize(None).unwrap(), 0);
         project.validate().unwrap();
+    }
+
+    #[test]
+    fn attaching_video_preserves_dense_keys_and_quantization_is_atomic() {
+        let mut p = Project::default();
+        let other = p.add(0.012, 0.137, "Other");
+        p.add(0.212, 0.337, "Dense");
+        for i in 0..6 {
+            p.cues[1]
+                .track_mut(Property::X)
+                .set_key(i as f64 * 0.02, Value::Scalar(0.1 * i as f64));
+        }
+        let before = p.clone();
+        p.apply_frame_grid(FrameGrid::new(vec![0., 0.1, 0.2, 0.3], 0.4, 10.));
+        assert_eq!(p, before);
+        assert!(p.quantize(None).is_err());
+        assert_eq!(p, before);
+        assert_eq!(p.quantize(Some(&[other].into())).unwrap(), 1);
+        assert_eq!(p.cues[1], before.cues[1]);
     }
 
     #[test]
@@ -255,7 +265,9 @@ mod tests {
         project.separate_layer_overlaps();
         assert_eq!(project.cues[0].layer, project.cues[1].layer);
 
-        assert!(project.apply_frame_grid(FrameGrid::new(vec![0.0, 0.031, 0.082], 0.1, 24.0)));
+        project.apply_frame_grid(FrameGrid::new(vec![0.0, 0.031, 0.082], 0.1, 24.0));
+        assert_eq!(project.cues[0].start, 0.026);
+        assert_eq!(project.quantize(None).unwrap(), 2);
         for cue in &project.cues {
             assert_eq!((cue.start, cue.end), (0.031, 0.082));
         }

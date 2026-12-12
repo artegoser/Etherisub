@@ -80,7 +80,7 @@ impl History {
         self.redo.clear();
     }
 
-    pub fn update_frame_grid(&mut self, project: &mut Project, frames: FrameGrid) -> bool {
+    pub fn update_frame_grid(&mut self, project: &mut Project, frames: FrameGrid) {
         for state in std::iter::once(&mut self.present)
             .chain(&mut self.undo)
             .chain(&mut self.redo)
@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn late_frame_index_aligns_saved_and_undo_states_without_an_edit() {
+    fn late_frame_index_preserves_saved_and_undo_times() {
         let mut project = Project {
             media: Some("video.mkv".into()),
             ..Project::default()
@@ -298,13 +298,13 @@ mod tests {
         project = history.restore(&project, false).unwrap();
         let frames = FrameGrid::new(vec![0.0, 0.031, 0.082, 0.160], 0.22, 24.0);
 
-        assert!(history.update_frame_grid(&mut project, frames));
+        history.update_frame_grid(&mut project, frames);
         history.saved(&saved_before_indexing);
         assert!(!history.dirty(&project));
-        assert_eq!((project.cues[0].start, project.cues[0].end), (0.031, 0.160));
+        assert_eq!((project.cues[0].start, project.cues[0].end), (0.028, 0.164));
         let changed = history.restore(&project, true).unwrap();
         assert_eq!(changed.cues[0].text, "Changed");
-        assert_eq!((changed.cues[0].start, changed.cues[0].end), (0.031, 0.160));
+        assert_eq!((changed.cues[0].start, changed.cues[0].end), (0.028, 0.164));
         assert_eq!(history.restore(&changed, false), Some(project.clone()));
         assert!(history.restore(&project, false).is_none());
     }
