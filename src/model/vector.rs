@@ -164,10 +164,40 @@ pub struct Shape {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "StoredPath", into = "StoredPath")]
 pub struct AnimatedPath {
     pub path: Geometry,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Arc<Vec<PathKeyframe>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum StoredPath {
+    Static { path: Geometry },
+    Animated { keys: Arc<Vec<PathKeyframe>> },
+}
+
+impl From<AnimatedPath> for StoredPath {
+    fn from(value: AnimatedPath) -> Self {
+        if value.keys.is_empty() {
+            Self::Static { path: value.path }
+        } else {
+            Self::Animated { keys: value.keys }
+        }
+    }
+}
+
+impl TryFrom<StoredPath> for AnimatedPath {
+    type Error = &'static str;
+    fn try_from(value: StoredPath) -> Result<Self, Self::Error> {
+        match value {
+            StoredPath::Static { path } => Ok(path.into()),
+            StoredPath::Animated { keys } => {
+                let path = keys.first().ok_or("Missing path keys")?.path.clone();
+                Ok(Self { path, keys })
+            }
+        }
+    }
 }
 
 impl From<Geometry> for AnimatedPath {

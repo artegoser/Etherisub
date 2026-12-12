@@ -7,8 +7,6 @@ use super::{
     vector::{Geometry, Shape},
 };
 
-const PERCENT_CANVAS: [u32; 2] = [100, 100];
-
 impl Project {
     pub(crate) fn fit_video_canvas(&mut self, canvas: [u32; 2]) {
         if !canvas
@@ -21,7 +19,7 @@ impl Project {
             .rendering
             .reference_size
             .filter(|size| !size.contains(&0));
-        self.scale_canvas(canvas, reference, 1.0);
+        self.scale_canvas(canvas, reference);
         if self.rendering.reference_size.is_some() {
             Arc::make_mut(&mut self.rendering).reference_size = None;
         }
@@ -43,37 +41,11 @@ impl Project {
     }
 
     pub(crate) fn resize_canvas(&mut self, canvas: [u32; 2]) {
-        self.scale_canvas(canvas, None, 1.0);
+        self.scale_canvas(canvas, None);
     }
 
-    pub(crate) fn encode_track_percentages(&mut self) {
-        if self.rendering.reference_size.is_some() {
-            self.fit_video_canvas(self.canvas_size());
-        }
-        self.use_relative_track_effects();
-        self.scale_canvas(PERCENT_CANVAS, None, 100.0);
-        // ETHS layout always uses canvas-relative blur.
-        Arc::make_mut(&mut self.rendering).scale_blur_with_canvas = false;
-    }
-
-    pub(crate) fn restore_track_percentages(&mut self) {
-        [self.width, self.height] = PERCENT_CANVAS;
-        self.use_relative_track_effects();
-        self.scale_canvas(DEFAULT_CANVAS, None, 0.01);
-    }
-
-    fn use_relative_track_effects(&mut self) {
-        let rendering = Arc::make_mut(&mut self.rendering);
-        rendering.reference_size = None;
-        rendering.scale_outline_and_shadow = None;
-        rendering.scale_blur_with_canvas = true;
-    }
-
-    fn scale_canvas(&mut self, canvas: [u32; 2], reference: Option<[u32; 2]>, ratio_factor: f64) {
-        if self.canvas_size() == canvas
-            && reference.is_none_or(|size| size == canvas)
-            && ratio_factor == 1.0
-        {
+    fn scale_canvas(&mut self, canvas: [u32; 2], reference: Option<[u32; 2]>) {
+        if self.canvas_size() == canvas && reference.is_none_or(|size| size == canvas) {
             return;
         }
         let ratio = |from: [u32; 2]| {
@@ -94,9 +66,6 @@ impl Project {
             } else {
                 (layout[0] * layout[1]).sqrt()
             },
-            ratio_factor,
-            materialize_defaults: ratio_factor == 1.0
-                || (ratio_factor > 1.0 && self.canvas_size() != DEFAULT_CANVAS),
         };
         for cue in &mut self.cues {
             scale.cue(cue);
@@ -120,8 +89,6 @@ struct CanvasScale {
     border: [f64; 2],
     layout: [f64; 2],
     blur: f64,
-    ratio_factor: f64,
-    materialize_defaults: bool,
 }
 
 impl CanvasScale {
@@ -138,9 +105,7 @@ impl CanvasScale {
             Outline | OutlineY | ShadowY => self.border[1],
             OutlineX | ShadowX => self.border[0],
             Blur => self.blur,
-            ScaleX => aspect * self.ratio_factor,
-            ShearX | ShearY => self.ratio_factor,
-            property if property.is_percent() => self.ratio_factor,
+            ScaleX => aspect,
             _ => 1.0,
         }
     }
@@ -157,15 +122,12 @@ impl CanvasScale {
 
     fn cue(&self, cue: &mut Cue) {
         let text = cue.shape.is_none();
-        if self.ratio_factor == 1.0
-            && self.border[0] != self.border[1]
-            && !cue.tracks.contains_key(&Property::OutlineX)
-        {
+        if self.border[0] != self.border[1] && !cue.tracks.contains_key(&Property::OutlineX) {
             let outline = cue.track_mut(Property::Outline).clone();
             cue.tracks.insert(Property::OutlineX, outline);
         }
         for property in [Property::Size, Property::Outline] {
-            if self.materialize_defaults && self.factor(property, text) != 1.0 {
+            if self.factor(property, text) != 1.0 {
                 cue.track_mut(property);
             }
         }
@@ -174,13 +136,6 @@ impl CanvasScale {
         }
         for (&property, track) in &mut cue.tracks {
             track.scale(self.factor(property, text));
-        }
-        if self.ratio_factor != 1.0
-            && let Some(placement) = &mut cue.original_placement
-        {
-            for track in placement.tracks.values_mut() {
-                track.scale(self.ratio_factor);
-            }
         }
         if let Some([left, right, vertical]) = &mut cue.layout.margins {
             *left *= self.pixels[0];
@@ -219,9 +174,7 @@ impl CanvasScale {
         for index in (0..changes.len()).rev() {
             match &mut changes[index] {
                 Change::Property { property, value }
-                    if *property == Property::Outline
-                        && self.ratio_factor == 1.0
-                        && self.border[0] != self.border[1] =>
+                    if *property == Property::Outline && self.border[0] != self.border[1] =>
                 {
                     let mut horizontal = *value;
                     self.property(Property::OutlineX, &mut horizontal, text);
@@ -249,10 +202,9 @@ impl CanvasScale {
                     self.animated_path(&mut mask.geometry, 1.0);
                     mask.feather *= self.pixels[1];
                 }
-                Change::Graphic(shape) => self.shape(
-                    shape,
-                    self.ratio_factor / self.factor(Property::ScaleX, text),
-                ),
+                Change::Graphic(shape) => {
+                    self.shape(shape, 1.0 / self.factor(Property::ScaleX, text))
+                }
                 _ => {}
             }
         }

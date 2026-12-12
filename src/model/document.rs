@@ -120,8 +120,7 @@ pub(crate) struct StoredCue {
 mod spans;
 pub(crate) use spans::Attribute;
 
-/// The editor may accumulate a translation during a drag. A saved track
-/// has just one source of truth, either a constant or absolute key values.
+/// A track stores either a constant or absolute key values.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum StoredTrack {

@@ -195,13 +195,14 @@ fn convert_cues(
                 .collect()
         });
         let mut word_time = 0.0;
+        let mut word_anchor = None;
         for block in std::mem::take(&mut cue.layout.ass_overrides) {
             let mut changes = Vec::new();
             let leading = block.character == 0 && source.is_some();
             for (tag, value) in ass::tags_iter(&block.code) {
                 if tag == "kt" {
                     if let Some(at) = ass::number(value) {
-                        word_time = at / 100.0;
+                        word_anchor = Some(at / 100.0);
                     }
                     continue;
                 }
@@ -274,8 +275,16 @@ fn convert_cues(
                 }
                 changes.extend(operations.into_iter().filter_map(|change| match change {
                     Change::Highlight { mode, end, .. } => {
-                        let start = word_time;
-                        word_time += end;
+                        // A zero-duration reset ends a timed text range. It is
+                        // not a syllable and must not rewind the karaoke clock.
+                        if end == 0. && word_anchor == Some(0.) {
+                            word_anchor = None;
+                            return Some(Change::Inherit(
+                                crate::model::document::Attribute::Highlight,
+                            ));
+                        }
+                        let start = word_anchor.take().unwrap_or(word_time);
+                        word_time = start + end;
                         Some(Change::Highlight {
                             mode,
                             start,

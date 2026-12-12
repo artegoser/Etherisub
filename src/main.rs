@@ -80,18 +80,13 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Some(Command::Convert { input, output }) => {
             let (project, mut warnings) = formats::read(&input)?;
-            let format = formats::Format::from_path(&output)?;
-            let video_size = project
-                .media
-                .as_ref()
-                .filter(|_| format != formats::Format::Eths)
-                .and_then(|media| {
-                    let path = input
-                        .parent()
-                        .unwrap_or_else(|| std::path::Path::new("."))
-                        .join(media);
-                    media::probe_video_size(&path).ok().flatten()
-                });
+            let video_size = project.media.as_ref().and_then(|media| {
+                let path = input
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join(media);
+                media::probe_video_size(&path).ok().flatten()
+            });
             let project = if let Some(size) = video_size {
                 let (project, additional) = formats::for_video_canvas(&project, size);
                 warnings.extend(additional);

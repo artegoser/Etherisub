@@ -979,9 +979,7 @@ pub(crate) fn write_packet(
 pub fn convert_extract(path: &Path, index: usize, output: &Path) -> Result<Vec<&'static str>> {
     let (mut project, mut warnings) = extract(path, index)?;
     let format = Format::from_path(output)?;
-    if format != Format::Eths
-        && let Some(size) = crate::media::probe_video_size(path)?
-    {
+    if let Some(size) = crate::media::probe_video_size(path)? {
         let (fitted, additional) = formats::for_video_canvas(&project, size);
         project = fitted.into_owned();
         warnings.extend(additional);

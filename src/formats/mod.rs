@@ -255,6 +255,7 @@ pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
         warnings = if is_project_json(path) {
             project.validate()?;
             let (project, warnings) = native::project(project);
+            project.validate()?;
             serde_json::to_writer_pretty(&mut out, project.with_storage_canvas().as_ref())?;
             writeln!(out)?;
             warnings
@@ -788,6 +789,21 @@ mod tests {
         assert!(String::from_utf8(preview).unwrap().lines().any(|line| {
             line.starts_with("Dialogue:") && line.contains(",00:00:01.00,00:00:02.31,")
         }));
+    }
+
+    #[test]
+    fn partial_karaoke_survives_ass_and_native_save() -> Result<()> {
+        let (source, _) = ass::decode(
+            "[Script Info]\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,One {\\kf100}two{\\kt0\\k0} three",
+        )?;
+        let mut bytes = Vec::new();
+        encode(&source, Format::Project, &mut bytes)?;
+        let reopened = ether::read(&bytes)?;
+        let spans = serde_json::to_value(&reopened)?["cues"][0]["spans"].clone();
+        assert_eq!(spans[0]["start"], 4);
+        assert_eq!(spans[0]["end"], 7);
+        assert_eq!(spans.as_array().unwrap().len(), 1);
+        Ok(())
     }
 
     #[test]

@@ -17,6 +17,7 @@ const VERSION: u16 = 1;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Subtitles {
+    canvas: [u32; 2],
     cues: Vec<StoredCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layers: BTreeMap<i32, String>,
@@ -30,13 +31,14 @@ struct Subtitles {
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
     let (project, warnings) = super::native::project(project);
-    write_native(project.into_owned(), out)?;
-    Ok(warnings)
-}
-
-pub(super) fn write_native(mut project: Project, out: &mut impl Write) -> Result<()> {
-    project.encode_track_percentages();
+    project.validate()?;
+    let mut project = project.into_owned();
+    if project.canvas_from_video {
+        project.resize_canvas(crate::model::DEFAULT_CANVAS);
+    }
+    let canvas = project.canvas_size();
     let subtitles = Subtitles {
+        canvas,
         cues: project
             .cues
             .into_iter()
@@ -50,7 +52,7 @@ pub(super) fn write_native(mut project: Project, out: &mut impl Write) -> Result
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     ciborium::into_writer(&subtitles, out).context("Encode Etherisub subtitles")?;
-    Ok(())
+    Ok(warnings)
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
@@ -65,7 +67,9 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
     let subtitles: Subtitles =
         ciborium::from_reader(&mut payload).context("Decode Etherisub subtitles")?;
     ensure!(payload.is_empty(), "Trailing data in ETHS file");
-    let mut project = Project {
+    let project = Project {
+        width: subtitles.canvas[0],
+        height: subtitles.canvas[1],
         cues: subtitles
             .cues
             .into_iter()
@@ -77,7 +81,6 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         rendering: subtitles.rendering,
         ..Project::default()
     };
-    project.restore_track_percentages();
     project.validate()?;
     Ok(project)
 }
@@ -85,7 +88,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Cue, DEFAULT_CANVAS, Property, Value};
+    use crate::model::{Cue, Property, Value};
 
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
@@ -116,13 +119,14 @@ mod tests {
         let payload: Subtitles = ciborium::from_reader(&bytes[6..]).unwrap();
         assert_eq!(
             payload.cues[0].tracks[&Property::X].keys[0].value,
-            Value::Scalar(20.0)
+            Value::Scalar(0.2)
         );
-        close(payload.cues[0].tracks[&Property::Size].value.scalar(), 5.0);
-        close(payload.cues[0].tracks[&Property::Blur].value.scalar(), 1.0);
+        close(payload.cues[0].tracks[&Property::Size].value.scalar(), 24.0);
+        close(payload.cues[0].tracks[&Property::Blur].value.scalar(), 4.8);
         let mut reopened = read(&bytes).unwrap();
         assert!(reopened.media.is_none());
-        assert_eq!(reopened.canvas_size(), DEFAULT_CANVAS);
+        assert_eq!(reopened.canvas_size(), project.canvas_size());
+        assert_eq!(reopened.rendering, project.rendering);
         assert_eq!(reopened.fps, Project::default().fps);
         reopened.fit_video_canvas([1440, 960]);
         let cue = &reopened.cues[0];
@@ -135,7 +139,7 @@ mod tests {
             )
         );
         close(cue.sample(Property::Size, cue.start), 48.0);
-        close(cue.sample(Property::Blur, cue.start), 9.6);
+        close(cue.sample(Property::Blur, cue.start), 4.8);
         let track = &cue.tracks[&Property::X];
         assert_eq!(track.keys[1].at, 2.0);
         close(track.keys[1].value.scalar(), 0.9);
