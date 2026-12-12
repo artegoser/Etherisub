@@ -346,7 +346,7 @@ impl Editor {
             return true;
         }
         if key.key == "escape" && self.subtitle_settings_open {
-            self.close_subtitle_settings(window, cx);
+            self.finish_style_edit(window, cx);
             cx.stop_propagation();
             return true;
         }

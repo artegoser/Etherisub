@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::{Disableable, Sizable};
+use gpui_component::{Disableable, Selectable, Sizable};
 
 use crate::model::{Cue, Property};
 use crate::ui::formatting::Section as FormatSection;
@@ -28,28 +28,42 @@ impl Editor {
             &self.inspector.scroll[tab as usize]
         };
         let header = self.inspector_header(selected, project_settings, cx);
-        let fields = if project_settings {
+        let editing_style = self.managed_style_name();
+        let style_list_visible = if project_settings {
+            self.cue_tools.managing_styles && editing_style.is_none()
+        } else {
+            selected.is_some() && !vector && tab == InspectorTab::Style && !self.has_selected_text()
+        };
+        let fields = if let Some(name) = editing_style {
+            Some(form().child(self.style_editor(name, &self.document.project.styles[name], cx)))
+        } else if project_settings {
             Some(
                 form()
                     .child(
                         value_field::row().children(
                             ["Project", "Shared styles"].into_iter().enumerate().map(
                                 |(i, name)| {
-                                    button(
+                                    crate::ui::controls::form_button(
                                         if i == 0 {
                                             "settings-project"
                                         } else {
                                             "settings-styles"
                                         },
+                                        if i == 0 { "file-text" } else { "squares" },
                                         name,
-                                        self.cue_tools.managing_styles == (i == 1),
-                                        cx.listener(move |editor, _, window, cx| {
+                                    )
+                                    .flex_1()
+                                    .selected(self.cue_tools.managing_styles == (i == 1))
+                                    .on_click(cx.listener(
+                                        move |editor, _, window, cx| {
+                                            editor
+                                                .subtitle_settings_scroll
+                                                .set_offset(Point::default());
                                             editor.cue_tools.managing_styles = i == 1;
                                             editor.set_font_picker_open(false, window, cx);
                                             cx.notify();
-                                        }),
-                                        cx,
-                                    )
+                                        },
+                                    ))
                                 },
                             ),
                         ),
@@ -99,10 +113,12 @@ impl Editor {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(
-                    self.wheel_scroll
-                        .scrollable(scroll.clone(), cx.entity_id(), |_| {}),
-                )
+                .child(self.wheel_scroll.scrollable_except(
+                    scroll.clone(),
+                    cx.entity_id(),
+                    |_| {},
+                    style_list_visible.then(|| self.cue_tools.style_scroll.clone()),
+                ))
                 .child(
                     div()
                         .id((
@@ -204,22 +220,26 @@ impl Editor {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(14.0))
-                            .child(if project_settings {
+                            .child(if self.managed_style_name().is_some() {
+                                "Edit shared style"
+                            } else if project_settings {
                                 "Subtitle settings"
                             } else {
                                 "Properties"
                             }),
                     )
                     .when(project_settings, |header| {
-                        header.child(button(
-                            "close-subtitle-settings",
-                            "Done",
-                            false,
-                            cx.listener(|editor, _, window, cx| {
-                                editor.close_subtitle_settings(window, cx)
-                            }),
-                            cx,
-                        ))
+                        header.child(
+                            crate::ui::controls::form_button(
+                                "close-subtitle-settings",
+                                "check",
+                                "Done",
+                            )
+                            .primary()
+                            .on_click(cx.listener(
+                                |editor, _, window, cx| editor.finish_style_edit(window, cx),
+                            )),
+                        )
                     })
                     .when_some(selected, |header, cue| {
                         header.child(

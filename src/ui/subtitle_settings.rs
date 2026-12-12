@@ -55,6 +55,8 @@ impl Editor {
     pub(super) fn open_subtitle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_inline(false, window, cx);
         self.cue_tools.managing_styles = false;
+        self.cue_tools.editing_from = None;
+        self.subtitle_settings_scroll.set_offset(Point::default());
         self.subtitle_settings_open = true;
         cx.notify();
     }
@@ -62,6 +64,7 @@ impl Editor {
     pub(super) fn close_subtitle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_font_picker_open(false, window, cx);
         self.subtitle_settings_open = false;
+        self.cue_tools.editing_from = None;
         self.sync_inspector(self.playback.time, true, window, cx);
         self.focus.focus(window);
         cx.notify();

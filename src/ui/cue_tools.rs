@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, Sizable,
+    button::ButtonVariants,
     input::{Input, InputState},
     menu::DropdownMenu,
 };
 
 use super::{
-    Editor, IconLabel, Tab, button, button_base, button_label, cue_list::search::CueSearch,
-    icon_button, theme::palette, window_chrome::menu_item,
+    Editor, IconLabel, Tab, button, button_base, button_label, controls::form_button,
+    cue_list::search::CueSearch, icon_button, scrolling::ScrollThumb, theme::palette,
+    window_chrome::menu_item,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -31,6 +33,12 @@ impl TimingScope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StyleOrigin {
+    Cue,
+    Library,
+}
+
 pub(super) struct CueTools {
     pub search: CueSearch,
     pub issues_only: bool,
@@ -44,6 +52,10 @@ pub(super) struct CueTools {
     offset: Entity<InputState>,
     style_name: Entity<InputState>,
     managed_style: Option<String>,
+    pub(super) editing_from: Option<StyleOrigin>,
+    creating_for: Option<u64>,
+    pub(super) style_scroll: ScrollHandle,
+    style_thumb: ScrollThumb,
     pub(super) managing_styles: bool,
 }
 
@@ -61,6 +73,10 @@ impl CueTools {
             scope: TimingScope::default(),
             offset: cx.new(|cx| InputState::new(window, cx).placeholder("Offset in ms")),
             managed_style: None,
+            editing_from: None,
+            creating_for: None,
+            style_scroll: ScrollHandle::new(),
+            style_thumb: ScrollThumb::default(),
             managing_styles: false,
             style_name: cx.new(|cx| InputState::new(window, cx).placeholder("Style name")),
         }
@@ -82,6 +98,9 @@ impl CueTools {
         self.clear_selection();
         self.visible.clear();
         self.managed_style = None;
+        self.editing_from = None;
+        self.creating_for = None;
+        self.style_scroll.set_offset(Point::default());
         self.managing_styles = false;
         self.speaker = None;
         self.layer = None;
@@ -307,6 +326,36 @@ impl Editor {
         }
     }
 
+    fn begin_style_edit(
+        &mut self,
+        name: String,
+        origin: StyleOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_subtitle_settings(window, cx);
+        self.cue_tools
+            .style_name
+            .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+        self.cue_tools.managed_style = Some(name);
+        self.cue_tools.managing_styles = true;
+        self.cue_tools.creating_for = None;
+        self.cue_tools.editing_from = Some(origin);
+        self.subtitle_settings_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    pub(super) fn finish_style_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_font_picker_open(false, window, cx);
+        self.subtitle_settings_scroll.set_offset(Point::default());
+        if self.cue_tools.editing_from.take() == Some(StyleOrigin::Library) {
+            self.focus.focus(window);
+            cx.notify();
+        } else {
+            self.close_subtitle_settings(window, cx);
+        }
+    }
+
     pub(super) fn style_library(
         &self,
         cue: Option<&crate::model::Cue>,
@@ -319,120 +368,149 @@ impl Editor {
         let font_size = self.frame_units().property(Property::Size);
         let managing = cue.is_none();
         let current = if managing {
-            self.managed_style_name().map(str::to_owned)
+            self.cue_tools
+                .managed_style
+                .as_ref()
+                .filter(|n| project.styles.contains_key(*n))
+                .or_else(|| project.styles.keys().next())
+                .cloned()
         } else {
             cue.and_then(|c| c.style.clone())
         };
+        let scroll = &self.cue_tools.style_scroll;
         let list = div()
-            .id("shared-styles")
-            .max_h(px(132.0))
-            .overflow_y_scroll()
-            .children(project.styles.iter().enumerate().map(|(i, (name, style))| {
-                let active = Some(name) == current.as_ref();
-                let count = counts.get(name).copied().unwrap_or_default();
-                let name = name.clone();
-                let [r, g, b] = style
-                    .value(Property::FillColor)
-                    .unwrap_or(Property::FillColor.default_value())
-                    .rgb();
-                let ink = u32::from_be_bytes([0, r, g, b]);
-                let size = style
-                    .value(Property::Size)
-                    .unwrap_or(Property::Size.default_value())
-                    .scalar();
-                let label = format!(
-                    "{} · {} {} · {count} {}",
-                    style.font,
-                    font_size.format(size),
-                    font_size.unit,
-                    if count == 1 { "cue" } else { "cues" }
-                );
+            .relative()
+            .flex_none()
+            .h(px(project.styles.len().min(if managing { 6 } else { 3 })
+                as f32
+                * 48.))
+            .child(
+                self.wheel_scroll
+                    .scrollable(scroll.clone(), cx.entity_id(), |_| {}),
+            )
+            .child(
                 div()
-                    .id(("shared-style", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(6.0))
-                    .h(px(44.0))
-                    .cursor_pointer()
-                    .when(active, |row| row.bg(rgb(p.selection())))
-                    .hover(move |row| row.bg(rgb(p.selected_hover())))
-                    .child(
+                    .id("shared-styles")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .when(project.styles.len() > if managing { 6 } else { 3 }, |d| {
+                        d.pr(px(12.))
+                    })
+                    .children(project.styles.iter().enumerate().map(|(i, (name, style))| {
+                        let active = Some(name) == current.as_ref();
+                        let count = counts.get(name).copied().unwrap_or_default();
+                        let name = name.clone();
+                        let [r, g, b] = style
+                            .value(Property::FillColor)
+                            .unwrap_or(Property::FillColor.default_value())
+                            .rgb();
+                        let ink = u32::from_be_bytes([0, r, g, b]);
+                        let size = style
+                            .value(Property::Size)
+                            .unwrap_or(Property::Size.default_value())
+                            .scalar();
+                        let label = format!(
+                            "{} · {} {} · {count} {}",
+                            style.font,
+                            font_size.format(size),
+                            font_size.unit,
+                            if count == 1 { "cue" } else { "cues" }
+                        );
                         div()
-                            .w(px(42.0))
-                            .h(px(30.0))
-                            .flex_none()
+                            .id(("shared-style", i))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .bg(rgb(
-                                if u32::from(r) + u32::from(g) * 2 + u32::from(b) > 550 {
-                                    0x15181c
-                                } else {
-                                    0xf6f7fa
-                                },
-                            ))
-                            .text_size(px(17.0))
-                            .text_color(rgb(ink))
-                            .when(!style.font.is_empty(), |d| {
-                                d.font_family(style.font.clone())
-                            })
-                            .when(style.emphasis[0], |d| d.font_weight(FontWeight::BOLD))
-                            .when(style.emphasis[1], |d| d.italic())
-                            .child("Aa"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().child(name.clone()))
+                            .gap(px(8.0))
+                            .px(px(6.0))
+                            .h(px(44.0))
+                            .mb(px(4.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(rgb(if active { p.accent } else { p.line }))
+                            .cursor_pointer()
+                            .when(active, |row| row.bg(rgb(p.selection())))
+                            .hover(move |row| row.bg(rgb(p.selected_hover())))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(p.muted))
-                                    .truncate()
-                                    .child(label),
-                            ),
-                    )
-                    .when(active, |row| {
-                        row.child(super::icon("check").small().text_color(rgb(p.accent)))
-                    })
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        if managing {
-                            editor.cue_tools.managed_style = Some(name.clone());
-                            cx.notify();
-                        } else {
-                            editor.apply_shared_style(Some(&name), window, cx)
-                        }
-                    }))
-            }));
-        let mut panel = div().flex().flex_col().gap(px(6.0));
+                                    .w(px(42.0))
+                                    .h(px(30.0))
+                                    .rounded(px(5.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .bg(rgb(
+                                        if u32::from(r) + u32::from(g) * 2 + u32::from(b) > 550 {
+                                            0x15181c
+                                        } else {
+                                            0xf6f7fa
+                                        },
+                                    ))
+                                    .text_size(px(17.0))
+                                    .text_color(rgb(ink))
+                                    .when(!style.font.is_empty(), |d| {
+                                        d.font_family(style.font.clone())
+                                    })
+                                    .when(style.emphasis[0], |d| d.font_weight(FontWeight::BOLD))
+                                    .when(style.emphasis[1], |d| d.italic())
+                                    .child("Aa"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(name.clone()))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.muted))
+                                            .truncate()
+                                            .child(label),
+                                    ),
+                            )
+                            .when(active, |row| {
+                                row.child(super::icon("check").small().text_color(rgb(p.accent)))
+                            })
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                if managing {
+                                    editor.cue_tools.managed_style = Some(name.clone());
+                                    cx.notify();
+                                } else if !active || editor.selected_cue_ids().len() > 1 {
+                                    editor.cue_tools.creating_for = None;
+                                    editor.apply_shared_style(Some(&name), window, cx)
+                                }
+                            }))
+                    })),
+            )
+            .child(
+                self.cue_tools
+                    .style_thumb
+                    .vertical(scroll.clone(), cx.entity_id(), |_| {}),
+            );
+        let mut panel = div().flex().flex_col().gap(px(8.));
         if managing {
             panel = panel.child(
                 super::value_field::row()
-                    .child(button(
-                        "new-empty-style",
-                        "New style",
-                        false,
-                        cx.listener(|editor, _, _, cx| {
-                            let sample = editor.document.project.new_cue(1, 0., 1., "");
-                            let style = CueStyle::from_cue(&sample, 0.);
-                            if let Some(name) =
-                                editor.document.project.insert_style_copy("Style", style)
-                            {
-                                editor.cue_tools.managed_style = Some(name);
-                                editor.note_change(cx);
-                            }
-                        }),
-                        cx,
-                    ))
-                    .child(button(
-                        "paste-style",
-                        "Paste style",
-                        false,
+                    .child(
+                        form_button("new-empty-style", "plus", "New style").on_click(cx.listener(
+                            |editor, _, window, cx| {
+                                let sample = editor.document.project.new_cue(1, 0., 1., "");
+                                if let Some(name) = editor
+                                    .document
+                                    .project
+                                    .insert_style_copy("Style", CueStyle::from_cue(&sample, 0.))
+                                {
+                                    editor.note_change(cx);
+                                    editor.begin_style_edit(name, StyleOrigin::Library, window, cx);
+                                }
+                            },
+                        )),
+                    )
+                    .child(form_button("paste-style", "copy", "Paste style").on_click(
                         cx.listener(|editor, _, _, cx| {
                             let item = cx.read_from_clipboard().and_then(|item| item.text());
                             if let Some((name, style)) = item.and_then(|text| {
@@ -446,173 +524,149 @@ impl Editor {
                                 editor.report("Copy a shared style first", cx);
                             }
                         }),
-                        cx,
                     )),
             );
-        }
-        if managing {
-            panel = panel.child(self.library_controls(current.clone(), cx));
         }
         if !project.styles.is_empty() {
             panel = panel.child(list);
         }
-        if let Some(name) = current
-            && let Some(style) = project.styles.get(&name)
+        let mut actions = super::value_field::row().flex_wrap();
+        if let Some(name) = current.as_ref()
+            && let Some(style) = project.styles.get(name)
         {
-            let changed = cue.is_some_and(|cue| style.has_local_changes(cue, self.playback.time));
             let edit = name.clone();
-            let duplicate = name.clone();
-            let copy = name.clone();
-            let rename = name.clone();
-            let update = name.clone();
-            let reset = name.clone();
-            let n = counts.get(&name).copied().unwrap_or_default();
-            panel = panel.child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .gap(px(8.0))
-                    .child(
+            let origin = if managing {
+                StyleOrigin::Library
+            } else {
+                StyleOrigin::Cue
+            };
+            actions = actions.child(
+                form_button("edit-shared", "adjustments", "Edit style").on_click(cx.listener(
+                    move |editor, _, window, cx| {
+                        editor.begin_style_edit(edit.clone(), origin, window, cx)
+                    },
+                )),
+            );
+            if let Some(cue) = cue {
+                let changed = style.has_local_changes(cue, self.playback.time);
+                if changed {
+                    let update = name.clone();
+                    let reset = name.clone();
+                    let n = counts.get(name).copied().unwrap_or_default();
+                    panel=panel.child(div().flex().flex_col().gap(px(6.)).p(px(8.)).rounded(px(6.)).bg(rgb(p.field))
+                        .child(super::value_field::label("This cue has local changes",cx))
+                        .child(super::value_field::row().flex_wrap()
+                            .child(form_button("update-shared","device-floppy","Update style").primary()
+                                .tooltip(format!("Use this cue’s appearance at the playhead for {n} linked cues"))
+                                .on_click(cx.listener(move|editor,_,window,cx| editor.save_current_style(&update,window,cx))))
+                            .child(form_button("reset-shared","repeat","Reset")
+                                .tooltip("Restore style and keep animated tracks")
+                                .on_click(cx.listener(move |editor,_,window,cx|editor.apply_shared_style(Some(&reset),window,cx))))
+                            .child(self.style_reset_menu(cx))));
+                } else {
+                    panel = panel.child(
                         div()
-                            .truncate()
-                            .text_color(rgb(p.accent_text()))
-                            .child(name.clone()),
-                    )
-                    .when(changed, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(p.muted))
-                                .child("Local changes"),
-                        )
-                    }),
-            );
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .flex_wrap()
-                    .when(!managing, |row| {
-                        row.child(button(
-                            "edit-shared",
-                            "Edit style",
-                            false,
-                            cx.listener(move |editor, _, window, cx| {
-                                editor.cue_tools.managed_style = Some(edit.clone());
-                                editor.open_subtitle_settings(window, cx);
-                                editor.cue_tools.managing_styles = true;
-                            }),
-                            cx,
-                        ))
-                        .child(
-                            button(
-                                "update-shared",
-                                format!("Update style ({n})"),
-                                false,
-                                cx.listener(move |editor, _, window, cx| {
-                                    editor.save_current_style(&update, window, cx)
-                                }),
-                                cx,
-                            )
-                            .disabled(!changed),
-                        )
-                        .child(
-                            button(
-                                "reset-shared",
-                                "Reset",
-                                false,
-                                cx.listener(move |editor, _, window, cx| {
-                                    editor.apply_shared_style(Some(&reset), window, cx)
-                                }),
-                                cx,
-                            )
-                            .disabled(!changed)
-                            .tooltip("Restore style and keep animated tracks"),
-                        )
-                        .child(button(
-                            "detach-style",
-                            "Unlink",
-                            false,
-                            cx.listener(move |editor, _, window, cx| {
-                                editor.apply_shared_style(None, window, cx)
-                            }),
-                            cx,
-                        ))
-                    })
-                    .when(managing, |row| {
-                        row.child(button(
-                            "duplicate-style",
-                            "Duplicate",
-                            false,
-                            cx.listener(move |editor, _, _, cx| {
-                                let p = &mut editor.document.project;
-                                if let Some(style) = p.styles.get(&duplicate).cloned()
-                                    && let Some(new) = p.insert_style_copy(&duplicate, style)
-                                {
-                                    editor.cue_tools.managed_style = Some(new);
-                                    editor.note_change(cx);
-                                }
-                            }),
-                            cx,
-                        ))
-                        .child(
-                            button(
-                                "copy-style",
-                                "Copy",
-                                false,
-                                cx.listener(move |editor, _, _, cx| {
-                                    if let Some(style) = editor.document.project.styles.get(&copy)
-                                        && let Ok(json) = serde_json::to_string(&(
-                                            &copy,
-                                            editor.document.project.portable_style(style),
-                                        ))
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(json));
-                                        editor.status("Style copied", cx);
-                                    }
-                                }),
-                                cx,
-                            )
-                            .tooltip("Copy style to another project"),
-                        )
-                    })
-                    .child(icon_button(
-                        "delete-shared",
-                        "trash",
-                        IconLabel::Hint("Delete style and keep cue appearance"),
-                        false,
-                        cx.listener(move |editor, _, _, cx| {
-                            if editor.document.project.remove_style(&name) {
-                                editor.note_change(cx);
-                            }
-                        }),
-                        cx,
-                    )),
-            );
-            if !managing && changed {
-                panel = panel.child(self.style_reset_menu(cx));
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_xs()
+                            .text_color(rgb(p.muted))
+                            .child(super::icon("check").small())
+                            .child("Up to date · Edit this cue to update the style"),
+                    );
+                }
+                actions = actions.child(
+                    form_button("detach-style", "x", "Unlink")
+                        .tooltip("Keep this cue’s appearance without linking it to the style")
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.apply_shared_style(None, window, cx)
+                        })),
+                );
+            } else {
+                actions = actions.child(self.style_actions(name, cx));
             }
-            panel = panel.child(self.style_name_row(Some(rename.clone()), managing, cx));
-            if managing {
-                panel = panel.child(self.style_editor(&rename, style, cx));
+        }
+        if let Some(cue) = cue {
+            let id = cue.id;
+            if self.cue_tools.creating_for == Some(id) {
+                panel = panel.child(self.style_name_row(None, cx));
+            } else {
+                actions = actions.child(
+                    form_button("new-cue-style", "plus", "New style")
+                        .tooltip("Create a style from this cue at the playhead")
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.cue_tools.creating_for = Some(id);
+                            editor.cue_tools.style_name.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        })),
+                );
             }
-        } else if !managing {
-            panel = panel.child(self.style_name_row(None, false, cx));
+        }
+        panel = panel.child(actions);
+        if managing {
+            panel = panel.child(self.library_controls(current, cx));
         }
         panel
     }
 
+    fn style_actions(&self, name: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let target = cx.entity().downgrade();
+        let name = name.to_owned();
+        form_button("shared-actions", "chevron-down", "More").dropdown_menu(move |menu, _, _| {
+            let copy = name.clone();
+            let duplicate = name.clone();
+            let delete = name.clone();
+            menu.item(menu_item(
+                &target,
+                "Duplicate style",
+                move |editor, _, cx| {
+                    let p = &mut editor.document.project;
+                    if let Some(style) = p.styles.get(&duplicate).cloned()
+                        && let Some(new) = p.insert_style_copy(&duplicate, style)
+                    {
+                        editor.cue_tools.managed_style = Some(new);
+                        editor.note_change(cx);
+                    }
+                },
+            ))
+            .item(menu_item(
+                &target,
+                "Copy to clipboard",
+                move |editor, _, cx| {
+                    if let Some(style) = editor.document.project.styles.get(&copy)
+                        && let Ok(json) = serde_json::to_string(&(
+                            &copy,
+                            editor.document.project.portable_style(style),
+                        ))
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(json));
+                        editor.status("Style copied", cx);
+                    }
+                },
+            ))
+            .separator()
+            .item(menu_item(
+                &target,
+                "Delete style and keep cue appearance",
+                move |editor, _, cx| {
+                    if editor.document.project.remove_style(&delete) {
+                        editor.cue_tools.managed_style = None;
+                        editor.note_change(cx);
+                    }
+                },
+            ))
+        })
+    }
+
     fn library_controls(&self, current: Option<String>, cx: &mut Context<Self>) -> Div {
-        let p = palette(cx);
-        let mut row = super::value_field::row();
+        let mut row = super::value_field::row().flex_wrap();
         if let Some(name) = current {
             row = row.child(
-                button(
-                    "save-library",
-                    "Save to library",
-                    false,
-                    cx.listener(move |editor, _, _, cx| {
+                form_button("save-library", "device-floppy", "Save to library")
+                    .on_click(cx.listener(move |editor, _, _, cx| {
                         let project = &editor.document.project;
                         if let Some(style) = project.styles.get(&name) {
                             let style = project.portable_style(style);
@@ -620,10 +674,8 @@ impl Editor {
                                 s.library.insert(name.clone(), style);
                             });
                         }
-                    }),
-                    cx,
-                )
-                .tooltip("Save or replace this style for other projects"),
+                    }))
+                    .tooltip("Save or replace this style for other projects"),
             );
         }
         let library = &cx.global::<super::settings::Settings>().library;
@@ -636,37 +688,35 @@ impl Editor {
                 } else {
                     ("load-style", "Load…")
                 };
-                row = row.child(
-                    button_base(id, false, p, p.text, cx)
-                        .child(button_label(label, p.text))
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for name in &names {
-                                let key = name.clone();
-                                menu = menu.item(menu_item(
-                                    &editor,
-                                    name.clone(),
-                                    move |editor, _, cx| {
-                                        if remove {
-                                            editor.update_preferences(cx, |s| {
-                                                s.library.remove(&key);
-                                            });
-                                        } else if let Some(style) = cx
-                                            .global::<super::settings::Settings>()
-                                            .library
-                                            .get(&key)
-                                            .cloned()
-                                            && let Some(name) =
-                                                editor.document.project.import_style(&key, style)
-                                        {
-                                            editor.cue_tools.managed_style = Some(name);
-                                            editor.note_change(cx);
-                                        }
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                );
+                row = row.child(form_button(id, "chevron-down", label).dropdown_menu(
+                    move |mut menu, _, _| {
+                        for name in &names {
+                            let key = name.clone();
+                            menu = menu.item(menu_item(
+                                &editor,
+                                name.clone(),
+                                move |editor, _, cx| {
+                                    if remove {
+                                        editor.update_preferences(cx, |s| {
+                                            s.library.remove(&key);
+                                        });
+                                    } else if let Some(style) = cx
+                                        .global::<super::settings::Settings>()
+                                        .library
+                                        .get(&key)
+                                        .cloned()
+                                        && let Some(name) =
+                                            editor.document.project.import_style(&key, style)
+                                    {
+                                        editor.cue_tools.managed_style = Some(name);
+                                        editor.note_change(cx);
+                                    }
+                                },
+                            ));
+                        }
+                        menu
+                    },
+                ));
             }
         }
         row
@@ -675,10 +725,8 @@ impl Editor {
     fn style_reset_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         use crate::model::track_tools::StyleField::*;
         let editor = cx.entity().downgrade();
-        let p = palette(cx);
-        button_base("reset-one-field", false, p, p.text, cx)
-            .child(button_label("Reset one style field…", p.text))
-            .dropdown_menu(move |mut menu, _, _| {
+        form_button("reset-one-field", "chevron-down", "By field").dropdown_menu(
+            move |mut menu, _, _| {
                 for (field, label) in [
                     (Font, "Font"),
                     (Bold, "Bold"),
@@ -697,58 +745,70 @@ impl Editor {
                     }));
                 }
                 menu
-            })
+            },
+        )
     }
 
-    fn style_name_row(
-        &self,
-        current: Option<String>,
-        managing: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
+    fn style_name_row(&self, current: Option<String>, cx: &Context<Self>) -> Div {
+        let rename = current.is_some();
+        super::value_field::row()
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
+                    .flex_1()
                     .child(Input::new(&self.cue_tools.style_name).small()),
             )
-            .when(!managing, |row| {
-                row.child(button(
-                    "create-style",
-                    "Create",
-                    false,
-                    cx.listener(|editor, _, window, cx| {
-                        let name = editor.cue_tools.style_name.read(cx).value();
-                        if editor.document.project.styles.contains_key(name.trim()) {
-                            editor.report("That name is taken. Select the style to update it.", cx);
+            .child(
+                form_button(
+                    "save-style-name",
+                    "check",
+                    if rename { "Rename" } else { "Create" },
+                )
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    let name = editor.cue_tools.style_name.read(cx).value();
+                    let name = name.trim();
+                    if name.is_empty() {
+                        editor.report("Enter a style name", cx);
+                        return;
+                    }
+                    if current.as_deref() == Some(name) {
+                        editor.status("Style name unchanged", cx);
+                        return;
+                    }
+                    if editor.document.project.styles.contains_key(name) {
+                        editor.report("That style name is taken", cx);
+                        return;
+                    }
+                    if let Some(old) = &current {
+                        if !editor.document.project.rename_style(old, name) {
+                            editor.report(
+                                "Avoid commas, braces, backslashes and control characters",
+                                cx,
+                            );
                             return;
                         }
-                        editor.save_current_style(&name, window, cx);
-                    }),
-                    cx,
-                ))
-            })
-            .when_some(current, |row, old| {
-                row.child(button(
-                    "rename-style",
-                    "Rename",
-                    false,
-                    cx.listener(move |editor, _, window, cx| {
-                        let name = editor.cue_tools.style_name.read(cx).value();
-                        if editor.document.project.rename_style(&old, &name) {
-                            editor.cue_tools.managed_style = Some(name.trim().to_owned());
-                            editor.note_change(cx);
-                            editor.focus.focus(window);
-                        } else {
-                            editor.report("Choose an unused name without commas, braces, backslashes or control characters", cx);
+                        editor.cue_tools.managed_style = Some(name.to_owned());
+                        editor.note_change(cx);
+                    } else {
+                        editor.save_current_style(name, window, cx);
+                        if !editor.document.project.styles.contains_key(name) {
+                            return;
                         }
-                    }),
-                    cx,
-                ))
+                        editor.cue_tools.creating_for = None;
+                    }
+                    editor.focus.focus(window);
+                })),
+            )
+            .when(!rename, |row| {
+                row.child(
+                    form_button("cancel-new-style", "x", "Cancel").on_click(cx.listener(
+                        |editor, _, window, cx| {
+                            editor.cue_tools.creating_for = None;
+                            editor.focus.focus(window);
+                            cx.notify();
+                        },
+                    )),
+                )
             })
     }
 

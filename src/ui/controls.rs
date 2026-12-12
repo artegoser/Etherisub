@@ -72,3 +72,13 @@ pub(super) fn button_base(
             .active(rgb(p.selected_hover()).into()),
     )
 }
+
+/// Outlined actions for forms, where a transparent toolbar button reads as a label.
+pub(super) fn form_button(id: &'static str, glyph: &str, label: &'static str) -> Button {
+    Button::new(id)
+        .small()
+        .outline()
+        .icon(icon(glyph))
+        .label(label)
+        .h(px(28.))
+}

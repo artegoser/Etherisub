@@ -240,6 +240,16 @@ impl WheelScroll {
         view: EntityId,
         on_scroll: impl Fn(&mut App) + 'static,
     ) -> impl IntoElement {
+        self.scrollable_except(handle, view, on_scroll, None)
+    }
+
+    pub fn scrollable_except(
+        &self,
+        handle: ScrollHandle,
+        view: EntityId,
+        on_scroll: impl Fn(&mut App) + 'static,
+        nested: Option<ScrollHandle>,
+    ) -> impl IntoElement {
         let wheel = self.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -252,6 +262,12 @@ impl WheelScroll {
                 });
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                        return;
+                    }
+                    if nested.as_ref().is_some_and(|inner| {
+                        inner.max_offset().height > px(0.)
+                            && inner.bounds().contains(&event.position)
+                    }) {
                         return;
                     }
                     if handle.max_offset().height > px(0.0) {
