@@ -36,6 +36,7 @@ install -m 755 "$loader" "$dist/lib/loader"
 install -m 755 scripts/etherisub-launcher "$dist/Etherisub"
 install -m 644 LICENSE "$dist/LICENSE"
 install -m 644 assets/tabler/LICENSE "$dist/LICENSE-Tabler"
+install -m 644 crates/track-sync/model/LICENSE "$dist/LICENSE-Subaligner"
 tar -xOf "$archive" "ffmpeg-$version/COPYING.LGPLv2.1" > "$dist/LICENSE-FFmpeg"
 printf 'Portable desktop application at %s\n' "$dist/Etherisub"
 tar -C "$PWD/target/dist" -czf "$PWD/target/dist/Etherisub-linux-$(uname -m).tar.gz" Etherisub

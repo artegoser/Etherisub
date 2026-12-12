@@ -35,6 +35,7 @@ fi
 install -m 755 "$libass_dir/libass.9.dylib" "$macos/lib/libass.9.dylib"
 install -m 644 LICENSE "$resources/LICENSE"
 install -m 644 assets/tabler/LICENSE "$resources/LICENSE-Tabler"
+install -m 644 crates/track-sync/model/LICENSE "$resources/LICENSE-Subaligner"
 tar -xOf "$archive" "ffmpeg-$version/COPYING.LGPLv2.1" > "$resources/LICENSE-FFmpeg"
 
 iconset="$work/Etherisub.iconset"

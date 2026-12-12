@@ -70,6 +70,7 @@ Copy-Item 'target/release/etherisub.exe' $bundle
 Copy-Item (Join-Path $bin '*.dll') $bundle
 Copy-Item LICENSE $bundle
 Copy-Item 'assets/tabler/LICENSE' (Join-Path $bundle 'LICENSE-Tabler')
+Copy-Item 'crates/track-sync/model/LICENSE' (Join-Path $bundle 'LICENSE-Subaligner')
 $notices = New-Item (Join-Path $bundle 'Licenses') -ItemType Directory -Force
 Get-ChildItem (Join-Path $env:FFMPEG_DIR 'share') -Directory | ForEach-Object {
     $copyright = Join-Path $_.FullName 'copyright'
@@ -90,7 +91,9 @@ if (-not (Get-ChildItem $bundle -Filter '*ass*.dll')) { throw 'The package is mi
 $env:Path = $originalPath
 & (Join-Path $bundle 'etherisub.exe') --version
 
-$appVersion = (cargo "+$toolchain" metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
+$metadata = cargo "+$toolchain" metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+$appVersion = ($metadata.packages | Where-Object name -eq 'etherisub').version
+if (-not $appVersion) { throw 'Missing Etherisub package version.' }
 $targetOs = if ($Architecture -eq 'x64') { 'x64os' } else { 'arm64' }
 $installerName = "Etherisub-windows-$Architecture-setup"
 & (Join-Path $compilerDir 'ISCC.exe') "/DAppVersion=$appVersion" "/DTargetOs=$targetOs" `
