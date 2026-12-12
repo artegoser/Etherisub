@@ -11,9 +11,14 @@ use std::{
 pub(super) struct Report {
     pub groups: Vec<(u64, usize)>,
     issues: BTreeMap<&'static str, Vec<u64>>,
+    reasons: BTreeMap<(u64, &'static str), String>,
 }
 
 impl Report {
+    pub fn explain(&mut self, id: u64, message: &'static str, reason: String) {
+        self.reasons.insert((id, message), reason);
+    }
+
     pub fn issue(&mut self, id: u64, message: &'static str) {
         self.issues.entry(message).or_default().push(id);
     }
@@ -90,21 +95,14 @@ impl PreparedExport {
                     }
                 }
             }
-            let cues = project
-                .cues
-                .iter()
-                .map(|cue| (cue.id, cue))
-                .collect::<BTreeMap<_, _>>();
             for &warning in &warnings {
                 if let Some(ids) = report.issues.get(warning) {
                     for &id in ids {
-                        let reason = if warning.starts_with("ASS animation was sampled") {
-                            cues.get(&id)
-                                .map(|cue| super::ass::sampling_reason(cue))
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
+                        let reason = report
+                            .reasons
+                            .get(&(id, warning))
+                            .map(|s| format!(" · {s}"))
+                            .unwrap_or_default();
                         details.push(Diagnostic {
                             message: format!("#{id} · {warning}{reason}"),
                             cue: Some(id),
@@ -148,6 +146,34 @@ mod tests {
     use super::*;
     use crate::model::{Property, Value};
     #[test]
+    fn sampling_reports_only_the_rejected_track() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut p = Project::default();
+        p.add(0., 1., "A");
+        for (property, start, end) in [(Property::Size, 25., 35.), (Property::X, 0.1, 0.5)] {
+            let t = p.cues[0].track_mut(property);
+            t.set_key(0., Value::Scalar(start));
+            t.set_key(1., Value::Scalar(end));
+        }
+        p.cues[0].track_mut(Property::X).keys[0].curve.hold = true;
+        let pending = PreparedExport::new(&p, &dir.path().join("test.ass"), true)?;
+        let d = pending
+            .details
+            .iter()
+            .find(|d| d.message.contains("sampled"))
+            .unwrap();
+        assert_eq!(d.cue, Some(1));
+        assert!(
+            d.message
+                .ends_with(&format!("{} (hold interpolation)", Property::X.label())),
+            "{}",
+            d.message
+        );
+        assert!(!d.message.contains(Property::Size.label()));
+        Ok(())
+    }
+
+    #[test]
     fn reviewing_an_export_reports_actual_events_and_cancel_keeps_destination() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut p = Project::default();
@@ -160,6 +186,12 @@ mod tests {
         std::fs::write(&path, "previous")?;
         let pending = PreparedExport::new(&p, &path, true)?;
         assert!(pending.summary.contains("2 output events"));
+        assert!(
+            !pending
+                .details
+                .iter()
+                .any(|d| d.message.contains("sampled"))
+        );
         let comparison = pending
             .comparison
             .as_ref()

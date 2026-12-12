@@ -177,10 +177,7 @@ fn millis(time: f64) -> u64 {
 }
 
 pub(super) fn inline_supported(track: &Track) -> bool {
-    !track.has_channels()
-        && track.keys.windows(2).all(|pair| {
-            power(&pair[0], &pair[1]).is_some() && interval(&pair[0], &pair[1]).is_some()
-        })
+    inline_problem(track).is_none()
 }
 
 pub(super) fn write_inline(property: Property, track: &Track, out: &mut String) {
@@ -279,28 +276,56 @@ pub(super) fn simplified(cue: &Cue) -> Option<Cue> {
     Some(result)
 }
 
-pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
+fn inline_problem(track: &Track) -> Option<&'static str> {
+    if track.has_channels() {
+        return Some("independent channel timing");
+    }
+    for pair in track.keys.windows(2) {
+        if interval(&pair[0], &pair[1]).is_none() {
+            return Some("keys coincide at millisecond precision");
+        }
+        if power(&pair[0], &pair[1]).is_none() {
+            return Some(if pair[0].curve.hold {
+                "hold interpolation"
+            } else {
+                "custom interpolation"
+            });
+        }
+    }
+    None
+}
+
+pub(super) fn compile(project: &Project, cue: &Cue) -> Result<Animation, String> {
     use Property::*;
-    if cue.tracks.values().any(Track::has_channels)
-        || cue.ass_event.is_some()
-        || !cue.layout.ass_overrides.is_empty()
-        || cue
-            .tracks
-            .get(&Property::Feather)
-            .is_some_and(|t| t.keys.len() > 1)
-        || cue.paths().any(|shape| shape.keys.len() > 1)
-        || cue
-            .layout
-            .formatting
-            .iter()
-            .flat_map(|block| &block.changes)
-            .any(|change| match change {
-                Change::Animated { track, .. } => !inline_supported(track),
-                Change::ResetStyle(_) => true,
-                _ => false,
-            })
+    if cue.ass_event.is_some() || !cue.layout.ass_overrides.is_empty() {
+        return Err("source overrides".into());
+    }
+    if cue
+        .shape
+        .as_ref()
+        .is_some_and(|s| s.geometry.keys.len() > 1)
     {
-        return None;
+        return Err("animated drawing geometry".into());
+    }
+    for block in &cue.layout.formatting {
+        for change in &block.changes {
+            let problem = match change {
+                Change::Animated { property, track } => {
+                    inline_problem(track).map(|why| format!("{} ({why})", property.label()))
+                }
+                Change::ResetStyle(_) => Some("style reset".into()),
+                Change::Graphic(shape) if shape.geometry.keys.len() > 1 => {
+                    Some("animated drawing geometry".into())
+                }
+                Change::Mask(mask) if mask.geometry.keys.len() > 1 => {
+                    Some("animated mask geometry".into())
+                }
+                _ => None,
+            };
+            if let Some(problem) = problem {
+                return Err(format!("inline {problem} at offset {}", block.character));
+            }
+        }
     }
     let duration = cue.end - cue.start;
     let mut result = Animation::default();
@@ -308,8 +333,15 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     let mut clip = None;
     let mut targets = BTreeMap::<([u64; 2], u8, u8), Vec<Change>>::new();
     for (&property, track) in &cue.tracks {
+        let reject = |why: &str| format!("{} ({why})", property.label());
+        if track.has_channels() {
+            return Err(reject("independent channel timing"));
+        }
         if track.keys.len() < 2 {
             continue;
+        }
+        if property == Feather {
+            return Err(reject("animated feather"));
         }
         if track.keys.iter().any(|key| {
             (key.at > duration + 1e-8
@@ -319,13 +351,21 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                 ))
                 || matches!(key.value, Value::Scalar(v) if property.clamp(v) != v)
         }) {
-            return None;
+            return Err(reject("key outside the cue or property range"));
         }
         for pair in track.keys.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
+            let times =
+                || interval(a, b).ok_or_else(|| reject("keys coincide at millisecond precision"));
             let Some(exponent) = power(a, b) else {
-                let first = quadratic_target(property, a, b)?;
-                let times = interval(a, b)?;
+                let first = quadratic_target(property, a, b).ok_or_else(|| {
+                    reject(if a.curve.hold {
+                        "hold interpolation"
+                    } else {
+                        "custom interpolation"
+                    })
+                })?;
+                let times = times()?;
                 for (order, value) in [(0, first), (1, b.value)] {
                     targets
                         .entry((times, 1, order))
@@ -335,33 +375,47 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                 continue;
             };
             if exponent != 1 && matches!(property, X | Y | Opacity) {
-                return None;
+                return Err(reject("nonlinear interpolation"));
             }
             if a.value == b.value {
                 continue;
             }
-            let times = interval(a, b)?;
+            let times = times()?;
             match property {
                 X | Y => {
-                    if automatic_placement(cue) || movement.is_some_and(|prior| prior != times) {
-                        return None;
+                    if automatic_placement(cue) {
+                        return Err(reject("automatic placement"));
                     }
-                    movement = Some(times);
+                    if let Some((prior, other)) = movement
+                        && prior != times
+                    {
+                        return Err(reject(&format!(
+                            "motion interval conflicts with {}",
+                            Property::label(other)
+                        )));
+                    }
+                    movement = Some((times, property));
                 }
                 Opacity => {}
-                Width | OriginX | OriginY => return None,
+                Width | OriginX | OriginY => return Err(reject("cannot be transformed in ASS")),
                 ClipLeft | ClipTop | ClipRight | ClipBottom => {
-                    if super::drawing::clip_inverse(cue).is_some()
-                        || clip.is_some_and(|prior| prior != (times, exponent))
-                    {
-                        return None;
+                    if super::drawing::clip_inverse(cue).is_some() {
+                        return Err(reject("vector mask overrides the rectangle"));
                     }
-                    clip = Some((times, exponent));
+                    if let Some((prior, other)) = clip
+                        && prior != (times, exponent)
+                    {
+                        return Err(reject(&format!(
+                            "clip timing conflicts with {}",
+                            Property::label(other)
+                        )));
+                    }
+                    clip = Some(((times, exponent), property));
                 }
                 Outline
                     if cue.tracks.contains_key(&OutlineX) || cue.tracks.contains_key(&OutlineY) =>
                 {
-                    return None;
+                    return Err(reject("conflicts with separate outline axes"));
                 }
                 _ => {
                     let mut target = b.value;
@@ -374,7 +428,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
                             .get(&Opacity)
                             .is_some_and(|track| track.keys.len() > 1)
                         {
-                            return None;
+                            return Err(reject("combined with animated opacity"));
                         }
                         target = Value::Scalar(target.scalar() * cue.sample(Opacity, cue.start));
                     }
@@ -389,11 +443,13 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
             }
         }
         if property == Opacity {
-            result.tags.push_str(&fade(track, duration)?);
+            result.tags.push_str(
+                &fade(track, duration).ok_or_else(|| reject("unsupported fade sequence"))?,
+            );
             result.fade = true;
         }
     }
-    if let Some([a, b]) = movement {
+    if let Some(([a, b], _)) = movement {
         let canvas = project.canvas_size().map(f64::from);
         let [x, y] = cue.canvas_position(cue.start, canvas);
         let [u, v] = cue.canvas_position(cue.end, canvas);
@@ -404,7 +460,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
         };
         result.position = Some(code);
     }
-    if let Some(times) = clip {
+    if let Some((times, _)) = clip {
         let [width, height] = project.canvas_size().map(f64::from);
         let edge = |property, length: f64| (cue.sample(property, cue.end) * length).round();
         targets
@@ -427,7 +483,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
         }
         result.tags.push(')');
     }
-    Some(result)
+    Ok(result)
 }
 
 /// Cut only at changes of motion or rectangular clipping. Other linear
@@ -789,7 +845,7 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\move(70,80,170,180)\fs30\t(0
     fn custom_curves_and_independent_position_intervals_keep_frame_sampling() {
         let mut project = animated();
         project.cues[0].track_mut(Property::Y).keys[0].at = 0.5;
-        assert!(compile(&project, &project.cues[0]).is_none());
+        assert!(compile(&project, &project.cues[0]).is_err());
         let track = project.cues[0].track_mut(Property::Y);
         track.keys[0].at = 0.25;
         track.keys[0].curve.tangents = Some([0.1, -0.2]);

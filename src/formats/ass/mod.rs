@@ -833,12 +833,17 @@ pub(super) fn encode_mapped(
                 );
             }
         }
-        record_cue(
+        let sampling = record_cue(
             out,
             &mut report.as_deref_mut().map(|r| &mut r.groups),
             cue.id,
             |out| encode_cue(project, cue, out, mode, &mut issues, fallback_styles),
         )?;
+        if let Some(sampling) = sampling
+            && let Some(report) = &mut report
+        {
+            report.explain(cue.id, sampling.message, sampling.reason);
+        }
         for issue in issues.drain(..) {
             if let Some(report) = &mut report {
                 report.issue(cue.id, issue);
@@ -962,21 +967,21 @@ impl<W: Write> Write for EventWriter<'_, W> {
     }
 }
 
-fn record_cue<W: Write>(
+fn record_cue<W: Write, T>(
     out: &mut W,
     groups: &mut Option<&mut Vec<(u64, usize)>>,
     id: u64,
-    write: impl FnOnce(&mut EventWriter<'_, W>) -> Result<()>,
-) -> Result<()> {
+    write: impl FnOnce(&mut EventWriter<'_, W>) -> Result<T>,
+) -> Result<T> {
     let mut writer = EventWriter {
         out,
         count: groups.is_some().then_some(0),
     };
-    write(&mut writer)?;
+    let result = write(&mut writer)?;
     if let Some(groups) = groups {
         groups.push((id, writer.count.unwrap_or_default()));
     }
-    Ok(())
+    Ok(result)
 }
 
 fn write_editor_styles(out: &mut impl Write, names: [&str; 2]) -> Result<()> {
@@ -1356,45 +1361,9 @@ fn sample_interval(project: &Project, at: u64, end: u64) -> (f64, u64) {
     )
 }
 
-pub(super) fn sampling_reason(cue: &Cue) -> String {
-    let mut reasons = Vec::new();
-    if cue.paths().any(|path| path.keys.len() > 1) {
-        reasons.push("animated vector geometry".to_owned());
-    }
-    for (&property, track) in &cue.tracks {
-        if track.keys.len() < 2 {
-            continue;
-        }
-        let why = if track.has_channels() {
-            "independent channel timing"
-        } else if property == Property::Feather {
-            "animated feather"
-        } else if track.keys.iter().any(|k| k.curve.hold) {
-            "hold interpolation"
-        } else if !animation::inline_supported(track) {
-            "custom interpolation"
-        } else if matches!(property, Property::X | Property::Y) {
-            "motion interval"
-        } else {
-            "combined transform"
-        };
-        reasons.push(format!("{} ({why})", property.label()));
-    }
-    for change in cue.layout.formatting.iter().flat_map(|b| &b.changes) {
-        if let Change::Animated { property, track } = change
-            && !animation::inline_supported(track)
-        {
-            reasons.push(format!(
-                "inline {} (custom interpolation)",
-                property.label()
-            ));
-        }
-    }
-    if reasons.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", reasons.join(", "))
-    }
+struct Sampling {
+    message: &'static str,
+    reason: String,
 }
 
 fn encode_cue(
@@ -1404,7 +1373,7 @@ fn encode_cue(
     mode: Mode,
     warnings: &mut Vec<&'static str>,
     fallback_styles: [&str; 2],
-) -> Result<()> {
+) -> Result<Option<Sampling>> {
     let preview = mode == Mode::Preview;
     let ssa = mode == Mode::Ssa;
     let simplified = (!preview).then(|| animation::simplified(cue)).flatten();
@@ -1419,17 +1388,36 @@ fn encode_cue(
                     .as_ref()
                     .is_none_or(|event| !event.uses_native_track(*property, track))
         });
-    let animation = animated.then(|| animation::compile(project, cue)).flatten();
-    let dynamic = !preview && animated && animation.is_none();
-    if dynamic && let Some(times) = animation::linear_segments(cue) {
-        let mut segment = cue.clone();
-        for pair in times.windows(2) {
-            animation::rebase_segment(&mut segment, cue, pair[0], pair[1]);
-            encode_cue(project, &segment, out, mode, warnings, fallback_styles)?;
+    let mut sampling = None;
+    let animation = if !animated {
+        animation::Animation::default()
+    } else {
+        match animation::compile(project, cue) {
+            Ok(animation) => animation,
+            Err(_) if preview => animation::Animation::default(),
+            Err(reason) => {
+                if let Some(times) = animation::linear_segments(cue) {
+                    let mut segment = cue.clone();
+                    for pair in times.windows(2) {
+                        animation::rebase_segment(&mut segment, cue, pair[0], pair[1]);
+                        let result =
+                            encode_cue(project, &segment, out, mode, warnings, fallback_styles)?;
+                        sampling = sampling.or(result);
+                    }
+                    return Ok(sampling);
+                }
+                let message = if project.frames.starts().is_empty() {
+                    "ASS animation was sampled at the project frame rate"
+                } else {
+                    "ASS animation was sampled at video presentation times"
+                };
+                note(warnings, message);
+                sampling = Some(Sampling { message, reason });
+                animation::Animation::default()
+            }
         }
-        return Ok(());
-    }
-    let animation = animation.unwrap_or_default();
+    };
+    let dynamic = sampling.is_some();
     // The preview snapshot has already filtered exact cue times.
     let start = event_centiseconds(cue.start, preview, true) as u64;
     let end = (event_centiseconds(cue.end, preview, false) as u64).max(start.saturating_add(1));
@@ -1506,14 +1494,6 @@ fn encode_cue(
         })
     };
     if dynamic {
-        note(
-            warnings,
-            if project.frames.starts().is_empty() {
-                "ASS animation was sampled at the project frame rate"
-            } else {
-                "ASS animation was sampled at video presentation times"
-            },
-        );
         ensure!(
             end - start <= 8_640_000,
             "Animated ASS cue exceeds 24 hours"
@@ -1714,7 +1694,7 @@ fn encode_cue(
     if let Some((from, bodies)) = pending {
         write_events(from, end, &bodies)?;
     }
-    Ok(())
+    Ok(sampling)
 }
 
 fn ass_text(
