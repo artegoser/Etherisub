@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -14,6 +15,8 @@ const VERSION: u16 = 1;
 #[serde(deny_unknown_fields)]
 struct ProjectFile {
     subtitles: ByteBuf,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    placements: BTreeMap<u64, crate::model::Placement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     media: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,9 +28,15 @@ struct ProjectFile {
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
     let mut subtitles = Vec::new();
-    let warnings = super::eths::write(project, &mut subtitles)?;
+    let (project, warnings) = super::native::project(project);
+    super::eths::write(&project, &mut subtitles)?;
     let file = ProjectFile {
         subtitles: ByteBuf::from(subtitles),
+        placements: project
+            .cues
+            .iter()
+            .filter_map(|c| c.original_placement.clone().map(|reset| (c.id, reset)))
+            .collect(),
         media: project.media.clone(),
         playhead: project.playhead,
         fps: project.fps,
@@ -53,7 +62,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         version == VERSION,
         "Unsupported Etherisub project format version {version}"
     );
-    let file: ProjectFile =
+    let mut file: ProjectFile =
         ciborium::from_reader(&mut payload).context("Decode Etherisub project")?;
     ensure!(payload.is_empty(), "Trailing data in Etherisub project");
     let mut project = super::eths::read_at(
@@ -61,6 +70,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         file.canvas.unwrap_or(crate::model::DEFAULT_CANVAS),
     )
     .context("Decode project subtitles")?;
+    for cue in &mut project.cues {
+        if let Some(reset) = file.placements.remove(&cue.id) {
+            cue.original_placement = Some(reset);
+        }
+    }
+    ensure!(file.placements.is_empty(), "Placement for an unknown cue");
     project.media = file.media;
     project.playhead = file.playhead;
     project.fps = file.fps;
@@ -89,6 +104,7 @@ mod tests {
         rendering.scale_outline_and_shadow = Some(false);
         project.add(1.0, 3.0, "Caption");
         project.cues[0].set_value(Property::Size, 1.0, 24.0);
+        project.cues[0].remember_placement();
         let mut bytes = Vec::new();
         write(&project, &mut bytes)?;
 
@@ -107,6 +123,10 @@ mod tests {
         assert_eq!(track.cues[0].sample(Property::Size, 1.0), 48.0);
 
         let restored = read(&bytes)?;
+        assert_eq!(
+            restored.cues[0].original_placement,
+            project.cues[0].original_placement
+        );
         assert_eq!(restored.media, project.media);
         assert_eq!(restored.playhead, project.playhead);
         assert_eq!(restored.fps, project.fps);

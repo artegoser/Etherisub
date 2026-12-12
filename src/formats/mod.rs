@@ -227,12 +227,8 @@ fn is_project_json(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
-pub(crate) fn serialize_project<S: serde::Serializer>(
-    project: &Project,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    let (project, _) = native::project(project);
-    serde::Serialize::serialize(project.with_storage_canvas().as_ref(), serializer)
+pub(crate) fn recovery_project(bytes: &[u8]) -> Result<Project> {
+    ether::read(bytes)
 }
 
 pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {

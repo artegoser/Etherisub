@@ -168,6 +168,16 @@ impl Property {
         )
     }
 
+    /// Editable distances in script pixels. Position tracks already use frame fractions.
+    pub(crate) fn pixel_axis(self) -> Option<usize> {
+        use Property::*;
+        match self {
+            Spacing | OutlineX | ShadowX => Some(0),
+            Size | Outline | OutlineY | ShadowY | Blur | Feather => Some(1),
+            _ => None,
+        }
+    }
+
     pub fn limits(self) -> (f64, f64) {
         match self {
             Self::X
@@ -232,9 +242,20 @@ impl Property {
         ) && !Self::CLIP.contains(&self)
     }
 
+    // Editor drag ranges are conveniences, not limits on a resized document.
+    fn rendered(self, n: f64) -> f64 {
+        match self {
+            Self::Size => n.max(f64::MIN_POSITIVE),
+            Self::Spacing | Self::ShadowX | Self::ShadowY => n,
+            p if p.pixel_axis().is_some() => n.max(0.),
+            _ => self.clamp(n),
+        }
+    }
+
     fn in_bounds(self, value: Value) -> bool {
         self.valid(value)
             && match value {
+                Value::Scalar(n) if self.pixel_axis().is_some() => n == self.rendered(n),
                 Value::Scalar(n) => (self.clamp(n) - n).abs() < 1e-8,
                 Value::Rgb(_) => true,
             }
@@ -841,7 +862,7 @@ impl Cue {
                 return self.sample(fallback, time);
             }
         }
-        property.clamp(self.value(property, time).scalar())
+        property.rendered(self.value(property, time).scalar())
     }
 
     /// Only an explicit key action turns a constant property into an animation.

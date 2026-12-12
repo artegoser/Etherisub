@@ -37,7 +37,10 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
         cues: project
             .cues
             .into_iter()
-            .map(|cue| StoredCue::store(cue, &project.styles))
+            .map(|mut cue| {
+                cue.original_placement = None;
+                StoredCue::store(cue, &project.styles)
+            })
             .collect(),
         layers: project.layers.clone(),
         speakers: project.speakers.clone(),
@@ -144,10 +147,8 @@ mod tests {
         assert_eq!(track.keys[1].at, 2.0);
         close(track.keys[1].value.scalar(), 0.9);
         close(track.keys[0].curve.tangents.unwrap()[0], 0.13);
-        let mut cue = cue.clone();
-        cue.tracks.remove(&Property::X);
-        cue.reset_placement();
-        close(cue.tracks[&Property::X].keys[1].value.scalar(), 0.9);
+        assert!(cue.original_placement.is_none());
+        assert!(!bytes.windows(15).any(|s| s == b"reset_placement"));
         assert!(read(&bytes[..bytes.len() - 1]).is_err());
         bytes.push(0);
         assert!(
@@ -337,6 +338,33 @@ mod tests {
                 12. * 1080. / 1920.,
             );
             close(p.cues[1].sample(Property::OutlineY, 2.), 1920. / 360.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn valid_pixel_values_can_exceed_editor_ranges_after_conversion() -> Result<()> {
+        for (size, property, value) in [
+            ([1280, 720], Property::Blur, 150.),
+            ([3840, 2160], Property::Size, 1.),
+            ([640, 360], Property::ShadowX, 200.),
+        ] {
+            let mut project = Project::default();
+            project.fit_video_canvas(size);
+            project.add(0., 2., "A");
+            project.cues[0].set_value(property, 0., value);
+            project.save_style(1, "Test", 0.);
+            let mut bytes = Vec::new();
+            write(&project, &mut bytes)?;
+            let mut p = read(&bytes)?;
+            let axis = property.pixel_axis().unwrap();
+            close(
+                p.cues[0].sample(property, 0.),
+                value * f64::from(p.canvas_size()[axis]) / f64::from(size[axis]),
+            );
+            p.fit_video_canvas(size);
+            close(p.cues[0].sample(property, 0.), value);
+            p.validate()?;
         }
         Ok(())
     }

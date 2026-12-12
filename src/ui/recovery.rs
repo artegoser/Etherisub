@@ -13,11 +13,15 @@ use crate::model::Project;
 
 use super::{Editor, button, settings, theme::palette, unsaved};
 
-const CHECKPOINT: &str = "project.json";
+const CHECKPOINT: &str = "project.cbor";
 
 #[derive(Serialize, Deserialize)]
+struct Checkpoint {
+    project: serde_bytes::ByteBuf,
+    source: Option<PathBuf>,
+}
+
 struct Draft {
-    #[serde(serialize_with = "crate::formats::serialize_project")]
     project: Project,
     source: Option<PathBuf>,
 }
@@ -148,9 +152,14 @@ impl Store {
                 .open(directory.join("lock"))
                 .ok()?;
             lock.try_lock().ok()?;
-            let draft: Draft =
-                serde_json::from_reader(File::open(directory.join(CHECKPOINT)).ok()?).ok()?;
-            draft.project.validate().ok()?;
+            let checkpoint: Checkpoint = ciborium::from_reader(std::io::BufReader::new(
+                File::open(directory.join(CHECKPOINT)).ok()?,
+            ))
+            .ok()?;
+            let draft = Draft {
+                project: crate::formats::recovery_project(&checkpoint.project).ok()?,
+                source: checkpoint.source,
+            };
             Some(Pending {
                 lock,
                 directory,
@@ -169,7 +178,17 @@ impl Store {
         }
         let directory = self.session.as_ref().unwrap().dir.path();
         let mut file = NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut file, draft)?;
+        let mut project = Vec::new();
+        crate::formats::encode(
+            &draft.project,
+            crate::formats::Format::Project,
+            &mut project,
+        )?;
+        let checkpoint = Checkpoint {
+            project: project.into(),
+            source: draft.source.clone(),
+        };
+        ciborium::into_writer(&checkpoint, &mut file)?;
         file.as_file().sync_all()?;
         file.persist(directory.join(CHECKPOINT))?;
         Ok(())
