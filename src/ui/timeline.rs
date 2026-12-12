@@ -36,6 +36,7 @@ const KEY_LANE: f32 = 18.0;
 const CUE_RANGE_HOLD: Duration = Duration::from_millis(200);
 const CLIP_SNAP_DISTANCE: f64 = 14.0;
 const DETAIL_PIXELS_PER_SECOND: f64 = 10.0;
+const MIN_CLIP_WIDTH: Pixels = px(2.0);
 const MIN_EDITABLE_CLIP_WIDTH: Pixels = px(30.0);
 
 pub(super) fn gutter_controls() -> Div {
@@ -249,18 +250,15 @@ impl Axis {
         !self.shows_cue_overview() && right - left >= MIN_EDITABLE_CLIP_WIDTH
     }
 
-    fn overview_column_duration(self) -> f64 {
-        4.0 * self.view.span / self.width()
-    }
-
     pub(super) fn cue_paint_view(self) -> View {
         if !self.shows_cue_overview() {
             return self.view;
         }
-        let padding = self.overview_column_duration();
+        // A short mark can still extend into view after its cue has ended.
+        let padding = f64::from(f32::from(MIN_CLIP_WIDTH)) * self.view.span / self.width();
         View {
             start: self.view.start - padding,
-            span: self.view.span + 2.0 * padding,
+            span: self.view.span + padding,
         }
     }
 }
@@ -274,7 +272,7 @@ pub(super) fn paint_cue_overview(
     window: &mut Window,
 ) {
     let mut path = PathBuilder::fill();
-    for (left, right) in cue_columns(axis, intervals) {
+    for (left, right) in overview_spans(axis, intervals) {
         path.move_to(point(left, y));
         path.line_to(point(right, y));
         path.line_to(point(right, y + height));
@@ -286,29 +284,29 @@ pub(super) fn paint_cue_overview(
     }
 }
 
-fn cue_columns(axis: Axis, intervals: impl Iterator<Item = (f64, f64)>) -> Vec<(Pixels, Pixels)> {
-    let mut columns: Vec<(f64, f64)> = Vec::new();
-    let duration = axis.overview_column_duration();
-    // Keep bucket boundaries fixed on the media timeline as the viewport moves.
-    for (a, b) in intervals {
-        let left = (a / duration).floor();
-        let right = (b / duration).ceil().max(left + 1.0);
-        if let Some(previous) = columns.last_mut()
+fn overview_spans(
+    axis: Axis,
+    intervals: impl Iterator<Item = (f64, f64)>,
+) -> Vec<(Pixels, Pixels)> {
+    let mut spans: Vec<(Pixels, Pixels)> = Vec::new();
+    for (start, end) in intervals {
+        // Keep subpixel edges anchored to cue times. Widen tiny marks before
+        // clipping so they slide out of the viewport instead of sticking to it.
+        let left = axis.x(start);
+        let right = axis.x(end).max(left + MIN_CLIP_WIDTH).min(axis.end_x());
+        let left = left.max(axis.start_x());
+        if right <= left {
+            continue;
+        }
+        if let Some(previous) = spans.last_mut()
             && left <= previous.1
         {
             previous.1 = previous.1.max(right);
         } else {
-            columns.push((left, right));
+            spans.push((left, right));
         }
     }
-    columns
-        .into_iter()
-        .filter_map(|(left, right)| {
-            let left = axis.x(left * duration).max(axis.start_x());
-            let right = axis.x(right * duration).min(axis.end_x());
-            (left < right).then_some((left, right))
-        })
-        .collect()
+    spans
 }
 
 #[derive(Clone)]
@@ -374,7 +372,7 @@ fn clip_bounds_at(axis: Axis, clip: &Clip, row: f32) -> Bounds<Pixels> {
     let y = axis.y(3.0 + row * axis.lane);
     Bounds::new(
         point(x, y),
-        size((end - x).max(px(2.0)), px(axis.lane - 3.0)),
+        size((end - x).max(MIN_CLIP_WIDTH), px(axis.lane - 3.0)),
     )
 }
 
@@ -1007,7 +1005,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{
-        Axis, ClipPlacement, GUTTER, Project, View, clips, cue_columns, editable_clip_bounds,
+        Axis, ClipPlacement, GUTTER, Project, View, clips, editable_clip_bounds, overview_spans,
         ruler::{TickScale, visible_frame_ticks},
         selection::clip_hits,
     };
@@ -1385,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn cue_overview_merges_intervals_into_screen_columns() {
+    fn cue_overview_merges_overlaps_and_clips_at_both_edges() {
         let axis = Axis::new(
             View {
                 start: 0.0,
@@ -1398,19 +1396,19 @@ mod tests {
         );
         let intervals = (0..500).map(|i| (f64::from(i) * 2.0, f64::from(i) * 2.0 + 1.0));
         assert_eq!(
-            cue_columns(axis, intervals),
+            overview_spans(axis, intervals),
             vec![(axis.start_x(), axis.end_x())],
         );
         let start = axis.start_x();
         assert_eq!(
-            cue_columns(
+            overview_spans(
                 axis,
                 [(-5.0, 30.0), (200.0, 210.0), (990.0, 1020.0)].into_iter()
             ),
             vec![
-                (start, start + px(4.0)),
-                (start + px(20.0), start + px(24.0)),
-                (start + px(96.0), axis.end_x())
+                (start, start + px(3.0)),
+                (start + px(20.0), start + px(22.0)),
+                (start + px(99.0), axis.end_x())
             ],
         );
     }
@@ -1422,7 +1420,7 @@ mod tests {
             size(px(GUTTER + super::SCROLLBAR + 100.0), px(90.0)),
         );
         let cues = [(240.0, 250.0), (287.0, 295.0), (371.0, 376.0)];
-        for start in [190.0, 205.0, 249.0, 253.0] {
+        for start in [190.0, 205.0, 249.0, 253.0, 259.9] {
             let axis = Axis::new(
                 View {
                     start,
@@ -1432,16 +1430,46 @@ mod tests {
             );
             let paint = axis.cue_paint_view();
             assert_eq!(
-                cue_columns(
+                overview_spans(
                     axis,
                     cues.into_iter()
                         .filter(|&(a, b)| b > paint.start && a < paint.end()),
                 ),
                 vec![
-                    (axis.x(240.0_f64.max(start)), axis.x(320.0)),
-                    (axis.x(360.0), axis.x(400.0)),
+                    (axis.x(240.0_f64.max(start)), axis.x(260.0)),
+                    (axis.x(287.0), axis.x(307.0)),
+                    (axis.x(371.0), axis.x(391.0)),
                 ],
             );
+        }
+    }
+
+    #[test]
+    fn overview_zoom_keeps_the_anchored_edge_and_reveals_gaps_monotonically() {
+        let bounds = Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(GUTTER + super::SCROLLBAR + 1000.), px(90.)),
+        );
+        let anchor = 3652.125;
+        let mut view = View {
+            start: anchor - 95.,
+            span: 200.,
+        };
+        let x = Axis::new(view, bounds).x(anchor);
+        let mut previous_gap = px(0.);
+        for _ in 0..300 {
+            let axis = Axis::new(view, bounds);
+            assert!(axis.shows_cue_overview());
+            let spans = overview_spans(
+                axis,
+                [(anchor, anchor + 1.), (anchor + 1.25, anchor + 2.)].into_iter(),
+            );
+            assert_eq!(spans.len(), 2);
+            assert_eq!(spans[0], (x, axis.x(anchor + 1.)));
+            let gap = spans[1].0 - spans[0].1;
+            assert!(gap >= previous_gap);
+            previous_gap = gap;
+            view.zoom(0.998, anchor);
         }
     }
 }
