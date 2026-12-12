@@ -314,7 +314,7 @@ impl Editor {
                 .collect::<BTreeMap<_, _>>()
         });
         search.replace_task = Some(cx.spawn_in(window, async move |editor, cx| {
-            let mut plan = task.await;
+            let plan = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
                 let search = &mut editor.cue_tools.search;
                 search.replace_task = None;
@@ -325,8 +325,8 @@ impl Editor {
                     return;
                 }
                 let mut count = 0;
-                for cue in &mut editor.document.project.cues {
-                    if let Some(spans) = plan.remove(&cue.id) {
+                for (id, spans) in plan {
+                    if let Some(cue) = editor.document.project.cue_mut(id) {
                         count += spans.len();
                         replace_spans(cue, spans);
                     }

@@ -1,6 +1,7 @@
 mod files;
 mod history;
 pub(super) mod review;
+mod working;
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ use crate::subtitle_tracks::SubtitleFormat;
 
 use super::{Editor, vector_preview};
 use history::History;
+use working::WorkingProject;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Embedded {
@@ -23,7 +25,7 @@ pub(super) struct Embedded {
 
 #[derive(Default)]
 pub(super) struct Document {
-    pub(super) project: Project,
+    pub(super) project: WorkingProject,
     history: History,
     pub(super) path: Option<PathBuf>,
     pub(super) embedded: Option<Embedded>,
@@ -32,13 +34,23 @@ pub(super) struct Document {
 
 impl Document {
     pub(super) fn commit_edit(&mut self) {
-        self.history.record(&self.project);
-        self.refresh_dirty();
+        if let Some(slots) = self.project.take_edits() {
+            self.history.record_slots(&self.project, slots);
+        } else {
+            self.history.record(&self.project);
+        }
+        self.dirty = self.history.committed_dirty();
     }
 
     pub(super) fn record_caption_edit(&mut self, index: usize) {
-        self.dirty = true;
-        self.history.record_caption_edit(&self.project, index);
+        match self.project.take_edits() {
+            Some(slots) if slots.iter().all(|&i| i == index) => {
+                self.history.record_caption_edit(&self.project, index);
+            }
+            Some(slots) => self.history.record_slots(&self.project, slots),
+            None => self.history.record(&self.project),
+        }
+        self.dirty = self.history.committed_dirty();
     }
 
     pub(super) fn finish_caption_edit(&mut self) {
@@ -46,17 +58,14 @@ impl Document {
     }
 
     pub(super) fn restore(&mut self, forward: bool) -> Option<bool> {
-        let mut previous = self.history.restore(&self.project, forward)?;
-        let media_changed = previous.media != self.project.media;
-        if !media_changed {
-            previous.frames = self.project.frames.clone();
-        }
-        self.project = previous;
-        self.refresh_dirty();
+        self.commit_edit();
+        let media_changed = self.history.restore_into(&mut self.project, forward)?;
+        self.dirty = self.history.committed_dirty();
         Some(media_changed)
     }
 
     pub(super) fn reset_history(&mut self, saved: bool) {
+        self.project.take_edits();
         self.history.reset(&self.project, saved);
         self.dirty = !saved;
     }
@@ -67,7 +76,11 @@ impl Document {
     }
 
     pub(super) fn refresh_dirty(&mut self) {
-        self.dirty = self.history.dirty(&self.project);
+        self.dirty = if self.project.has_pending_edits() {
+            self.history.dirty(&self.project)
+        } else {
+            self.history.committed_dirty()
+        };
     }
 
     pub(super) fn subtitles_dirty(&self) -> bool {
@@ -79,20 +92,23 @@ impl Document {
     }
 
     pub(super) fn update_video_info(&mut self, info: &media::Info, update_fps: bool) {
-        self.project.fit_video_canvas([info.width, info.height]);
+        self.project
+            .data
+            .fit_video_canvas([info.width, info.height]);
         if update_fps {
-            self.project.fps = info.fps;
+            self.project.data.fps = info.fps;
         }
         self.history.update_media_info(&self.project, update_fps);
         self.refresh_dirty();
     }
 
     pub(super) fn update_frame_grid(&mut self, frames: FrameGrid) {
-        self.history.update_frame_grid(&mut self.project, frames);
+        self.history
+            .update_frame_grid(&mut self.project.data, frames);
     }
 
     pub(super) fn relink_media(&mut self, source: &Path, path: &Path) {
-        self.project.media = Some(path.to_owned());
+        self.project.data.media = Some(path.to_owned());
         self.history.relink_media(source, path, self.path.is_none());
         if let Some(track) = &mut self.embedded {
             track.path = path.to_owned();

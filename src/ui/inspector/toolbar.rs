@@ -55,8 +55,11 @@ impl Editor {
                         } else if let Some(cue) = this.cue_mut() {
                             let enabled = !*field(cue);
                             let ids = this.selected_cue_ids();
-                            for cue in &mut this.document.project.cues {
-                                if ids.contains(&cue.id) && cue.shape.is_none() {
+                            for &selected in &ids {
+                                let Some(cue) = this.document.project.cue_mut(selected) else {
+                                    continue;
+                                };
+                                if cue.shape.is_none() {
                                     *field(cue) = enabled;
                                     cue.style_overrides.emphasis[style as usize] =
                                         cue.style.is_some();

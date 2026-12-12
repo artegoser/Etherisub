@@ -248,7 +248,7 @@ impl Editor {
                     return;
                 }
                 editor.status(String::new(), cx);
-                if editor.selected != id || editor.document.project != original {
+                if editor.selected != id || *editor.document.project != original {
                     return;
                 }
                 let (font, faces) = match result {
@@ -294,7 +294,7 @@ impl Editor {
             return;
         };
         self.inspector.font.focus.focus(window);
-        if confirmed && self.selected == pending.cue && self.document.project == pending.project {
+        if confirmed && self.selected == pending.cue && *self.document.project == pending.project {
             let embedded = self.document.project.embed_font(pending.font);
             (pending.apply)(self, &pending.family, cx);
             if embedded {

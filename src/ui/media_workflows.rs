@@ -117,7 +117,7 @@ impl Editor {
                         editor.cue_tools.reset(window, cx);
                         editor.document.path = None;
                         editor.timeline_y = px(0.0);
-                        editor.document.project = project;
+                        *editor.document.project = project;
                         editor.ass_preview.borrow_mut().reset(window);
                         editor.cue_list_rows.clear();
                         editor.document.embedded = Some(Embedded {

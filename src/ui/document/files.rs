@@ -35,7 +35,7 @@ impl Editor {
             .to_owned();
         let playhead = project.playhead.take();
         self.color_sample = None;
-        self.document.project = if importing {
+        *self.document.project = if importing {
             let mut project = project;
             project.media = self.document.project.media.clone();
             if let Some(info) = &self.playback.info {
@@ -280,7 +280,7 @@ impl Editor {
                 cx.notify();
                 match result {
                     Ok(_)
-                        if editor.document.project != current
+                        if *editor.document.project != current
                             && editor.document.subtitles_dirty() =>
                     {
                         editor.confirm_unsaved(unsaved::Target::OpenProject(path), window, cx);

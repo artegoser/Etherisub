@@ -177,14 +177,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(edit) = self.cue_list_edit.take() {
-            if !cancel
-                && let Some(cue) = self
-                    .document
-                    .project
-                    .cues
-                    .iter_mut()
-                    .find(|cue| cue.id == edit.id)
-            {
+            if !cancel && let Some(cue) = self.document.project.cue_mut(edit.id) {
                 let value = edit.input.read(cx).value();
                 if cue.text != value.as_ref() {
                     cue.replace_text(&value);

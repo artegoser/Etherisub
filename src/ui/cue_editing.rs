@@ -40,19 +40,11 @@ impl CuePopup {
 
 impl Editor {
     pub(super) fn cue(&self) -> Option<&Cue> {
-        self.document
-            .project
-            .cues
-            .iter()
-            .find(|cue| Some(cue.id) == self.selected)
+        self.document.project.cue(self.selected?)
     }
 
     pub(super) fn cue_mut(&mut self) -> Option<&mut Cue> {
-        self.document
-            .project
-            .cues
-            .iter_mut()
-            .find(|cue| Some(cue.id) == self.selected)
+        self.document.project.cue_mut(self.selected?)
     }
 
     pub(super) fn deselect(&mut self, cx: &mut Context<Self>) {

@@ -268,7 +268,7 @@ impl Editor {
         });
         if self.recovery.writing.is_some()
             || self.recovery.last.as_ref().is_some_and(|last| {
-                last.project == self.document.project && last.source.as_deref() == source
+                last.project == *self.document.project && last.source.as_deref() == source
             })
         {
             return;

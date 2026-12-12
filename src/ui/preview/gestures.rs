@@ -296,13 +296,7 @@ impl Editor {
         let Some(Drag::Rotate(drag)) = self.preview_drag.take() else {
             unreachable!()
         };
-        if let Some(cue) = self
-            .document
-            .project
-            .cues
-            .iter_mut()
-            .find(|cue| cue.id == drag.cue)
-        {
+        if let Some(cue) = self.document.project.cue_mut(drag.cue) {
             if let Some(track) = drag.initial_track {
                 cue.tracks.insert(Property::RotationZ, track);
             } else {
@@ -604,12 +598,7 @@ impl Editor {
         let rotation_time = self.property_edit_time(property);
         if let Some(Drag::Rotate(drag)) = &mut self.preview_drag {
             if let Some(angle) = drag.update(point, window.modifiers().shift)
-                && let Some(cue) = self
-                    .document
-                    .project
-                    .cues
-                    .iter_mut()
-                    .find(|cue| cue.id == drag.cue)
+                && let Some(cue) = self.document.project.cue_mut(drag.cue)
                 && (cue.sample(property, rotation_time) - property.clamp(angle)).abs() > 1e-6
             {
                 cue.set_value(property, rotation_time, angle);
@@ -643,12 +632,11 @@ impl Editor {
         }
         let dx = f64::from(f32::from(delta.x)) / f64::from(f32::from(drag.frame.size.width));
         let dy = f64::from(f32::from(delta.y)) / f64::from(f32::from(drag.frame.size.height));
+        let canvas = self.document.project.canvas_size().map(f64::from);
+        let wrapping = self.document.project.rendering.wrapping;
         let Some(cue) = self
-            .document
-            .project
-            .cues
-            .iter_mut()
-            .find(|cue| Some(cue.id) == self.selected)
+            .selected
+            .and_then(|id| self.document.project.cue_mut(id))
         else {
             return;
         };
@@ -679,23 +667,14 @@ impl Editor {
                     cue.sample(Property::X, x_time) - drag.x,
                     cue.sample(Property::Y, y_time) - drag.y,
                 ];
-                vector_preview::translate_clipping(
-                    cue,
-                    initial,
-                    shift,
-                    [
-                        f64::from(self.document.project.width),
-                        f64::from(self.document.project.height),
-                    ],
-                    time,
-                );
+                vector_preview::translate_clipping(cue, initial, shift, canvas, time);
             }
         } else {
             cue.resize_wrap(
                 width_time,
                 drag.width + 2.0 * dx * f64::from(drag.edge),
                 drag.wrap_center,
-                self.document.project.rendering.wrapping,
+                wrapping,
             );
         }
         self.note_change(cx);

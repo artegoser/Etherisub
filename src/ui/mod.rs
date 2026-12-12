@@ -291,12 +291,7 @@ impl Editor {
                     if let Some(edit) = &editor.inline_edit {
                         let id = edit.id;
                         let value = input.read(cx).value();
-                        if let Some(cue) = editor
-                            .document
-                            .project
-                            .cues
-                            .iter_mut()
-                            .find(|cue| cue.id == id)
+                        if let Some(cue) = editor.document.project.cue_mut(id)
                             && cue.text != value
                         {
                             cue.replace_text(value);

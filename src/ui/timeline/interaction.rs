@@ -121,9 +121,18 @@ impl Editor {
             match drag {
                 TimelineDrag::Scrub(_) => self.seek(self.playback.time, window, cx),
                 TimelineDrag::Marquee(marquee) => self.finish_marquee(marquee, window, cx),
-                TimelineDrag::Group(_) => {
+                TimelineDrag::Group(drag) => {
                     if let Some(project) = scene {
-                        self.document.project = project;
+                        match drag.target {
+                            DragTarget::Keys(_) => self
+                                .document
+                                .project
+                                .apply_timeline_scene(project, self.selected),
+                            DragTarget::Clips(_) => self.document.project.apply_timeline_scene(
+                                project,
+                                self.timeline_selection.clips.iter().copied(),
+                            ),
+                        }
                         if let Some(cue) = self.cue() {
                             self.selected_layer = Some(cue.layer);
                         }

@@ -443,14 +443,7 @@ impl Editor {
             if self.selected == Some(edit.id) {
                 self.selected = None;
             }
-        } else if cancel
-            && let Some(cue) = self
-                .document
-                .project
-                .cues
-                .iter_mut()
-                .find(|cue| cue.id == edit.id)
-        {
+        } else if cancel && let Some(cue) = self.document.project.cue_mut(edit.id) {
             cue.text = edit.initial;
             cue.layout.formatting = edit.formatting;
             cue.layout.soft_breaks = edit.soft_breaks;

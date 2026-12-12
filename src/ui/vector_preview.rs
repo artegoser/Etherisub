@@ -856,12 +856,7 @@ impl Editor {
                         }
                     }
                 }
-                if let Some(cue) = self
-                    .document
-                    .project
-                    .cues
-                    .iter_mut()
-                    .find(|cue| cue.id == next.id)
+                if let Some(cue) = self.document.project.cue_mut(next.id)
                     && *cue != next
                 {
                     *cue = next;
@@ -888,14 +883,7 @@ impl Editor {
         };
         match gesture {
             Gesture::Edit(edit) => {
-                if cancel
-                    && let Some(cue) = self
-                        .document
-                        .project
-                        .cues
-                        .iter_mut()
-                        .find(|cue| cue.id == edit.cue.id)
-                {
+                if cancel && let Some(cue) = self.document.project.cue_mut(edit.cue.id) {
                     *cue = edit.cue;
                 }
                 self.sync_inspector(self.playback.time, true, window, cx);
@@ -950,25 +938,15 @@ impl Editor {
             return;
         }
         if let Some(id) = draft.mask_cue {
-            let Some(cue) = self
-                .document
-                .project
-                .cues
-                .iter_mut()
-                .find(|cue| cue.id == id)
-            else {
+            let [width, height] = self.document.project.canvas_size().map(f64::from);
+            let Some(cue) = self.document.project.cue_mut(id) else {
                 self.choose_preview_tool(Tool::Select, window, cx);
                 return;
             };
             let points: Vec<_> = draft
                 .points
                 .iter()
-                .map(|&[x, y]| {
-                    [
-                        x * f64::from(self.document.project.width),
-                        y * f64::from(self.document.project.height),
-                    ]
-                })
+                .map(|&[x, y]| [x * width, y * height])
                 .collect();
             let path = Geometry::polygon(&points);
             let at = (self.playback.time - cue.start).max(0.);

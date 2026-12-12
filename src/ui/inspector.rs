@@ -219,13 +219,10 @@ impl Inspector {
                     }
                     InputEvent::Change if field == Field::Text => {
                         let value = state.read(cx).value();
-                        if let Some((index, cue)) = editor
-                            .document
-                            .project
-                            .cues
-                            .iter_mut()
-                            .enumerate()
-                            .find(|(_, cue)| editor.selected == Some(cue.id))
+                        if let Some(index) = editor
+                            .selected
+                            .and_then(|id| editor.document.project.index(id))
+                            && let cue = editor.document.project.at_mut(index)
                             && !cue.is_drawing()
                             && cue.text != value.as_str()
                         {
@@ -551,11 +548,11 @@ impl Editor {
             return;
         }
         let ids = self.selected_cue_ids();
-        for cue in &mut self.document.project.cues {
-            if cue.shape.is_some()
-                || !ids.contains(&cue.id)
-                || (selection.is_some() && cue.id != id)
-            {
+        for &selected in &ids {
+            let Some(cue) = self.document.project.cue_mut(selected) else {
+                continue;
+            };
+            if cue.shape.is_some() || (selection.is_some() && cue.id != id) {
                 continue;
             }
             if selection.is_none() && matches!(weight, 400 | 700) {
@@ -599,11 +596,12 @@ impl Editor {
                 return false;
             }
             let local = self.cue().map_or(0., |cue| cue.local(time));
-            for cue in &mut self.document.project.cues {
-                if ids.contains(&cue.id) {
-                    let at = (cue.start + local).min(cue.end);
-                    cue.set(property, at, value);
-                }
+            for &selected in &ids {
+                let Some(cue) = self.document.project.cue_mut(selected) else {
+                    continue;
+                };
+                let at = (cue.start + local).min(cue.end);
+                cue.set(property, at, value);
             }
             self.choose_property(property, cx);
             self.note_change(cx);
@@ -634,8 +632,11 @@ impl Editor {
         if selection.is_none() {
             let ids = self.selected_cue_ids();
             if ids.len() > 1 {
-                for cue in &mut self.document.project.cues {
-                    if ids.contains(&cue.id) && cue.shape.is_none() {
+                for &selected in &ids {
+                    let Some(cue) = self.document.project.cue_mut(selected) else {
+                        continue;
+                    };
+                    if cue.shape.is_none() {
                         cue.style_overrides.font = cue.style.is_some();
                         cue.font = family.to_owned();
                     }

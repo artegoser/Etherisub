@@ -512,13 +512,7 @@ impl Editor {
         if !changed && (event.position.x - origin).abs() < px(4.0) {
             return;
         }
-        if let Some(index) = self
-            .document
-            .project
-            .cues
-            .iter()
-            .position(|cue| cue.id == id)
-        {
+        if let Some(index) = self.document.project.index(id) {
             let cue = &self.document.project.cues[index];
             let time = if self.document.project.frames.starts().is_empty() {
                 let frame = 1.0 / self.document.project.fps;
@@ -540,7 +534,7 @@ impl Editor {
                         .frame_time(self.document.project.frame(cue.start).saturating_add(1)),
                 )
             };
-            let cue = &mut self.document.project.cues[index];
+            let cue = self.document.project.at_mut(index);
             let edge = if left { &mut cue.start } else { &mut cue.end };
             if *edge != time {
                 *edge = time;

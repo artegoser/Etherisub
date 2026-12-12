@@ -1,6 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
+use super::WorkingProject;
 use crate::model::{FrameGrid, Project};
 
 const LIMIT: usize = 100;
@@ -68,6 +69,10 @@ pub struct History {
     undo: VecDeque<Entry>,
     redo: Vec<Entry>,
     caption_edit: Option<u64>,
+    // None means the checkpoint differs outside the cues, or there is no checkpoint.
+    changed_since_save: Option<BTreeSet<usize>>,
+    #[cfg(test)]
+    full_records: usize,
 }
 
 impl Default for History {
@@ -79,6 +84,9 @@ impl Default for History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             caption_edit: None,
+            changed_since_save: Some(BTreeSet::new()),
+            #[cfg(test)]
+            full_records: 0,
         }
     }
 }
@@ -87,15 +95,14 @@ impl History {
     pub fn reset(&mut self, project: &Project, saved: bool) {
         self.present = project.clone();
         self.saved = saved.then(|| project.clone());
+        self.changed_since_save = saved.then(BTreeSet::new);
         self.undo.clear();
         self.redo.clear();
         self.caption_edit = None;
     }
 
-    pub fn record(&mut self, project: &Project) {
-        self.finish_caption_edit();
-        let p = &mut self.present;
-        let same_context = p.version == project.version
+    fn same_context(p: &Project, project: &Project) -> bool {
+        p.version == project.version
             && p.width == project.width
             && p.height == project.height
             && p.canvas_from_video == project.canvas_from_video
@@ -106,24 +113,84 @@ impl History {
             && p.layers == project.layers
             && p.speakers == project.speakers
             && p.styles == project.styles
-            && p.rendering == project.rendering;
-        let slots: Option<Vec<_>> = if same_context && p.cues.len() == project.cues.len() {
-            p.cues
-                .iter()
-                .zip(&project.cues)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b)
-                .map(|(i, (a, b))| (a.id == b.id).then_some(i))
-                .collect()
+            && p.rendering == project.rendering
+            && p.cues.len() == project.cues.len()
+    }
+
+    fn rebuild_checkpoint(&mut self) {
+        self.changed_since_save = self
+            .saved
+            .as_ref()
+            .filter(|saved| Self::same_context(saved, &self.present))
+            .map(|saved| {
+                saved
+                    .cues
+                    .iter()
+                    .zip(&self.present.cues)
+                    .enumerate()
+                    .filter_map(|(i, (a, b))| (a != b).then_some(i))
+                    .collect()
+            });
+    }
+
+    fn update_checkpoint(&mut self, index: usize, project: &Project) {
+        if let (Some(saved), Some(changed)) = (&self.saved, &mut self.changed_since_save) {
+            if saved.cues[index] == project.cues[index] {
+                changed.remove(&index);
+            } else {
+                changed.insert(index);
+            }
+        }
+    }
+
+    pub fn committed_dirty(&self) -> bool {
+        self.changed_since_save
+            .as_ref()
+            .is_none_or(|slots| !slots.is_empty())
+    }
+
+    pub fn record(&mut self, project: &Project) {
+        #[cfg(test)]
+        {
+            self.full_records += 1;
+        }
+        if Self::same_context(&self.present, project) {
+            self.record_slots(project, 0..project.cues.len());
         } else {
-            None
-        };
-        let entry = match slots {
-            Some(slots) if slots.is_empty() => return,
-            Some(slots) => Entry::patch(p, project, slots),
-            None => Entry::full(std::mem::replace(p, project.clone())),
-        };
-        self.undo.push_back(entry);
+            self.record_full(project);
+        }
+    }
+
+    fn record_full(&mut self, project: &Project) {
+        self.finish_caption_edit();
+        let previous = std::mem::replace(&mut self.present, project.clone());
+        self.undo.push_back(Entry::full(previous));
+        self.rebuild_checkpoint();
+        self.commit_edit();
+    }
+
+    pub fn record_slots(&mut self, project: &Project, touched: impl IntoIterator<Item = usize>) {
+        self.finish_caption_edit();
+        let mut slots = Vec::new();
+        for index in touched {
+            let cue = &project.cues[index];
+            let prior = &self.present.cues[index];
+            if prior.id != cue.id {
+                self.record_full(project);
+                return;
+            }
+            if prior != cue {
+                slots.push(index);
+            }
+        }
+        if slots.is_empty() {
+            return;
+        }
+        for &index in &slots {
+            self.update_checkpoint(index, project);
+        }
+        self.undo
+            .push_back(Entry::patch(&mut self.present, project, slots));
         self.commit_edit();
     }
 
@@ -143,6 +210,7 @@ impl History {
                 self.caption_edit = Some(cue.id);
             }
         }
+        self.update_checkpoint(index, project);
     }
 
     pub fn finish_caption_edit(&mut self) {
@@ -180,7 +248,7 @@ impl History {
         {
             state.apply_frame_grid(frames.clone());
         }
-        project.apply_frame_grid(frames)
+        project.apply_frame_grid(frames);
     }
 
     pub fn update_media_info(&mut self, project: &Project, update_fps: bool) {
@@ -201,6 +269,7 @@ impl History {
                 state.fps = project.fps;
             }
         }
+        self.rebuild_checkpoint();
     }
 
     pub fn relink_media(&mut self, source: &Path, destination: &Path, saved: bool) {
@@ -218,6 +287,7 @@ impl History {
                 project.media = Some(destination.to_owned());
             }
         }
+        self.rebuild_checkpoint();
     }
 
     pub fn saved(&mut self, project: &Project) {
@@ -232,6 +302,7 @@ impl History {
             saved.apply_frame_grid(self.present.frames.clone());
         }
         self.saved = Some(saved);
+        self.rebuild_checkpoint();
     }
 
     pub fn dirty(&self, project: &Project) -> bool {
@@ -263,22 +334,147 @@ impl History {
         )
     }
 
-    pub fn restore(&mut self, current: &Project, forward: bool) -> Option<Project> {
-        self.record(current);
-        if forward {
-            let next = self.redo.pop()?;
-            self.undo.push_back(next.swap(&mut self.present));
+    pub fn restore_into(&mut self, current: &mut WorkingProject, forward: bool) -> Option<bool> {
+        let entry = if forward {
+            self.redo.pop()?
         } else {
-            let previous = self.undo.pop_back()?;
-            self.redo.push(previous.swap(&mut self.present));
+            self.undo.pop_back()?
+        };
+        let entry = entry.swap(&mut self.present);
+        let media_changed = current.media != self.present.media;
+        if let Some(slots) = &entry.slots {
+            for &index in slots {
+                current.data.cues[index].clone_from(&self.present.cues[index]);
+                self.update_checkpoint(index, current);
+            }
+        } else {
+            if !media_changed {
+                self.present.frames = current.frames.clone();
+            }
+            current.invalidate_index();
+            current.data.clone_from(&self.present);
+            self.rebuild_checkpoint();
         }
-        Some(self.present.clone())
+        if forward {
+            self.undo.push_back(entry);
+        } else {
+            self.redo.push(entry);
+        }
+        Some(media_changed)
+    }
+
+    #[cfg(test)]
+    fn restore(&mut self, current: &Project, forward: bool) -> Option<Project> {
+        self.record(current);
+        let mut result = WorkingProject::default();
+        result.data = current.clone();
+        self.restore_into(&mut result, forward)?;
+        assert_eq!(self.committed_dirty(), self.dirty(&result));
+        Some(result.data)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_edits_and_restore_only_compare_touched_cues() {
+        let mut doc = super::super::Document::default();
+        for n in 0..512 {
+            doc.project.add(n as f64, n as f64 + 0.75, "Caption");
+        }
+        doc.reset_history(true);
+        let id = doc.project.cues[497].id;
+        let original = doc.project.cue(id).unwrap().clone();
+        for size in [25., 35., 45.] {
+            doc.project
+                .cue_mut(id)
+                .unwrap()
+                .set_value(crate::model::Property::Size, 497., size);
+        }
+        doc.commit_edit();
+        doc.commit_edit();
+        assert_eq!(doc.history.undo.len(), 1);
+        assert_eq!(doc.history.undo[0].slots.as_deref(), Some(&[497][..]));
+        assert!(doc.dirty);
+        let snapshot = doc.project.clone();
+        let other = doc.project.cues[0].id;
+        for selected in [other, id] {
+            doc.project.cue_mut(selected).unwrap().italic = true;
+        }
+        doc.commit_edit();
+        doc.mark_saved(&snapshot);
+        assert!(doc.dirty);
+        assert_eq!(doc.history.undo[1].slots.as_deref(), Some(&[0, 497][..]));
+        assert_eq!(doc.restore(false), Some(false));
+        assert!(!doc.dirty);
+        doc.restore(false).unwrap();
+        assert_eq!(doc.project.cue(id), Some(&original));
+        assert!(doc.dirty);
+        doc.restore(true).unwrap();
+        assert!(!doc.dirty);
+        doc.project
+            .place_cue(id, original.layer, 497.1, 497.7)
+            .unwrap();
+        doc.commit_edit();
+        assert!(doc.dirty);
+        doc.project
+            .place_cue(id, original.layer, original.start, original.end)
+            .unwrap();
+        doc.commit_edit();
+        assert!(!doc.dirty);
+        assert_eq!(doc.history.full_records, 0);
+    }
+
+    #[test]
+    fn timeline_drafts_keep_selection_edits_local_and_layer_changes_structural() {
+        let mut doc = super::super::Document::default();
+        let a = doc.project.add(0., 1., "One");
+        let b = doc.project.add(2., 3., "Two");
+        doc.reset_history(true);
+        let mut draft = doc.project.clone();
+        draft.cues[1]
+            .track_mut(crate::model::Property::X)
+            .set_key(0.5, crate::model::Value::Scalar(0.3));
+        doc.project.apply_timeline_scene(draft, [b]);
+        doc.commit_edit();
+        assert_eq!(doc.history.undo[0].slots.as_deref(), Some(&[1][..]));
+        assert_eq!(doc.history.full_records, 0);
+        let saved = doc.project.clone();
+        let mut draft = saved.clone();
+        draft.place_cue(a, 2, 0., 1.).unwrap();
+        doc.project.apply_timeline_scene(draft.clone(), [a]);
+        doc.commit_edit();
+        assert_eq!(*doc.project, draft);
+        doc.restore(false).unwrap();
+        assert_eq!(*doc.project, saved);
+        doc.restore(false).unwrap();
+        assert!(!doc.dirty);
+    }
+
+    #[test]
+    fn structural_edits_invalidate_pending_slots_and_lookup_indices() {
+        let mut doc = super::super::Document::default();
+        let a = doc.project.add(0., 1., "One");
+        let b = doc.project.add(1., 2., "Two");
+        doc.reset_history(true);
+        doc.project.cue_mut(b).unwrap().bold = true;
+        doc.project.cues.remove(0);
+        doc.project.markers.push(0.25);
+        doc.commit_edit();
+        assert_eq!(doc.project.index(b), Some(0));
+        assert_eq!(doc.project.index(a), None);
+        assert!(doc.dirty);
+        doc.restore(false).unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.project.index(b), Some(1));
+        assert!(!doc.project.cue(b).unwrap().bold);
+        assert!(doc.project.markers.is_empty());
+        doc.restore(true).unwrap();
+        assert!(doc.project.cue(b).unwrap().bold);
+        assert_eq!(doc.project.markers, [0.25]);
+    }
 
     #[test]
     fn undo_and_redo_keep_the_writable_media_copy() {

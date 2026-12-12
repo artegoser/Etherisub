@@ -56,7 +56,7 @@ impl Editor {
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 cx.notify();
-                if editor.document.project != project {
+                if *editor.document.project != project {
                     editor.open_ass_source(window, cx);
                 } else {
                     match source {
@@ -162,7 +162,7 @@ impl Editor {
             project.fit_video_canvas(self.document.project.canvas_size());
         }
         project.apply_frame_grid(self.document.project.frames.clone());
-        self.document.project = project;
+        *self.document.project = project;
         self.close_ass_source(window, cx);
         if let Some(id) = self
             .document

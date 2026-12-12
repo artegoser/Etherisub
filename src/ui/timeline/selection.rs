@@ -167,7 +167,7 @@ pub(super) enum DragTarget {
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct GroupDrag {
-    target: DragTarget,
+    pub(super) target: DragTarget,
     press: Point<Pixels>,
     mouse_time: f64,
     playhead: f64,
