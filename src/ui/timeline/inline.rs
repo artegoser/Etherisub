@@ -25,7 +25,7 @@ pub(super) fn lanes(cue: &Cue) -> impl Iterator<Item = Lane> + '_ {
                     Change::Animated { property, track } if !track.keys.is_empty() => (
                         property.label(),
                         track.keys.iter().map(|k| k.at).collect(),
-                        InspectorTab::Animation,
+                        InspectorTab::Style,
                     ),
                     Change::Graphic(s) if !s.keys.is_empty() => (
                         "Drawing",

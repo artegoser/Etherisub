@@ -42,10 +42,11 @@ impl Editor {
                     .when(!vector, |form| {
                         form.child(self.style_text_input(cue, cx))
                             .when(!self.has_selected_text(), |form| {
-                                form.child(
-                                    section("Shared styles", p)
-                                        .child(self.style_library(Some(cue), cx)),
-                                )
+                                form.children(self.formatting_section(cue, FormatSection::Text, cx))
+                                    .child(
+                                        section("Shared styles", p)
+                                            .child(self.style_library(Some(cue), cx)),
+                                    )
                             })
                             .children(self.animate_selection(cue, cx))
                             .when(self.has_selected_text() && !cue.has_karaoke(), |row| {
@@ -64,7 +65,6 @@ impl Editor {
                     .child(self.margin_controls(cue, cx))
                     .child(self.clipping_controls(cue, cx))
                     .children(self.formatting_section(cue, FormatSection::Layout, cx)),
-                InspectorTab::Animation => self.animation_controls(cue, cx),
             })
         };
         let content = if let Some(fields) = fields {
@@ -124,84 +124,10 @@ impl Editor {
             .child(content)
     }
 
-    fn animation_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
-        use crate::ui::selector::{Choice, Selector};
+    fn path_easing(&self, cue: &Cue, cx: &Context<Self>) -> Option<Div> {
         let id = cue.id;
-        let tracks: Vec<_> = cue
-            .tracks
-            .iter()
-            .filter_map(|(&property, track)| (!track.keys.is_empty()).then_some(property))
-            .collect();
-        let mut add = Selector::new(
-            "animate-property",
-            "Animate property",
-            cx.entity().downgrade(),
-            move |property, editor, window, cx| {
-                let Some(cue) = editor.cue().filter(|cue| cue.id == id) else {
-                    return;
-                };
-                let time = if cue.contains(editor.playback.time) {
-                    editor.playback.time
-                } else {
-                    cue.start
-                };
-                if editor.playback.clock.is_some() {
-                    editor.toggle_play(window, cx);
-                }
-                if time != editor.playback.time {
-                    editor.seek(time, window, cx);
-                }
-                if editor.key_at_frame(property, time).is_none() {
-                    editor.toggle_key_at(property, time, cx);
-                }
-                editor.choose_property(property, cx);
-                editor.focus.focus(window);
-            },
-        )
-        .icon("plus");
-        for (group, properties) in [
-            ("Transform", Property::TRANSFORM),
-            ("Typography", Property::TYPE),
-            ("Appearance", Property::EFFECTS),
-            ("Color", &Property::COLORS),
-            ("Clipping", Property::CLIP),
-        ] {
-            if properties == Property::TYPE && ass_drawing::is_drawing(cue) {
-                continue;
-            }
-            let choices = properties
-                .iter()
-                .filter(|p| !tracks.contains(p))
-                .map(|&p| Choice::new(p, p.label()))
-                .collect();
-            add = add.group(group, choices);
-        }
-        let current = self.property;
         let local = cue.local(self.playback.time);
-        let easing = cue
-            .tracks
-            .get(&current)
-            .filter(|track| track.keys.len() > 1)
-            .map(|track| {
-                let index = self
-                    .key
-                    .unwrap_or_else(|| {
-                        track
-                            .keys
-                            .partition_point(|k| k.at <= local)
-                            .saturating_sub(1)
-                    })
-                    .min(track.keys.len() - 2);
-                crate::ui::formatting::curve_control(
-                    "cue-easing",
-                    track.keys[index].curve,
-                    id,
-                    cx,
-                    move |cue| Some(&mut cue.tracks.get_mut(&current)?.keys.get_mut(index)?.curve),
-                )
-            });
-        let path_easing = cue
-            .shape
+        cue.shape
             .as_ref()
             .filter(|s| s.keys.len() > 1)
             .map(|shape| {
@@ -210,7 +136,7 @@ impl Editor {
                     .partition_point(|k| k.at <= local)
                     .saturating_sub(1)
                     .min(shape.keys.len() - 2);
-                section("Shape path", palette(cx)).child(crate::ui::formatting::curve_control(
+                crate::ui::formatting::curve_control(
                     "path-easing",
                     shape.keys[index].curve,
                     id,
@@ -222,79 +148,7 @@ impl Editor {
                                 .curve,
                         )
                     },
-                ))
-            });
-        form()
-            .when(cue.has_karaoke(), |row| {
-                row.children(self.karaoke_controls(cue, cx))
-            })
-            .child(
-                section("Keyframes", palette(cx))
-                    .child(
-                        value_field::row().child(add).child(
-                            icon_button(
-                                "position-key",
-                                "keyframe",
-                                IconLabel::Text("Key position"),
-                                false,
-                                cx.listener(move |editor, _, window, cx| {
-                                    let Some(cue) = editor.cue().filter(|c| c.id == id) else {
-                                        return;
-                                    };
-                                    let time = if cue.contains(editor.playback.time) {
-                                        editor.playback.time
-                                    } else {
-                                        cue.start
-                                    };
-                                    if editor.playback.clock.is_some() {
-                                        editor.toggle_play(window, cx);
-                                    }
-                                    if time != editor.playback.time {
-                                        editor.seek(time, window, cx);
-                                    }
-                                    let missing = [Property::X, Property::Y]
-                                        .map(|p| editor.key_at_frame(p, time).is_none());
-                                    if let Some(cue) = editor.cue_mut()
-                                        && missing.contains(&true)
-                                    {
-                                        cue.layout.automatic_placement = Some(false);
-                                        for (p, add) in
-                                            [Property::X, Property::Y].into_iter().zip(missing)
-                                        {
-                                            if add {
-                                                let local = cue.local(time);
-                                                if cue
-                                                    .tracks
-                                                    .get(&p)
-                                                    .is_some_and(|t| !t.keys.is_empty())
-                                                {
-                                                    cue.track_mut(p).insert_sample(local);
-                                                } else {
-                                                    let value = cue.sample(p, time);
-                                                    cue.set_value(p, time, value, true);
-                                                }
-                                            }
-                                        }
-                                        editor.note_change(cx);
-                                    }
-                                    editor.choose_property(Property::X, cx);
-                                    editor.focus.focus(window);
-                                }),
-                                cx,
-                            )
-                            .tooltip(
-                                "Double-click the path to add a key · Shift-drag to mirror handles",
-                            ),
-                        ),
-                    )
-                    .children(self.track_actions(cx))
-                    .child(self.properties(cue, &tracks, cx))
-                    .children(easing),
-            )
-            .children(path_easing)
-            .children(self.formatting_section(cue, FormatSection::Animation, cx))
-            .when(!cue.has_karaoke(), |row| {
-                row.children(self.karaoke_controls(cue, cx))
+                )
             })
     }
 
@@ -575,6 +429,7 @@ impl Editor {
                         )),
                 )
                 .child(self.path_key_controls(cx))
+                .children(self.path_easing(cue, cx))
                 .child(self.edit_path_button(cx))
         } else if vector {
             section("Vector path", p).child(self.edit_path_button(cx))
@@ -593,7 +448,8 @@ impl Editor {
         form()
             .child(content)
             .when(!vector, |form| {
-                form.children(self.soft_break_controls(cue, cx))
+                form.children(self.karaoke_controls(cue, cx))
+                    .children(self.soft_break_controls(cue, cx))
             })
             .child(
                 section("Timing", p).child(

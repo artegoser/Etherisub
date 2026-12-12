@@ -23,8 +23,8 @@ const FORM_WIDTH: f32 = 420.0;
 const FORM_PADDING: f32 = 12.0;
 const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
-const VALUE_WIDTH: f32 = 92.0;
-const KEY_BUTTON_WIDTH: f32 = 20.0;
+const VALUE_WIDTH: f32 = 84.0;
+const KEY_BUTTON_WIDTH: f32 = 19.0;
 
 actions!(inspector, [FocusNextField, FocusPreviousField]);
 
@@ -136,11 +136,10 @@ pub(super) enum InspectorTab {
     Caption,
     Style,
     Layout,
-    Animation,
 }
 
 impl InspectorTab {
-    const ALL: [Self; 4] = [Self::Caption, Self::Style, Self::Layout, Self::Animation];
+    const ALL: [Self; 3] = [Self::Caption, Self::Style, Self::Layout];
 
     fn label(self, vector: bool) -> &'static str {
         match self {
@@ -149,7 +148,6 @@ impl InspectorTab {
             Self::Caption => "Caption",
             Self::Style => "Style",
             Self::Layout => "Layout",
-            Self::Animation => "Animation",
         }
     }
 }
@@ -161,6 +159,7 @@ pub struct Inspector {
     colors: [Entity<ColorInput>; 4],
     _subscriptions: Vec<Subscription>,
     expanded: [bool; 4],
+    pub(super) compact: bool,
     pub(super) tab: InspectorTab,
     text_selection: Option<(u64, Range<usize>)>,
     scroll: [ScrollHandle; InspectorTab::ALL.len()],
@@ -328,6 +327,7 @@ impl Inspector {
             colors,
             _subscriptions: subscriptions,
             expanded: [false; 4],
+            compact: false,
             tab: InspectorTab::Caption,
             text_selection: None,
             scroll: Default::default(),
@@ -656,7 +656,7 @@ impl Editor {
     ) {
         if self.inspector.tab != tab {
             self.color_sample = None;
-            if matches!(tab, InspectorTab::Animation | InspectorTab::Layout) {
+            if tab != InspectorTab::Style {
                 self.remember_formatting_position(window, cx);
                 self.deselect_subtitle_text(window, cx);
             }
@@ -739,26 +739,30 @@ impl Editor {
             _ => unreachable!("text field used as a number"),
         }
         if let Some(cue) = self.cue() {
-            self.inspector.number(field).sync(
-                self.number_at(field, cue, self.playback.time),
+            self.sync_property_inputs(field, cue, window, cx);
+        }
+        true
+    }
+
+    fn sync_property_inputs(&self, field: Field, cue: &Cue, window: &mut Window, cx: &mut App) {
+        self.inspector.number(field).sync(
+            self.number_at(field, cue, self.playback.time),
+            window,
+            cx,
+        );
+        let linked = match field {
+            Field::Value(Property::Width) => Some(Field::Value(Property::X)),
+            Field::Value(Property::Size) => Some(Field::ToolbarSize),
+            Field::ToolbarSize => Some(Field::Value(Property::Size)),
+            _ => None,
+        };
+        if let Some(linked) = linked {
+            self.inspector.number(linked).sync(
+                self.number_at(linked, cue, self.playback.time),
                 window,
                 cx,
             );
-            let linked = match field {
-                Field::Value(Property::Width) => Some(Field::Value(Property::X)),
-                Field::Value(Property::Size) => Some(Field::ToolbarSize),
-                Field::ToolbarSize => Some(Field::Value(Property::Size)),
-                _ => None,
-            };
-            if let Some(linked) = linked {
-                self.inspector.number(linked).sync(
-                    self.number_at(linked, cue, self.playback.time),
-                    window,
-                    cx,
-                );
-            }
         }
-        true
     }
 
     fn set_layer(&mut self, layer: i32, cx: &mut Context<Self>) {
@@ -944,45 +948,66 @@ impl Editor {
     }
 
     fn properties(&self, cue: &Cue, properties: &[Property], cx: &mut Context<Self>) -> Div {
-        div().children(properties.iter().map(|&property| {
-            let row = div().child(self.property_row(cue, property, cx));
-            let value = self.value_at(cue, property, self.playback.time).scalar();
-            let (lo, hi) = match property {
-                Property::Opacity
-                | Property::FillOpacity
-                | Property::ShadowOpacity
-                | Property::SecondaryOpacity
-                | Property::StrokeOpacity => (0.0, 1.0),
-                Property::Size => (1., 160.),
-                Property::OutlineX | Property::OutlineY => (0., 20.),
-                Property::ShearX | Property::ShearY => (-2., 2.),
-                Property::X
-                | Property::Y
-                | Property::OriginX
-                | Property::OriginY
-                | Property::ClipLeft
-                | Property::ClipTop
-                | Property::ClipRight
-                | Property::ClipBottom => (0., 1.),
-                Property::Width => (0.01, 1.),
-                Property::ScaleX | Property::ScaleY => (0.0, 2.0),
-                Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
-                Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
-                Property::Spacing | Property::ShadowX | Property::ShadowY => (-30.0, 30.0),
-                _ => return row,
-            };
-            let p = palette(cx);
-            let lo = if value < lo { property.limits().0 } else { lo };
-            let hi = if value > hi { property.limits().1 } else { hi };
-            let fraction = relative(((value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32);
-            let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-            let measure = bounds.clone();
-            row.child(
+        div().children(
+            properties
+                .iter()
+                .map(|&property| self.property_row(cue, property, cx)),
+        )
+    }
+
+    fn property_slider(
+        &self,
+        cue: &Cue,
+        property: Property,
+        active: bool,
+        mixed: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (lo, hi) = match property {
+            Property::Opacity
+            | Property::FillOpacity
+            | Property::ShadowOpacity
+            | Property::SecondaryOpacity
+            | Property::StrokeOpacity => (0.0, 1.0),
+            Property::Size => (1., 160.),
+            Property::OutlineX | Property::OutlineY => (0., 20.),
+            Property::ShearX | Property::ShearY => (-2., 2.),
+            Property::X
+            | Property::Y
+            | Property::OriginX
+            | Property::OriginY
+            | Property::ClipLeft
+            | Property::ClipTop
+            | Property::ClipRight
+            | Property::ClipBottom => (0., 1.),
+            Property::Width => (0.01, 1.),
+            Property::ScaleX | Property::ScaleY => (0.0, 2.0),
+            Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
+            Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
+            Property::Spacing | Property::ShadowX | Property::ShadowY => (-30.0, 30.0),
+            _ => return div().flex_1(),
+        };
+        let p = palette(cx);
+        let value = self.value_at(cue, property, self.playback.time).scalar();
+        let lo = if value < lo { property.limits().0 } else { lo };
+        let hi = if value > hi { property.limits().1 } else { hi };
+        let fraction = relative(((value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32);
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let measure = bounds.clone();
+        let ink = if active { p.accent } else { p.muted };
+        let center = if self.inspector.compact { 7. } else { 12. };
+        div()
+            .when_else(
+                self.inspector.compact,
+                |d| d.w_full(),
+                |d| d.flex_1().min_w(px(26.)),
+            )
+            .px(px(5.))
+            .child(
                 div()
                     .id(("property-slider", property as usize))
                     .relative()
-                    .h(px(16.0))
-                    .mx(px(5.0))
+                    .h(px(center * 2.))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .child(
                         canvas(move |b, _, _| measure.set(b), |_, _, _, _| {})
@@ -992,29 +1017,32 @@ impl Editor {
                     .child(
                         div()
                             .absolute()
-                            .top(px(6.0))
+                            .top(px(center - 1.))
                             .w_full()
-                            .h(px(3.0))
+                            .h(px(2.))
                             .bg(rgb(p.line)),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(6.0))
-                            .w(fraction)
-                            .h(px(3.0))
-                            .bg(rgb(p.accent)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(fraction)
-                            .ml(px(-5.0))
-                            .top(px(2.0))
-                            .size(px(11.0))
-                            .rounded_full()
-                            .bg(rgb(p.accent)),
-                    )
+                    .when(!mixed, |track| {
+                        track
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(center - 1.))
+                                    .w(fraction)
+                                    .h(px(2.))
+                                    .bg(rgb(ink)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(fraction)
+                                    .ml(px(-4.))
+                                    .top(px(center - 4.))
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(rgb(ink)),
+                            )
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
@@ -1023,8 +1051,13 @@ impl Editor {
                             if width <= 0.0 {
                                 return;
                             }
+                            let delta = f64::from(f32::from(event.position.x - b.origin.x));
+                            let near_thumb =
+                                !mixed && (delta - width * (value - lo) / (hi - lo)).abs() <= 5.;
                             let (origin, initial, scale) = if event.modifiers.shift {
                                 (event.position.x, value, 0.1)
+                            } else if near_thumb {
+                                (event.position.x, value, 1.)
                             } else {
                                 (b.origin.x, lo, 1.)
                             };
@@ -1036,11 +1069,21 @@ impl Editor {
                                 cx,
                                 move |v, editor, window, cx| {
                                     let v = v.clamp(lo, hi);
+                                    if !mixed
+                                        && editor.cue().is_some_and(|cue| {
+                                            editor
+                                                .value_at(cue, property, editor.playback.time)
+                                                .scalar()
+                                                == v
+                                        })
+                                    {
+                                        return;
+                                    }
                                     editor.set_inspector_value(property, v, cx);
                                     if let Some(cue) = editor.cue() {
-                                        let field = Field::Value(property);
-                                        editor.inspector.number(field).sync(
-                                            editor.number_at(field, cue, editor.playback.time),
+                                        editor.sync_property_inputs(
+                                            Field::Value(property),
+                                            cue,
                                             window,
                                             cx,
                                         );
@@ -1051,7 +1094,6 @@ impl Editor {
                         }),
                     ),
             )
-        }))
     }
 
     fn property_row(&self, cue: &Cue, property: Property, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1120,64 +1162,100 @@ impl Editor {
             .flex()
             .items_center()
             .min_h(px(32.0))
-            .gap(px(8.0))
+            .gap(px(5.0))
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(14.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(if active { p.accent_text() } else { p.text }))
-                    .child(property.label())
-                    .when(mixed, |label| {
-                        label.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.muted))
-                                .child("Mixed"),
-                        )
+                    .when_else(
+                        self.inspector.compact,
+                        |d| d.flex_col(),
+                        |d| d.items_center().gap(px(5.)),
+                    )
+                    .child(
+                        div()
+                            .when(!self.inspector.compact, |d| d.w(px(100.)).flex_none())
+                            .line_height(px(14.0))
+                            .text_size(px(12.0))
+                            .text_color(rgb(if active { p.accent_text() } else { p.text }))
+                            .child(property.label())
+                            .when(mixed, |label| {
+                                label.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child("Mixed"),
+                                )
+                            }),
+                    )
+                    .when(!property.is_color(), |row| {
+                        row.child(self.property_slider(cue, property, active, mixed, cx))
                     }),
             )
-            .when(
-                !selection
-                    && cue
-                        .style
-                        .as_ref()
-                        .and_then(|n| self.document.project.styles.get(n))
-                        .is_some_and(|style| {
-                            style.value(property).is_some()
-                                && cue.tracks.get(&property).is_some_and(|t| {
-                                    t.keys.is_empty()
-                                        && (cue.style_overrides.contains(&property)
-                                            || !style.inherited(property, t))
-                                })
-                        }),
-                |row| {
-                    row.child(
-                        Button::new(("reset-style-value", property as usize))
-                            .small()
-                            .ghost()
-                            .label("Reset")
-                            .tooltip("Restore this property from each selected cue’s style")
-                            .on_click(cx.listener(move |editor, _, window, cx| {
-                                let ids = editor.selected_cue_ids();
-                                if editor.document.project.reset_style_property(&ids, property) {
-                                    editor.note_change(cx);
-                                    editor.sync_inspector(editor.playback.time, true, window, cx);
-                                }
-                            })),
-                    )
-                },
+            .child(
+                div()
+                    .w(px(if property.is_color() {
+                        92.
+                    } else {
+                        VALUE_WIDTH
+                    }))
+                    .flex_none()
+                    .child(input),
             )
-            .child(div().w(px(VALUE_WIDTH)).flex_none().child(input))
             .when(!selection, |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .w(px(KEY_BUTTON_WIDTH * 4.0))
-                        .child(
+                let animated = cue
+                    .tracks
+                    .get(&property)
+                    .is_some_and(|t| !t.keys.is_empty());
+                let controls = div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .flex_none()
+                    .w(px(KEY_BUTTON_WIDTH * 4.))
+                    .when(
+                        cue.style
+                            .as_ref()
+                            .and_then(|n| self.document.project.styles.get(n))
+                            .is_some_and(|style| {
+                                style.value(property).is_some()
+                                    && cue.tracks.get(&property).is_some_and(|t| {
+                                        t.keys.is_empty()
+                                            && (cue.style_overrides.contains(&property)
+                                                || !style.inherited(property, t))
+                                    })
+                            }),
+                        |row| {
+                            row.child(
+                                Button::new(("reset-style-value", property as usize))
+                                    .small()
+                                    .ghost()
+                                    .w(px(KEY_BUTTON_WIDTH))
+                                    .px(px(0.))
+                                    .icon(icon("x"))
+                                    .tooltip("Restore this property from each selected cue’s style")
+                                    .on_click(cx.listener(move |editor, _, window, cx| {
+                                        let ids = editor.selected_cue_ids();
+                                        if editor
+                                            .document
+                                            .project
+                                            .reset_style_property(&ids, property)
+                                        {
+                                            editor.note_change(cx);
+                                            editor.sync_inspector(
+                                                editor.playback.time,
+                                                true,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            )
+                        },
+                    )
+                    .when(animated, |group| {
+                        group.child(
                             key_button(
                                 "previous-key",
                                 "player-track-prev",
@@ -1197,31 +1275,37 @@ impl Editor {
                                 },
                             )),
                         )
-                        .child(
-                            key_button(
-                                "toggle-key",
-                                if key_here {
-                                    "keyframe-filled"
-                                } else {
-                                    "keyframe"
-                                },
-                                if playing {
-                                    "Add or remove keyframe at playhead"
-                                } else if key_here {
-                                    "Remove keyframe at playhead"
-                                } else {
-                                    "Add keyframe at playhead"
-                                },
-                                toggle_enabled,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.focus.focus(window);
-                                    this.toggle_key(property, cx);
-                                },
-                            )),
+                    })
+                    .child(
+                        key_button(
+                            "toggle-key",
+                            if key_here {
+                                "keyframe-filled"
+                            } else {
+                                "keyframe"
+                            },
+                            if playing {
+                                "Add or remove keyframe at playhead"
+                            } else if key_here {
+                                "Remove keyframe at playhead"
+                            } else {
+                                "Add keyframe at playhead"
+                            },
+                            toggle_enabled,
                         )
-                        .child(
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                this.clear_key_selection();
+                                this.toggle_key(property, cx);
+                            },
+                        )),
+                    )
+                    .when(!animated, |group| {
+                        group.child(div().w(px(KEY_BUTTON_WIDTH)))
+                    })
+                    .when(animated, |group| {
+                        group.child(
                             key_button(
                                 "next-key",
                                 "player-track-next",
@@ -1241,25 +1325,28 @@ impl Editor {
                                 },
                             )),
                         )
-                        .child(
-                            Button::new(("show-curve", property as usize))
-                                .small()
-                                .ghost()
-                                .w(px(KEY_BUTTON_WIDTH))
-                                .px(px(0.0))
-                                .when(active, |button| button.selected(true))
-                                .icon(icon("chart-line").text_color(rgb(if active {
-                                    p.accent_text()
-                                } else {
-                                    p.muted
-                                })))
-                                .tooltip(format!("Show {} curve", property.label().to_lowercase()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.focus.focus(window);
-                                    this.choose_property(property, cx);
-                                })),
-                        ),
-                )
+                    })
+                    .child(
+                        Button::new(("show-curve", property as usize))
+                            .small()
+                            .ghost()
+                            .w(px(KEY_BUTTON_WIDTH))
+                            .px(px(0.0))
+                            .when(active, |button| button.selected(true))
+                            .icon(icon("chart-line").text_color(rgb(if active {
+                                p.accent_text()
+                            } else {
+                                p.muted
+                            })))
+                            .tooltip(format!("Show {} curve", property.label().to_lowercase()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus.focus(window);
+                                this.clear_key_selection();
+                                this.show_tab(super::workspace::Tab::Timeline, window, cx);
+                                this.choose_property(property, cx);
+                            })),
+                    );
+                row.child(controls)
             })
     }
 }

@@ -184,14 +184,14 @@ fn change_presentation(change: &Change) -> (&'static str, &'static str) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
-    Animation,
+    Text,
     Layout,
 }
 
 impl Section {
     fn for_change(change: &Change) -> Option<Self> {
         match change {
-            Change::Animated { .. } => Some(Self::Animation),
+            Change::Animated { .. } => Some(Self::Text),
             Change::Origin(_)
             | Change::Wrapping(_)
             | Change::RectangleClip { .. }
@@ -314,7 +314,9 @@ impl Editor {
                 };
                 editor.formatting_editor.selected = Some(address.clone());
                 editor.select_inline_key(address, index);
-                editor.select_inspector_tab(super::inspector::InspectorTab::Animation, window, cx);
+                editor.deselect_subtitle_text(window, cx);
+                editor.show_tab(super::workspace::Tab::Timeline, window, cx);
+                editor.focus.focus(window);
                 editor.seek(time, window, cx);
                 editor.note_change(cx);
             },
@@ -438,7 +440,7 @@ impl Editor {
             .find(|(address, _, _)| self.formatting_editor.selected.as_ref() == Some(address))
             .or_else(|| list.first())?;
         let (heading, glyph) = match section {
-            Section::Animation => ("Inline keyframes", "keyframe"),
+            Section::Text => ("Text range keys", "keyframe"),
             Section::Layout => ("Layout overrides", "adjustments"),
         };
         let mut form = effect_section(heading, glyph, true, p);
@@ -615,15 +617,9 @@ impl Editor {
     }
 }
 
-pub(super) fn curve_control(
-    id: &'static str,
-    current: crate::model::Bezier,
-    cue: u64,
-    cx: &Context<Editor>,
-    get: impl Fn(&mut Cue) -> Option<&mut crate::model::Bezier> + 'static,
-) -> Div {
+pub(super) fn curve_presets() -> [(&'static str, crate::model::Bezier); 5] {
     use crate::model::Bezier;
-    let presets = [
+    [
         ("Linear", Bezier::default()),
         (
             "Hold",
@@ -656,7 +652,17 @@ pub(super) fn curve_control(
                 ..Bezier::default()
             },
         ),
-    ];
+    ]
+}
+
+pub(super) fn curve_control(
+    id: &'static str,
+    current: crate::model::Bezier,
+    cue: u64,
+    cx: &Context<Editor>,
+    get: impl Fn(&mut Cue) -> Option<&mut crate::model::Bezier> + 'static,
+) -> Div {
+    let presets = curve_presets();
     let selected = presets.iter().position(|(_, curve)| *curve == current);
     let picker = Selector::new(
         id,

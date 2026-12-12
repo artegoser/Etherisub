@@ -6,7 +6,6 @@ use crate::model::{Cue, Property, Value};
 use crate::ui::{
     Editor,
     drawing::{diamond, line},
-    inspector::InspectorTab,
     vector_preview::Tool,
 };
 
@@ -216,7 +215,7 @@ impl MotionPath {
 
 impl Editor {
     pub(super) fn motion_path(&self) -> Option<MotionPath> {
-        if self.inspector.tab != InspectorTab::Animation
+        if (self.inspector.tab != crate::ui::inspector::InspectorTab::Layout && self.key.is_none())
             || self.preview_tool != Tool::Select
             || !AXES.contains(&self.property)
             || self.inline_edit.is_some()

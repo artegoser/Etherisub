@@ -301,13 +301,73 @@ impl Editor {
         )
     }
 
+    fn position_key_button(&self, id: u64, cx: &Context<Self>) -> impl IntoElement + use<> {
+        icon_button(
+            "position-key",
+            "keyframe",
+            IconLabel::Text("Key position"),
+            false,
+            cx.listener(move |editor, _, window, cx| {
+                let Some(cue) = editor.cue().filter(|c| c.id == id) else {
+                    return;
+                };
+                let time = if cue.contains(editor.playback.time) {
+                    editor.playback.time
+                } else {
+                    cue.start
+                };
+                if editor.playback.clock.is_some() {
+                    editor.toggle_play(window, cx);
+                }
+                if time != editor.playback.time {
+                    editor.seek(time, window, cx);
+                }
+                editor.clear_key_selection();
+                let missing =
+                    [Property::X, Property::Y].map(|p| editor.key_at_frame(p, time).is_none());
+                if let Some(cue) = editor.cue_mut()
+                    && missing.contains(&true)
+                {
+                    cue.layout.automatic_placement = Some(false);
+                    for (p, add) in [Property::X, Property::Y].into_iter().zip(missing) {
+                        if add {
+                            let local = cue.local(time);
+                            if cue.tracks.get(&p).is_some_and(|t| !t.keys.is_empty()) {
+                                cue.track_mut(p).insert_sample(local);
+                            } else {
+                                let value = cue.sample(p, time);
+                                cue.set_value(p, time, value, true);
+                            }
+                        }
+                    }
+                    editor.note_change(cx);
+                }
+                editor.choose_property(Property::X, cx);
+                editor.focus.focus(window);
+            }),
+            cx,
+        )
+        .tooltip("Double-click the path to add a key · Shift-drag to mirror handles")
+    }
+
     pub(super) fn placement_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let vector = ass_drawing::is_drawing(cue);
         let alignment = cue_alignment(cue);
         let horizontal = (alignment / 3) * 3;
         let vertical = alignment % 3;
-        section("Placement", p)
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(super::section_title("Placement", p))
+                    .child(self.position_key_button(cue.id, cx)),
+            )
             .child(self.properties(
                 cue,
                 if vector {

@@ -337,7 +337,7 @@ fn tap_end(cue: &mut Cue, index: usize, time: f64) -> bool {
 
 impl Editor {
     pub(in crate::ui) fn tap_karaoke(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.inspector.tab != crate::ui::inspector::InspectorTab::Animation {
+        if self.inspector.tab != crate::ui::inspector::InspectorTab::Caption {
             return false;
         }
         let Some(cue) = self.cue() else {
@@ -539,7 +539,7 @@ impl Editor {
                 {
                     editor.formatting_editor.karaoke = Some((id, 0));
                     editor.select_inspector_tab(
-                        crate::ui::inspector::InspectorTab::Animation,
+                        crate::ui::inspector::InspectorTab::Caption,
                         window,
                         cx,
                     );

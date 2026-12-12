@@ -82,6 +82,7 @@ enum Action {
     Align,
     Copy,
     Paste,
+    Interpolate(usize),
 }
 
 fn reverse_curve(c: Bezier) -> Bezier {
@@ -233,6 +234,59 @@ impl Editor {
         true
     }
 
+    pub(super) fn add_timeline_key(
+        &self,
+        cue: &Cue,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = cue.id;
+        let mut add = Selector::new(
+            "animate-property",
+            "Add key",
+            cx.entity().downgrade(),
+            move |property, editor, window, cx| {
+                let Some(cue) = editor.cue().filter(|cue| cue.id == id) else {
+                    return;
+                };
+                let time = if cue.contains(editor.playback.time) {
+                    editor.playback.time
+                } else {
+                    cue.start
+                };
+                if editor.playback.clock.is_some() {
+                    editor.toggle_play(window, cx);
+                }
+                if time != editor.playback.time {
+                    editor.seek(time, window, cx);
+                }
+                editor.clear_key_selection();
+                editor.choose_property(property, cx);
+                if editor.key_at_frame(property, time).is_none() {
+                    editor.toggle_key_at(property, time, cx);
+                }
+                editor.focus.focus(window);
+            },
+        )
+        .icon("plus");
+        for (group, properties) in [
+            ("Transform", Property::TRANSFORM),
+            ("Typography", Property::TYPE),
+            ("Appearance", Property::EFFECTS),
+            ("Color", &Property::COLORS),
+            ("Clipping", Property::CLIP),
+        ] {
+            if properties == Property::TYPE && crate::formats::ass::drawing::is_drawing(cue) {
+                continue;
+            }
+            let choices = properties
+                .iter()
+                .map(|&p| Choice::new(p, p.label()))
+                .collect();
+            add = add.group(group, choices);
+        }
+        add.width(gpui::px(108.)).menu_width(gpui::px(230.))
+    }
+
     pub(super) fn track_actions(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let cue = self.cue()?;
         let inline = self
@@ -259,15 +313,48 @@ impl Editor {
         } else {
             return None;
         };
+        let segment = (!shape && inline.is_none())
+            .then(|| cue.tracks.get(&property))
+            .flatten()
+            .filter(|track| track.keys.len() > 1)
+            .map(|track| {
+                let local = cue.local(self.playback.time);
+                self.key
+                    .unwrap_or_else(|| {
+                        track
+                            .keys
+                            .partition_point(|k| k.at <= local)
+                            .saturating_sub(1)
+                    })
+                    .min(track.keys.len() - 2)
+            });
+        let presets = super::formatting::curve_presets();
         let id = cue.id;
         Some(
             Selector::new(
                 "track-actions",
-                format!("Edit · {name}"),
+                if self.timeline_viewport.get().size.width < gpui::px(630.) {
+                    "Keys".to_owned()
+                } else {
+                    format!("Edit · {name}")
+                },
                 cx.entity().downgrade(),
                 move |action, editor, window, cx| {
                     editor.focus.focus(window);
                     match action {
+                        Action::Interpolate(i) => {
+                            if let Some(key) = editor
+                                .cue_mut()
+                                .filter(|cue| cue.id == id)
+                                .and_then(|cue| cue.tracks.get_mut(&property))
+                                .and_then(|track| track.keys.get_mut(segment?))
+                            {
+                                key.curve = presets[i].1;
+                                editor.note_change(cx);
+                                editor.sync_inspector(editor.playback.time, false, window, cx);
+                            }
+                            return;
+                        }
                         Action::Copy => {
                             if !editor.copy_keys(cx) {
                                 editor.status("Select a key to copy", cx);
@@ -326,12 +413,34 @@ impl Editor {
                 },
             )
             .icon("adjustments")
+            .fit_width(gpui::px(178.))
+            .menu_width(gpui::px(232.))
             .group(
                 "Selection",
                 vec![
                     Choice::new(Action::Copy, "Copy keys · Ctrl+C"),
                     Choice::new(Action::Paste, "Paste at playhead · Ctrl+V"),
                 ],
+            )
+            .group(
+                "Interpolation",
+                segment
+                    .map(|index| {
+                        let current = cue.tracks[&property].keys[index].curve;
+                        presets
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (name, curve))| {
+                                let choice = Choice::new(Action::Interpolate(i), *name);
+                                if *curve == current {
+                                    choice.icon("check")
+                                } else {
+                                    choice
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             )
             .group(
                 "Whole track",

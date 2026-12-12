@@ -71,6 +71,13 @@ impl Editor {
                 }),
                 cx,
             ))
+            .when(self.tab == Tab::Timeline, |tabs| {
+                tabs.when_some(self.cue(), |tabs, cue| {
+                    tabs.child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(rgb(p.line)))
+                        .child(self.add_timeline_key(cue, cx))
+                        .children(self.track_actions(cx))
+                })
+            })
             .child(div().flex_1())
             .when(self.tab == Tab::Cues, |tabs| {
                 tabs.child(icon_button(
@@ -146,6 +153,12 @@ impl Editor {
         let tracks = self
             .tracks_panel(layout.compact, window, cx)
             .into_any_element();
+        let preview_width = self.preview_area.get().size.width;
+        self.inspector.compact = if preview_width > px(0.) {
+            px(layout.width) - preview_width < px(358.)
+        } else {
+            layout.properties_width < 358.
+        };
         let properties = self.inspector_view(cx).into_any_element();
         Workspace {
             layout,
