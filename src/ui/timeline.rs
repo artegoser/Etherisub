@@ -250,15 +250,24 @@ impl Axis {
         !self.shows_cue_overview() && right - left >= MIN_EDITABLE_CLIP_WIDTH
     }
 
+    fn overview_gap(self) -> f64 {
+        // Close gaps up to four pixels at a distance, tapering to zero at detail zoom.
+        4.0 * (self.view.span / self.width() - 1.0 / DETAIL_PIXELS_PER_SECOND).max(0.)
+    }
+
+    fn minimum_clip_duration(self) -> f64 {
+        f64::from(f32::from(MIN_CLIP_WIDTH)) * self.view.span / self.width()
+    }
+
     pub(super) fn cue_paint_view(self) -> View {
         if !self.shows_cue_overview() {
             return self.view;
         }
-        // A short mark can still extend into view after its cue has ended.
-        let padding = f64::from(f32::from(MIN_CLIP_WIDTH)) * self.view.span / self.width();
+        // Include neighbors on both sides so a group crossing an edge survives panning.
+        let padding = self.overview_gap() * 2.0 + self.minimum_clip_duration();
         View {
             start: self.view.start - padding,
-            span: self.view.span + padding,
+            span: self.view.span + 2.0 * padding,
         }
     }
 }
@@ -288,25 +297,29 @@ fn overview_spans(
     axis: Axis,
     intervals: impl Iterator<Item = (f64, f64)>,
 ) -> Vec<(Pixels, Pixels)> {
-    let mut spans: Vec<(Pixels, Pixels)> = Vec::new();
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    let merge = axis.overview_gap();
+    let minimum = axis.minimum_clip_duration();
     for (start, end) in intervals {
-        // Keep subpixel edges anchored to cue times. Widen tiny marks before
-        // clipping so they slide out of the viewport instead of sticking to it.
-        let left = axis.x(start);
-        let right = axis.x(end).max(left + MIN_CLIP_WIDTH).min(axis.end_x());
-        let left = left.max(axis.start_x());
-        if right <= left {
-            continue;
+        let end = end.max(start + minimum);
+        if let Some(previous) = spans.last_mut() {
+            let gap = start - previous.1;
+            if gap <= merge {
+                previous.1 = previous.1.max(end);
+                continue;
+            }
+            // Reveal the gap continuously instead of popping it open at full width.
+            previous.1 += (2.0 * merge - gap).max(0.);
         }
-        if let Some(previous) = spans.last_mut()
-            && left <= previous.1
-        {
-            previous.1 = previous.1.max(right);
-        } else {
-            spans.push((left, right));
-        }
+        spans.push((start, end));
     }
     spans
+        .into_iter()
+        .filter_map(|(start, end)| {
+            let (left, right) = axis.clip_edges(start, end);
+            (left < right).then_some((left, right))
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -1419,8 +1432,8 @@ mod tests {
             point(px(0.0), px(0.0)),
             size(px(GUTTER + super::SCROLLBAR + 100.0), px(90.0)),
         );
-        let cues = [(240.0, 250.0), (287.0, 295.0), (371.0, 376.0)];
-        for start in [190.0, 205.0, 249.0, 253.0, 259.9] {
+        let cues = [(240.0, 250.0), (287.0, 295.0), (401.0, 406.0)];
+        for start in [190.0, 205.0, 249.0, 253.0, 259.9, 281.0] {
             let axis = Axis::new(
                 View {
                     start,
@@ -1436,9 +1449,8 @@ mod tests {
                         .filter(|&(a, b)| b > paint.start && a < paint.end()),
                 ),
                 vec![
-                    (axis.x(240.0_f64.max(start)), axis.x(260.0)),
-                    (axis.x(287.0), axis.x(307.0)),
-                    (axis.x(371.0), axis.x(391.0)),
+                    (axis.x(240.0_f64.max(start)), axis.x(307.0)),
+                    (axis.x(401.0), axis.x(421.0)),
                 ],
             );
         }
@@ -1464,12 +1476,13 @@ mod tests {
                 axis,
                 [(anchor, anchor + 1.), (anchor + 1.25, anchor + 2.)].into_iter(),
             );
-            assert_eq!(spans.len(), 2);
-            assert_eq!(spans[0], (x, axis.x(anchor + 1.)));
-            let gap = spans[1].0 - spans[0].1;
-            assert!(gap >= previous_gap);
+            assert_eq!(spans[0].0, x);
+            assert_eq!(spans.last().unwrap().1, axis.x(anchor + 2.));
+            let gap = spans.get(1).map_or(px(0.), |next| next.0 - spans[0].1);
+            assert!(gap >= previous_gap && gap - previous_gap < px(0.05));
             previous_gap = gap;
             view.zoom(0.998, anchor);
         }
+        assert!(previous_gap > px(2.));
     }
 }
