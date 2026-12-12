@@ -696,6 +696,7 @@ fn export_menu(
         ("SubRip (.srt)", Format::Srt),
         ("WebVTT (.vtt)", Format::Vtt),
         ("Advanced SubStation Alpha (.ass)", Format::Ass),
+        ("SubStation Alpha (.ssa)", Format::Ssa),
     ] {
         menu = menu.item(menu_item(target, label, move |this, window, cx| {
             this.save(Save::Export(format), window, cx);

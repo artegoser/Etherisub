@@ -47,10 +47,24 @@ impl PreparedExport {
                 serde_json::to_writer_pretty(&mut out, project.with_storage_canvas().as_ref())?;
                 writeln!(out)?;
                 warnings
-            } else if review && matches!(format, Format::Ass | Format::Srt | Format::Vtt) {
+            } else if review
+                && matches!(
+                    format,
+                    Format::Ass | Format::Ssa | Format::Srt | Format::Vtt
+                )
+            {
                 project.validate()?;
                 match format {
-                    Format::Ass => ass::encode_mapped(project, &mut out, false, Some(&mut report))?,
+                    Format::Ass | Format::Ssa => ass::encode_mapped(
+                        project,
+                        &mut out,
+                        if format == Format::Ssa {
+                            ass::Mode::Ssa
+                        } else {
+                            ass::Mode::Ass
+                        },
+                        Some(&mut report),
+                    )?,
                     _ => timed_text::write(project, format, &mut out, Some(&mut report))?,
                 }
             } else {
@@ -70,9 +84,9 @@ impl PreparedExport {
                 report.groups.iter().map(|(_, n)| n).sum()
             };
             summary = format!("{count} cues  ·  {events} output events  ·  {bytes} bytes");
-            if format == Format::Ass {
+            if matches!(format, Format::Ass | Format::Ssa) {
                 let single = report.groups.iter().filter(|(_, n)| *n == 1).count();
-                details.push(format!("{single} cues fit in a single ASS event each."));
+                details.push(format!("{single} cues fit in a single event each."));
                 let mut split: Vec<_> = report.groups.iter().filter(|(_, n)| *n > 1).collect();
                 split.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
                 if !split.is_empty() {

@@ -352,6 +352,7 @@ impl Editor {
             Format::Srt => "srt",
             Format::Vtt => "vtt",
             Format::Ass => "ass",
+            Format::Ssa => "ssa",
         };
         let name = self
             .document

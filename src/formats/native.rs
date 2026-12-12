@@ -70,11 +70,7 @@ pub(super) fn project(project: &Project) -> (Cow<'_, Project>, Vec<&'static str>
                         let margins = ass::margins(&row, |_| None);
                         styles.insert(name, margins);
                         reference.layout.margins = Some(margins);
-                        reference.layout.alignment = row
-                            .get("Alignment")
-                            .and_then(|v| v.parse().ok())
-                            .filter(|v| (1..=9).contains(v))
-                            .unwrap_or(2);
+                        reference.layout.alignment = ass::style_alignment(&row);
                         project
                             .styles
                             .entry(name.to_owned())

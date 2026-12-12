@@ -4,6 +4,7 @@ pub(super) mod fonts;
 pub(super) mod markup;
 mod mask;
 pub(crate) mod source;
+mod ssa;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -95,7 +96,6 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
         let cue = project.cues.last_mut().unwrap();
         let style = row.get("Style").and_then(|name| styles.get(name.trim()));
         let style = style.unwrap_or(&empty_style);
-        let style_value = |key| style.get(key).copied();
         let [left, right, vertical] = margins(style, |key| row.get(key).copied());
         let margin = |key| match key {
             "MarginL" => left,
@@ -110,16 +110,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
         cue.layout.actor = row.get("Name").unwrap_or(&"").trim().to_owned();
         cue.layout.effect = row.get("Effect").unwrap_or(&"").trim().to_owned();
         cue.set_value(Property::Width, start, (width - left - right) / width);
-        let mut alignment = style_value("Alignment")
-            .and_then(|s| s.parse::<u8>().ok())
-            .unwrap_or(2);
-        if style.contains_key("TertiaryColour") {
-            alignment = match alignment {
-                5..=7 => alignment + 2,
-                9..=11 => alignment - 5,
-                _ => alignment,
-            };
-        }
+        let alignment = style_alignment(style);
         let mut positioned = false;
         let mut fade = None;
         let mut content = String::new();
@@ -363,6 +354,17 @@ pub(super) fn margins<'a>(
     })
 }
 
+pub(super) fn style_alignment(row: &HashMap<&str, &str>) -> u8 {
+    let tag = if row.contains_key("TertiaryColour") {
+        "a"
+    } else {
+        "an"
+    };
+    row.get("Alignment")
+        .and_then(|v| alignment(tag, v))
+        .unwrap_or(2)
+}
+
 pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
     let style_value = |key| style.get(key).copied();
     let start = cue.start;
@@ -422,7 +424,18 @@ pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
             .and_then(color)
         {
             cue.set(channel, start, Value::Rgb(components(value)));
-            cue.set_value(opacity, start, 1.0 - f64::from((value >> 24) as u8) / 255.0);
+            let alpha = if style.contains_key("TertiaryColour") {
+                if name == "BackColour" {
+                    128
+                } else {
+                    style_value("AlphaLevel")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_default()
+                }
+            } else {
+                (value >> 24) as u8
+            };
+            cue.set_value(opacity, start, 1. - f64::from(alpha) / 255.);
         }
     }
 }
@@ -708,17 +721,37 @@ pub(super) fn transform_tracks(
     tracks
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Ass,
+    Ssa,
+    Preview,
+}
+
+impl Mode {
+    fn ass(preview: bool) -> Self {
+        if preview { Self::Preview } else { Self::Ass }
+    }
+}
+
 pub fn encode(project: &Project, out: &mut impl Write, preview: bool) -> Result<Vec<&'static str>> {
-    encode_mapped(project, out, preview, None)
+    encode_mapped(project, out, Mode::ass(preview), None)
 }
 
 pub(super) fn encode_mapped(
     project: &Project,
     out: &mut impl Write,
-    preview: bool,
+    mode: Mode,
     mut report: Option<&mut super::Report>,
 ) -> Result<Vec<&'static str>> {
-    let mut warnings = Vec::new();
+    let preview = mode == Mode::Preview;
+    let ssa = mode == Mode::Ssa;
+    let (native, mut warnings) = if ssa {
+        super::native::project(project)
+    } else {
+        (std::borrow::Cow::Borrowed(project), Vec::new())
+    };
+    let project = native.as_ref();
     if project.media.is_some() {
         note(
             &mut warnings,
@@ -738,8 +771,10 @@ pub(super) fn encode_mapped(
     }
     writeln!(
         out,
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}",
-        project.width, project.height,
+        "[Script Info]\nScriptType: v4.00{}\nPlayResX: {}\nPlayResY: {}",
+        if ssa { "" } else { "+" },
+        project.width,
+        project.height,
     )?;
     write_render_settings(out, project, preview)?;
     let fallback_styles = ["Default", "Box"].map(|name| {
@@ -752,21 +787,50 @@ pub(super) fn encode_mapped(
             .expect("finite style catalog")
     });
     let fallback_styles = fallback_styles.each_ref().map(String::as_str);
-    write_editor_styles(out, fallback_styles)?;
-    for (name, style) in &project.styles {
-        write_native_style(out, name, style)?;
+    if ssa {
+        ssa::styles(out, project, fallback_styles)?;
+    } else {
+        write_editor_styles(out, fallback_styles)?;
+        for (name, style) in &project.styles {
+            write_native_style(out, name, style)?;
+        }
     }
+    let field = if ssa { "Marked" } else { "Layer" };
     writeln!(
         out,
-        "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+        "\n[Events]\nFormat: {field}, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     )?;
     let mut issues = Vec::new();
-    for cue in &project.cues {
+    let mut ordered: Vec<&Cue> = Vec::new();
+    if ssa {
+        ordered.extend(&project.cues);
+        ordered.sort_by_key(|cue| cue.render_layer());
+    }
+    for (index, source) in project.cues.iter().enumerate() {
+        let cue = if ssa { ordered[index] } else { source };
+        if ssa {
+            if cue.render_layer() != 0 {
+                note(
+                    &mut issues,
+                    "SSA preserves drawing order but has no numbered layers",
+                );
+            }
+            if cue.shape.is_some()
+                || cue.tracks.values().any(|t| !t.keys.is_empty())
+                || cue.masks().next().is_some()
+                || !automatic_placement(cue)
+            {
+                note(
+                    &mut issues,
+                    "Motion, positioning and drawings require an ASS-capable SSA renderer",
+                );
+            }
+        }
         record_cue(
             out,
             &mut report.as_deref_mut().map(|r| &mut r.groups),
             cue.id,
-            |out| encode_cue(project, cue, out, preview, &mut issues, fallback_styles),
+            |out| encode_cue(project, cue, out, mode, &mut issues, fallback_styles),
         )?;
         for issue in issues.drain(..) {
             if let Some(report) = &mut report {
@@ -1067,7 +1131,7 @@ fn encode_source_cue(
             project,
             cue,
             &mut generated,
-            preview,
+            Mode::ass(preview),
             warnings,
             ["Default", "Box"],
         )?;
@@ -1106,7 +1170,7 @@ fn encode_source_cue(
             project,
             cue,
             &mut generated,
-            preview,
+            Mode::ass(preview),
             warnings,
             ["Default", "Box"],
         )?;
@@ -1262,10 +1326,12 @@ fn encode_cue(
     project: &Project,
     cue: &Cue,
     out: &mut impl Write,
-    preview: bool,
+    mode: Mode,
     warnings: &mut Vec<&'static str>,
     fallback_styles: [&str; 2],
 ) -> Result<()> {
+    let preview = mode == Mode::Preview;
+    let ssa = mode == Mode::Ssa;
     let simplified = (!preview).then(|| animation::simplified(cue)).flatten();
     let cue = simplified.as_ref().unwrap_or(cue);
     let animated_path = cue.paths().any(|shape| !shape.keys.is_empty());
@@ -1284,7 +1350,7 @@ fn encode_cue(
         let mut segment = cue.clone();
         for pair in times.windows(2) {
             animation::rebase_segment(&mut segment, cue, pair[0], pair[1]);
-            encode_cue(project, &segment, out, false, warnings, fallback_styles)?;
+            encode_cue(project, &segment, out, mode, warnings, fallback_styles)?;
         }
         return Ok(());
     }
@@ -1325,7 +1391,7 @@ fn encode_cue(
         && cue.masks().all(|mask| mask.keys.len() <= 1))
     .then(|| mask::layers(cue, 0.));
     let inherited = linked
-        .filter(|_| !feathered)
+        .filter(|_| !feathered && !ssa)
         .map(|(_, s)| s)
         .filter(|s| !cue.layout.inverse_clip && s.matches_appearance(cue));
     let automatic = automatic_placement(cue);
@@ -1357,7 +1423,11 @@ fn encode_cue(
         let from = timecode(from as f64 / 100.0, '.', 2);
         let to = timecode(to as f64 / 100.0, '.', 2);
         bodies.iter().try_for_each(|body| {
-            writeln!(out, "Dialogue: {},{from},{to},{body}", cue.render_layer())
+            if ssa {
+                writeln!(out, "Dialogue: Marked=0,{from},{to},{body}")
+            } else {
+                writeln!(out, "Dialogue: {},{from},{to},{body}", cue.render_layer())
+            }
         })
     };
     if dynamic {
@@ -1496,6 +1566,8 @@ fn encode_cue(
             || linked.is_some_and(|(_, s)| s.alignment == cue.layout.alignment)
         {
             String::new()
+        } else if ssa {
+            format!("\\a{}", ssa::alignment(cue.layout.alignment))
         } else {
             format!("\\an{}", cue.layout.alignment)
         };

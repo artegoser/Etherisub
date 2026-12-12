@@ -24,6 +24,7 @@ pub enum Format {
     Srt,
     Vtt,
     Ass,
+    Ssa,
 }
 
 impl Format {
@@ -38,8 +39,9 @@ impl Format {
             Some("eths") => Ok(Self::Eths),
             Some("srt") => Ok(Self::Srt),
             Some("vtt") => Ok(Self::Vtt),
-            Some("ass" | "ssa") => Ok(Self::Ass),
-            _ => bail!("Use .ether, .eths, .srt, .vtt, or .ass"),
+            Some("ass") => Ok(Self::Ass),
+            Some("ssa") => Ok(Self::Ssa),
+            _ => bail!("Use .ether, .eths, .srt, .vtt, .ass or .ssa"),
         }
     }
 }
@@ -98,7 +100,7 @@ pub(crate) struct AssSource {
 pub(crate) fn ass_source(project: &Project) -> Result<AssSource> {
     let mut buffer = Vec::new();
     let mut report = Report::default();
-    ass::encode_mapped(project, &mut buffer, false, Some(&mut report))?;
+    ass::encode_mapped(project, &mut buffer, ass::Mode::Ass, Some(&mut report))?;
     Ok(AssSource {
         text: String::from_utf8(buffer)?,
         groups: report.groups,
@@ -254,6 +256,10 @@ fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     let text = text.trim_start_matches('\u{feff}');
     let (project, warnings) = match format {
         Format::Project | Format::Eths => bail!("Use the native file reader"),
+        Format::Ssa => {
+            let (source, warnings) = ass::decode(&text.replace('\r', ""))?;
+            for_editing(source, warnings)
+        }
         Format::Ass => ass::decode(&text.replace('\r', ""))?,
         Format::Srt | Format::Vtt => timed_text::read(format, text)?,
     };
@@ -271,6 +277,7 @@ pub(crate) fn encode(
         Format::Project => ether::write(project, out),
         Format::Eths => eths::write(project, out),
         Format::Ass => ass::encode(project, out, false),
+        Format::Ssa => ass::encode_mapped(project, out, ass::Mode::Ssa, None),
         Format::Srt | Format::Vtt => timed_text::write(project, format, out, None),
     }
 }
