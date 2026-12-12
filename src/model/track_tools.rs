@@ -40,7 +40,7 @@ pub(crate) struct StyleOverrides {
     pub margins: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CueStyle {
     pub(crate) font: String,
@@ -273,6 +273,23 @@ impl CueStyle {
     }
 }
 
+impl Cue {
+    pub(crate) fn inline_styles(&self) -> impl Iterator<Item = &String> {
+        self.layout
+            .formatting
+            .iter()
+            .flat_map(|b| &b.changes)
+            .filter_map(|op| match op {
+                super::formatting::Change::ResetStyle(Some(name)) => Some(name),
+                _ => None,
+            })
+    }
+
+    fn style_references(&self) -> impl Iterator<Item = &String> {
+        self.style.iter().chain(self.inline_styles())
+    }
+}
+
 impl Project {
     pub fn speaker_names(&self) -> BTreeSet<&str> {
         self.speakers
@@ -297,27 +314,46 @@ impl Project {
 
     /// Count a cue once even if it uses the same style for several text ranges.
     pub(crate) fn style_usage(&self) -> BTreeMap<&String, usize> {
-        use super::formatting::Change;
         let mut counts = BTreeMap::new();
         let mut names = BTreeSet::new();
         for cue in &self.cues {
             names.clear();
-            names.extend(cue.style.iter());
-            names.extend(
-                cue.layout
-                    .formatting
-                    .iter()
-                    .flat_map(|b| &b.changes)
-                    .filter_map(|op| match op {
-                        Change::ResetStyle(Some(name)) => Some(name),
-                        _ => None,
-                    }),
-            );
+            names.extend(cue.style_references());
             for &name in &names {
                 *counts.entry(name).or_default() += 1;
             }
         }
         counts
+    }
+
+    pub(crate) fn retain_used_styles(&mut self) {
+        let used: BTreeSet<_> = self.cues.iter().flat_map(Cue::style_references).collect();
+        self.styles.retain(|name, _| used.contains(name));
+    }
+
+    /// Keep the most frequently referenced name for each identical definition.
+    pub(crate) fn deduplicate_styles(&mut self) {
+        if self.styles.len() < 2 {
+            return;
+        }
+        let usage = self.style_usage();
+        let mut styles: Vec<_> = self.styles.iter().collect();
+        styles.sort_by(|(a, left), (b, right)| {
+            left.partial_cmp(right)
+                .expect("validated styles have finite values")
+                .then_with(|| usage.get(b).cmp(&usage.get(a)))
+        });
+        let mut aliases = BTreeMap::new();
+        for group in styles.chunk_by(|a, b| a.1 == b.1) {
+            let canonical = group[0].0;
+            for &(name, _) in &group[1..] {
+                aliases.insert(name.clone(), canonical.clone());
+            }
+        }
+        if !aliases.is_empty() {
+            self.styles.retain(|name, _| !aliases.contains_key(name));
+            self.remap_style_names(&aliases);
+        }
     }
 
     pub(crate) fn edit_style(&mut self, name: &str, edit: impl FnOnce(&mut CueStyle)) -> bool {
@@ -462,8 +498,28 @@ impl Project {
             return false;
         };
         self.styles.insert(new.to_owned(), style);
-        self.replace_style_references(old, Some(new), &[]);
+        self.remap_style_names(&BTreeMap::from([(old.to_owned(), new.to_owned())]));
         true
+    }
+
+    fn remap_style_names(&mut self, names: &BTreeMap<String, String>) {
+        use super::formatting::Change;
+        for cue in &mut self.cues {
+            let resets = cue
+                .layout
+                .formatting
+                .iter_mut()
+                .flat_map(|b| &mut b.changes)
+                .filter_map(|change| match change {
+                    Change::ResetStyle(Some(name)) => Some(name),
+                    _ => None,
+                });
+            for name in cue.style.iter_mut().chain(resets) {
+                if let Some(new) = names.get(name) {
+                    name.clone_from(new);
+                }
+            }
+        }
     }
 
     pub fn remove_style(&mut self, name: &str) -> bool {
@@ -472,39 +528,27 @@ impl Project {
         };
         let mut sample = Cue::new(1, 0., 1., "");
         style.apply(&mut sample);
-        self.replace_style_references(name, None, &cue_tools::line_appearance(&sample, 0.));
-        true
-    }
-
-    fn replace_style_references(
-        &mut self,
-        old: &str,
-        new: Option<&str>,
-        appearance: &[super::formatting::Change],
-    ) {
+        let appearance = cue_tools::line_appearance(&sample, 0.);
         use super::formatting::Change;
         for cue in &mut self.cues {
-            if cue.style.as_deref() == Some(old) {
-                cue.style = new.map(str::to_owned);
-                if new.is_none() {
-                    cue.style_overrides = Default::default();
-                }
+            if cue.style.as_deref() == Some(name) {
+                cue.style = None;
+                cue.style_overrides = Default::default();
             }
             for block in &mut cue.layout.formatting {
                 for index in (0..block.changes.len()).rev() {
-                    if let Change::ResetStyle(name) = &mut block.changes[index]
-                        && name.as_deref() == Some(old)
+                    if let Change::ResetStyle(reset) = &mut block.changes[index]
+                        && reset.as_deref() == Some(name)
                     {
-                        *name = new.map(str::to_owned);
-                        if new.is_none() {
-                            block
-                                .changes
-                                .splice(index + 1..index + 1, appearance.iter().cloned());
-                        }
+                        *reset = None;
+                        block
+                            .changes
+                            .splice(index + 1..index + 1, appearance.iter().cloned());
                     }
                 }
             }
         }
+        true
     }
 
     pub fn shift_cues(&mut self, ids: &BTreeSet<u64>, shift: f64) -> Result<usize> {

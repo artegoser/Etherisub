@@ -207,7 +207,12 @@ pub fn read(path: &Path) -> Result<(Project, Vec<&'static str>)> {
         project.validate()?;
         return Ok((project, Vec::new()));
     }
-    decode_bytes(format, &bytes).with_context(|| format!("Parse {}", path.display()))
+    let (mut project, warnings) =
+        decode_bytes(format, &bytes).with_context(|| format!("Parse {}", path.display()))?;
+    if format != Format::Project {
+        project.deduplicate_styles();
+    }
+    Ok((project, warnings))
 }
 
 fn decode_bytes(format: Format, bytes: &[u8]) -> Result<(Project, Vec<&'static str>)> {
@@ -285,6 +290,46 @@ mod tests {
 
     use super::*;
     use crate::model::{Property, Value};
+
+    #[test]
+    fn subtitle_import_merges_identical_styles_but_project_open_keeps_every_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input.ass");
+        fs::write(
+            &input,
+            concat!(
+                "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Alignment\n",
+                "Style: Alias,Arial,40,2\nStyle: Body,Arial,40,2\n",
+                "Style: Top,Arial,40,8\nStyle: Unused,Arial,41,2\n",
+                "[Events]\n",
+                "Dialogue: 0,0:00:00.00,0:00:01.00,Alias,,0,0,0,,a{\\rAlias}b{\\rTop}c\n",
+                "Dialogue: 0,0:00:01.00,0:00:02.00,Body,,0,0,0,,d\n",
+                "Dialogue: 0,0:00:02.00,0:00:03.00,Body,,0,0,0,,e\n",
+            ),
+        )?;
+        let (mut project, _) = read(&input)?;
+        assert_eq!(project.styles.len(), 3);
+        assert_eq!(project.cues[0].style.as_deref(), Some("Body"));
+        assert_eq!(
+            project.cues[0].inline_styles().collect::<Vec<_>>(),
+            ["Body", "Top"]
+        );
+        assert!(
+            project
+                .insert_style_copy("Copy", project.styles["Body"].clone())
+                .is_some()
+        );
+        let path = dir.path().join("all.ether");
+        write(&project, &path)?;
+        let (mut restored, _) = read(&path)?;
+        assert_eq!(
+            restored.styles.keys().collect::<Vec<_>>(),
+            ["Body", "Copy", "Top", "Unused"]
+        );
+        restored.retain_used_styles();
+        assert_eq!(restored.styles.keys().collect::<Vec<_>>(), ["Body", "Top"]);
+        Ok(())
+    }
 
     #[test]
     fn fitting_ass_to_video_keeps_rendered_text_and_drawing_positions() -> Result<()> {

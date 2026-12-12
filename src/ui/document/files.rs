@@ -253,11 +253,17 @@ impl Editor {
             "Opening subtitles…"
         };
         self.media_job = Some(media_workflows::MediaJob::new(caption));
+        let remove_unused = cx
+            .global::<crate::ui::settings::Settings>()
+            .remove_unused_styles_on_import;
         let task = cx.background_spawn(async move {
             let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|format| {
                 let (project, warnings) = formats::read(&path)?;
                 let (mut project, warnings) = formats::for_editing(project, warnings);
+                if format != Format::Project && remove_unused {
+                    project.retain_used_styles();
+                }
                 project.separate_layer_overlaps();
                 if format == Format::Project
                     && let Some(media) = &mut project.media

@@ -25,6 +25,7 @@ pub(super) struct Settings {
     custom_themes: Vec<CustomTheme>,
     snap_grid_inset: Option<u8>,
     embedded_fonts_workflow: bool,
+    pub(super) remove_unused_styles_on_import: bool,
     pub(super) classic_sync: bool,
     pub(super) percent: std::collections::BTreeSet<super::number_input::Length>,
     pub(super) library: std::collections::BTreeMap<String, crate::model::track_tools::CueStyle>,
@@ -39,6 +40,7 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             snap_grid_inset: Some(5),
             embedded_fonts_workflow: false,
+            remove_unused_styles_on_import: false,
             classic_sync: false,
             percent: Default::default(),
             library: Default::default(),
@@ -303,6 +305,17 @@ impl SettingsView {
             .flex_col()
             .gap(px(12.0))
             .child(self.snap_grid_options(&settings, p, cx))
+            .child(
+                Checkbox::new("remove-unused-styles-on-import")
+                    .label("Remove unused styles on subtitle import")
+                    .checked(settings.remove_unused_styles_on_import)
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|view, enabled, window, cx| {
+                        let mut settings = cx.global::<Settings>().clone();
+                        settings.remove_unused_styles_on_import = *enabled;
+                        view.commit_settings(settings, false, window, cx);
+                    })),
+            )
             .child(
                 Checkbox::new("embedded-fonts-workflow")
                     .label("Embedded fonts workflow")

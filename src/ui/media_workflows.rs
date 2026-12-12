@@ -73,11 +73,17 @@ impl Editor {
             return;
         }
         self.media_job = Some(MediaJob::new("Opening subtitle track…"));
+        let remove_unused = cx
+            .global::<super::settings::Settings>()
+            .remove_unused_styles_on_import;
         cx.notify();
         let path = source.clone();
         let task = cx.background_spawn(async move {
             let (project, warnings) = subtitle_tracks::extract(&path, track.index)?;
             let (mut project, warnings) = crate::formats::for_editing(project, warnings);
+            if remove_unused {
+                project.retain_used_styles();
+            }
             project.separate_layer_overlaps();
             Ok::<_, anyhow::Error>((project, warnings))
         });
