@@ -1,5 +1,6 @@
 mod files;
 mod history;
+pub(super) mod review;
 
 use std::path::{Path, PathBuf};
 

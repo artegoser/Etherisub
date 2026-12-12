@@ -1350,6 +1350,45 @@ fn sample_interval(project: &Project, at: u64, end: u64) -> (f64, u64) {
     )
 }
 
+pub(super) fn sampling_reason(cue: &Cue) -> String {
+    let mut reasons = Vec::new();
+    if cue.paths().any(|path| path.keys.len() > 1) {
+        reasons.push("animated vector geometry".to_owned());
+    }
+    for (&property, track) in &cue.tracks {
+        if track.keys.len() < 2 {
+            continue;
+        }
+        let why = if property == Property::Feather {
+            "animated feather"
+        } else if track.keys.iter().any(|k| k.curve.hold) {
+            "hold interpolation"
+        } else if !animation::inline_supported(track) {
+            "custom interpolation"
+        } else if matches!(property, Property::X | Property::Y) {
+            "motion interval"
+        } else {
+            "combined transform"
+        };
+        reasons.push(format!("{} ({why})", property.label()));
+    }
+    for change in cue.layout.formatting.iter().flat_map(|b| &b.changes) {
+        if let Change::Animated { property, track } = change
+            && !animation::inline_supported(track)
+        {
+            reasons.push(format!(
+                "inline {} (custom interpolation)",
+                property.label()
+            ));
+        }
+    }
+    if reasons.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", reasons.join(", "))
+    }
+}
+
 fn encode_cue(
     project: &Project,
     cue: &Cue,

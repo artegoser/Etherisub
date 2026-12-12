@@ -14,7 +14,7 @@ use crate::ui::{
 
 enum WriteOutcome {
     Saved(Vec<&'static str>),
-    Review(formats::PreparedExport),
+    Review(Box<formats::PreparedExport>),
 }
 
 impl Editor {
@@ -405,6 +405,7 @@ impl Editor {
         let Some(export) = self.export_review.take() else {
             return;
         };
+        let export = export.close(window);
         self.focus.focus(window);
         cx.notify();
         if !commit {
@@ -433,80 +434,21 @@ impl Editor {
         .detach();
     }
 
-    pub(in crate::ui) fn export_review_dialog(
-        &self,
-        review: &formats::PreparedExport,
-        corners: Corners<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = palette(cx);
-        let name = review
-            .path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        unsaved::modal_backdrop(corners).child(
-            unsaved::modal_panel(480., cx)
-                .id("export-review")
-                .track_focus(&self.unsaved_focus)
-                .tab_group()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(format!("Export {name}")),
-                )
-                .child(div().text_color(rgb(p.text)).child(review.summary.clone()))
-                .when(!review.details.is_empty(), |panel| {
-                    panel.child(
-                        div()
-                            .id("export-details")
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .max_h(px(210.))
-                            .overflow_y_scroll()
-                            .children(review.details.iter().map(|line| {
-                                div()
-                                    .flex_none()
-                                    .text_color(rgb(p.muted))
-                                    .line_height(px(19.))
-                                    .child(line.clone())
-                            })),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            Button::new("cancel-export")
-                                .label("Cancel")
-                                .ghost()
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.finish_export(false, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("confirm-export")
-                                .label("Export")
-                                .primary()
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.finish_export(true, window, cx)
-                                })),
-                        ),
-                ),
-        )
-    }
-
     fn write_project(
         &mut self,
         path: PathBuf,
         kind: Save,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prepare_file(path, kind, None, window, cx);
+    }
+
+    pub(super) fn prepare_file(
+        &mut self,
+        path: PathBuf,
+        kind: Save,
+        sampling: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -526,6 +468,12 @@ impl Editor {
         self.media_job = Some(media_workflows::MediaJob::new(description));
         let mut snapshot = self.document.project.clone();
         snapshot.playhead = saving_project.then_some(self.playback.time);
+        if let Some(rate) = sampling
+            && matches!(format, Format::Ass | Format::Ssa)
+        {
+            snapshot.fps = f64::from(rate);
+            snapshot.frames = Default::default();
+        }
         let task = cx.background_spawn(async move {
             let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|actual| {
@@ -537,7 +485,7 @@ impl Editor {
                 if saving_project {
                     file.save().map(WriteOutcome::Saved)
                 } else {
-                    Ok(WriteOutcome::Review(file))
+                    Ok(WriteOutcome::Review(Box::new(file)))
                 }
             });
             let playhead = snapshot.playhead.take();
@@ -549,7 +497,7 @@ impl Editor {
                 editor.media_job = None;
                 match result {
                     Ok(WriteOutcome::Review(export)) => {
-                        editor.export_review = Some(export);
+                        editor.export_review = Some(super::review::Review::new(*export, sampling));
                         editor.unsaved_focus.focus(window);
                         cx.notify();
                     }

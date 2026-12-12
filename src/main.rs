@@ -24,7 +24,13 @@ enum Command {
     /// Open a project, subtitle file or media file in the editor
     Open { path: Option<PathBuf> },
     /// Convert between Etherisub projects, ETHS, SRT, WebVTT, ASS, SSA, LRC and TTML
-    Convert { input: PathBuf, output: PathBuf },
+    Convert {
+        input: PathBuf,
+        output: PathBuf,
+        /// Sample complex ASS/SSA animation at this rate (up to 100 fps)
+        #[arg(long)]
+        fps: Option<f64>,
+    },
     /// List editable subtitle streams in a media container
     Tracks { input: PathBuf },
     /// Extract an embedded subtitle stream by index
@@ -78,7 +84,7 @@ enum Command {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Some(Command::Convert { input, output }) => {
+        Some(Command::Convert { input, output, fps }) => {
             let (project, mut warnings) = formats::read(&input)?;
             let video_size = project.media.as_ref().and_then(|media| {
                 let path = input
@@ -87,13 +93,24 @@ fn main() -> Result<()> {
                     .join(media);
                 media::probe_video_size(&path).ok().flatten()
             });
-            let project = if let Some(size) = video_size {
+            let mut project = if let Some(size) = video_size {
                 let (project, additional) = formats::for_video_canvas(&project, size);
                 warnings.extend(additional);
                 project
             } else {
                 std::borrow::Cow::Borrowed(&project)
             };
+            if let Some(fps) = fps {
+                anyhow::ensure!(
+                    matches!(
+                        formats::Format::from_path(&output)?,
+                        formats::Format::Ass | formats::Format::Ssa
+                    ) && (0.01..=100.).contains(&fps),
+                    "--fps requires an ASS or SSA output and a rate between 0.01 and 100"
+                );
+                project.to_mut().fps = fps;
+                project.to_mut().frames = Default::default();
+            }
             for warning in warnings
                 .into_iter()
                 .chain(formats::write(&project, &output)?)

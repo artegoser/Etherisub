@@ -1,3 +1,4 @@
+mod comparison;
 use super::{Format, Project, encode_report, is_project_json, native};
 use anyhow::{Context, Result};
 use std::{
@@ -18,13 +19,21 @@ impl Report {
     }
 }
 
+pub(crate) struct Diagnostic {
+    pub message: String,
+    pub cue: Option<u64>,
+    pub warning: bool,
+}
+
 /// The file being reviewed is the one that will be installed. Dropping it
 /// cancels the export and leaves any existing destination untouched.
 pub(crate) struct PreparedExport {
     file: tempfile::NamedTempFile,
     pub path: PathBuf,
     pub summary: String,
-    pub details: Vec<String>,
+    pub details: Vec<Diagnostic>,
+    pub comparison: Option<Result<comparison::Comparison, String>>,
+    pub format: Format,
     warnings: Vec<&'static str>,
 }
 
@@ -66,44 +75,62 @@ impl PreparedExport {
             summary = format!("{count} cues  ·  {events} output events  ·  {bytes} bytes");
             if matches!(format, Format::Ass | Format::Ssa) {
                 let single = report.groups.iter().filter(|(_, n)| *n == 1).count();
-                details.push(format!("{single} cues fit in a single event each."));
-                let mut split: Vec<_> = report.groups.iter().filter(|(_, n)| *n > 1).collect();
-                split.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-                if !split.is_empty() {
-                    let examples = split
-                        .iter()
-                        .take(6)
-                        .map(|(id, n)| format!("#{id} ({n})"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    details.push(format!(
-                        "{} cues use multiple events, including {examples}.",
-                        split.len()
-                    ));
-                }
-            }
-            for &warning in &warnings {
-                let mut detail = warning.to_string();
-                if let Some(ids) = report.issues.get(warning) {
-                    let examples = ids
-                        .iter()
-                        .take(10)
-                        .map(|id| format!("#{id}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    detail.push_str(&format!(" · {examples}"));
-                    if ids.len() > 10 {
-                        detail.push_str(&format!(" and {} more", ids.len() - 10));
+                details.push(Diagnostic {
+                    message: format!("{single} cues fit in a single event each."),
+                    cue: None,
+                    warning: false,
+                });
+                for &(id, count) in &report.groups {
+                    if count > 1 {
+                        details.push(Diagnostic {
+                            message: format!("#{id} · {count} output events"),
+                            cue: Some(id),
+                            warning: false,
+                        });
                     }
                 }
-                details.push(detail);
             }
+            let cues = project
+                .cues
+                .iter()
+                .map(|cue| (cue.id, cue))
+                .collect::<BTreeMap<_, _>>();
+            for &warning in &warnings {
+                if let Some(ids) = report.issues.get(warning) {
+                    for &id in ids {
+                        let reason = if warning.starts_with("ASS animation was sampled") {
+                            cues.get(&id)
+                                .map(|cue| super::ass::sampling_reason(cue))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        details.push(Diagnostic {
+                            message: format!("#{id} · {warning}{reason}"),
+                            cue: Some(id),
+                            warning: true,
+                        });
+                    }
+                } else {
+                    details.push(Diagnostic {
+                        message: warning.to_owned(),
+                        cue: None,
+                        warning: true,
+                    });
+                }
+            }
+            details.sort_by_key(|d| !d.warning);
         }
+        let comparison = (review && !project.cues.is_empty()).then(|| {
+            comparison::compare(project, format, file.path()).map_err(|e| format!("{e:#}"))
+        });
         Ok(Self {
             file,
             path: path.to_owned(),
             summary,
             details,
+            comparison,
+            format,
             warnings,
         })
     }
@@ -133,11 +160,25 @@ mod tests {
         std::fs::write(&path, "previous")?;
         let pending = PreparedExport::new(&p, &path, true)?;
         assert!(pending.summary.contains("2 output events"));
+        let comparison = pending
+            .comparison
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        assert_eq!(comparison.panels.len(), 3);
+        assert!(comparison.panels[0].iter().any(|b| *b != 0));
+        assert!(comparison.panels[1].iter().any(|b| *b != 0));
         drop(pending);
         assert_eq!(std::fs::read_to_string(&path)?, "previous");
         let path = path.with_extension("srt");
         let pending = PreparedExport::new(&p, &path, true)?;
-        assert!(pending.details.iter().any(|d| d.contains("#1")));
+        assert!(
+            pending
+                .details
+                .iter()
+                .any(|d| d.message.contains("#1") && d.cue == Some(1) && d.warning)
+        );
         let summary = pending.summary.clone();
         pending.save()?;
         assert!(summary.contains(&format!("{} bytes", std::fs::metadata(path)?.len())));

@@ -202,13 +202,48 @@ impl Renderer {
         (width, height): (u32, u32),
         inspect: impl FnOnce(*const Image),
     ) -> Result<bool> {
-        let dims = (width as i32, height as i32);
         if width == 0 || height == 0 || project.cues.is_empty() {
             return Ok(self.overlay.take().is_some());
         }
         let extract_fonts = self.prepare_document_fonts(project)?;
         let mut script = Vec::new();
         formats::write_preview(project, &mut script)?;
+        self.render_script(
+            project,
+            time,
+            (width, height),
+            script,
+            extract_fonts,
+            inspect,
+        )
+    }
+
+    pub(crate) fn render_ass(
+        &mut self,
+        script: &[u8],
+        time: f64,
+        size: (u32, u32),
+    ) -> Result<bool> {
+        self.render_script(
+            &Project::default(),
+            time,
+            size,
+            script.to_vec(),
+            true,
+            |_| {},
+        )
+    }
+
+    fn render_script(
+        &mut self,
+        project: &Project,
+        time: f64,
+        (width, height): (u32, u32),
+        mut script: Vec<u8>,
+        extract_fonts: bool,
+        inspect: impl FnOnce(*const Image),
+    ) -> Result<bool> {
+        let dims = (width as i32, height as i32);
         // SAFETY: libass objects are owned by this Renderer. Rendering and copying happen synchronously.
         unsafe {
             let resize = self.size != dims;

@@ -210,7 +210,7 @@ struct Editor {
     file_picker: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     portal_parent: Option<file_picker::PortalParent>,
-    export_review: Option<crate::formats::PreparedExport>,
+    export_review: Option<document::review::Review>,
     unsaved: Option<unsaved::Confirmation>,
     unsaved_focus: FocusHandle,
     recovery: recovery::Recovery,
