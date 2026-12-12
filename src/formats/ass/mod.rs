@@ -277,7 +277,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                         cue.layout.wrap_from_project = false;
                     }
                     "alpha" => {
-                        if let Some(value) = color(value) {
+                        if let Some(value) = override_color(value) {
                             cue.set_value(
                                 Property::Opacity,
                                 start,
@@ -373,8 +373,7 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             cue.set_value(Property::Y, start, y / height);
         }
         drawing::promote(cue, &mut overrides);
-        if cue.shape.is_none()
-            && let Some(name) = row.get("Style").map(|name| name.trim())
+        if let Some(name) = row.get("Style").map(|name| name.trim())
             && project.styles.contains_key(name)
         {
             cue.style = Some(name.to_owned());
@@ -487,7 +486,7 @@ pub(super) fn apply_style(cue: &mut Cue, style: &HashMap<&str, &str>) {
                     .then(|| style_value("TertiaryColour"))
                     .flatten()
             })
-            .and_then(color)
+            .and_then(style_color)
         {
             cue.set(channel, start, Value::Rgb(components(value)));
             let alpha = if style.contains_key("TertiaryColour") {
@@ -543,14 +542,20 @@ pub(super) fn number(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-pub(super) fn color(code: &str) -> Option<u32> {
+fn style_color(code: &str) -> Option<u32> {
     let code = code.trim().trim_end_matches('&');
-    if let Some(hex) = code.strip_prefix('&') {
-        let hex = hex.strip_prefix(['H', 'h']).unwrap_or(hex);
-        u32::from_str_radix(hex, 16).ok()
+    if code.starts_with('&') {
+        override_color(code)
     } else {
         code.parse::<i64>().ok().map(|value| value as u32)
     }
+}
+
+// ASS overrides are hexadecimal even when the optional &H and & are absent.
+fn override_color(code: &str) -> Option<u32> {
+    let hex = code.trim().trim_matches('&');
+    let hex = hex.strip_prefix(['H', 'h']).unwrap_or(hex);
+    u32::from_str_radix(hex, 16).ok()
 }
 
 fn components(bgr: u32) -> [f64; 3] {
@@ -593,9 +598,14 @@ pub(super) fn tags_iter(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
         ]
         .into_iter()
         .find(|name| {
-            tag.starts_with(name)
-                && (matches!(*name, "fn" | "r")
-                    || !tag[name.len()..].starts_with(|c: char| c.is_ascii_alphabetic()))
+            tag.strip_prefix(name).is_some_and(|value| {
+                matches!(*name, "fn" | "r")
+                    || !value.starts_with(|c: char| c.is_ascii_alphabetic())
+                    || (matches!(
+                        *name,
+                        "alpha" | "1a" | "2a" | "3a" | "4a" | "c" | "1c" | "2c" | "3c" | "4c"
+                    ) && override_color(value).is_some())
+            })
         })
         .unwrap_or(tag);
         Some((&tag[..prefix.len()], &tag[prefix.len()..]))
@@ -636,7 +646,7 @@ pub(super) fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
                 "4a" => ShadowOpacity,
                 _ => Opacity,
             },
-            opacity_from_alpha(color(value)? as u8),
+            opacity_from_alpha(override_color(value)? as u8),
         ),
         "c" | "1c" | "2c" | "3c" | "4c" => {
             let property = match tag {
@@ -645,7 +655,10 @@ pub(super) fn values(tag: &str, value: &str) -> Option<Vec<(Property, Value)>> {
                 "4c" => ShadowColor,
                 _ => FillColor,
             };
-            return Some(vec![(property, Value::Rgb(components(color(value)?)))]);
+            return Some(vec![(
+                property,
+                Value::Rgb(components(override_color(value)?)),
+            )]);
         }
         _ => return None,
     };
@@ -1789,6 +1802,53 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
 
         project.cues[0].reset_placement();
         assert_eq!(bounds(&mut renderer, &project), original);
+    }
+
+    #[test]
+    fn drawing_keeps_its_track_style_and_local_paint() -> Result<()> {
+        let input = r"[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour
+Style: Paint,Arial,20,&HFFFFFF
+[Events]
+Dialogue: 0,0:00:01.00,0:00:03.00,Paint,,0,0,0,,{\p1\c&H0848E9&}m 0 0 l 20 0 20 20 0 20";
+        let (project, _) = decode(input)?;
+        assert_eq!(project.style_usage().values().copied().sum::<usize>(), 1);
+        let mut output = Vec::new();
+        encode(&project, &mut output, false)?;
+        let (restored, _) = decode(std::str::from_utf8(&output)?)?;
+        let cue = &restored.cues[0];
+        assert!(cue.shape.is_some());
+        assert_eq!(cue.style.as_deref(), Some("Paint"));
+        assert_eq!(cue.color(Property::FillColor, 2.), [0xe9, 0x48, 0x08]);
+        Ok(())
+    }
+
+    #[test]
+    fn bare_override_colors_and_alpha_are_hex_even_with_decimal_style_colors() -> Result<()> {
+        let input = r"[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour
+Style: Title,Arial,40,255
+[Events]
+Dialogue: 0,0:00:01.00,0:00:03.00,Title,,0,0,0,,{\3a57\1aA1\2cFFA010\fnBrushType}Title";
+        let (project, _) = decode(input)?;
+        let cue = &project.cues[0];
+        assert_eq!(cue.font, "BrushType");
+        assert_eq!(cue.color(Property::FillColor, 2.), [255, 0, 0]);
+        assert_eq!(cue.color(Property::SecondaryColor, 2.), [16, 160, 255]);
+        assert_eq!(
+            cue.sample(Property::StrokeOpacity, 2.),
+            opacity_from_alpha(0x57)
+        );
+        assert_eq!(
+            cue.sample(Property::FillOpacity, 2.),
+            opacity_from_alpha(0xA1)
+        );
+        let mut output = Vec::new();
+        encode(&project, &mut output, false)?;
+        let output = std::str::from_utf8(&output)?;
+        assert!(output.contains(r"\3a&H57&"));
+        assert!(output.contains(r"\1a&HA1&"));
+        Ok(())
     }
 
     #[test]
