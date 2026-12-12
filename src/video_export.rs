@@ -182,7 +182,7 @@ fn render_once(
     let mut input = format::input(source)?;
     let mut output = format::output_as(temp.path(), muxer)?;
     let source_video = crate::media::video_stream(&input).context("The source has no video")?;
-    let (project, _) =
+    let project =
         crate::formats::for_video_canvas(project, crate::media::video_size(&source_video));
     let video_id = source_video.index();
     let input_origin = origin(&input);
@@ -530,7 +530,9 @@ mod tests {
         let mut project = Project::default();
         project.add(1.0, 3.0, "Static");
         project.add(2.0, 4.0, "Animated");
-        project.cues[1].layout.effect = "Scroll up;0;360;40".into();
+        let track = project.cues[1].track_mut(crate::model::Property::Y);
+        track.set_key(0., crate::model::Value::Scalar(1.));
+        track.set_key(2., crate::model::Value::Scalar(0.));
         let mut timeline = SubtitleTiming::new(&project);
         for (time, render) in [
             (0.0, true),

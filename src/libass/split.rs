@@ -1,8 +1,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{IMAGE_TYPE_CHARACTER, Image, Overlay, Renderer};
-use crate::formats::ass::drawing as ass_drawing;
-use crate::formats::ass::source::AssOverride;
 use crate::model::{
     Project, Property, Value,
     formatting::{Change, FormatChange},
@@ -41,7 +39,12 @@ pub(crate) fn measure(
     for cue in &mut project.cues {
         if cue_id.is_some_and(|id| id != cue.id)
             || cue.shape.is_some()
-            || ass_drawing::spans(cue).next().is_some()
+            || cue
+                .layout
+                .formatting
+                .iter()
+                .flat_map(|b| &b.changes)
+                .any(|c| matches!(c, Change::Graphic(_)))
         {
             continue;
         }
@@ -54,33 +57,17 @@ pub(crate) fn measure(
                 let Ok(index) = u16::try_from(glyphs.len() + 1) else {
                     return Vec::new();
                 };
-                let bgr = u32::from(index) | (u32::from(MARKER_BLUE) << 16);
-                if character == 0 {
-                    // The initial native formatting is emitted after raw ASS overrides.
-                    cue.layout.formatting.insert(
-                        cue.layout
-                            .formatting
-                            .partition_point(|block| block.character == 0),
-                        FormatChange {
-                            character,
-                            changes: [Property::FillColor, Property::SecondaryColor]
-                                .map(|property| Change::Property {
-                                    property,
-                                    value: Value::Rgb(
-                                        [index as u8, (index >> 8) as u8, MARKER_BLUE]
-                                            .map(f64::from),
-                                    ),
-                                })
-                                .into(),
-                        },
-                    );
-                } else {
-                    cue.layout.ass_overrides.push(AssOverride {
-                        character,
-                        code: format!(r"\1c&H{bgr:06X}&\2c&H{bgr:06X}&"),
-                        mask: None,
-                    });
-                }
+                cue.layout.formatting.push(FormatChange {
+                    character,
+                    changes: [Property::FillColor, Property::SecondaryColor]
+                        .map(|property| Change::Property {
+                            property,
+                            value: Value::Rgb(
+                                [index as u8, (index >> 8) as u8, MARKER_BLUE].map(f64::from),
+                            ),
+                        })
+                        .into(),
+                });
                 glyphs.push(Glyph {
                     id: cue.id,
                     byte,
@@ -90,7 +77,7 @@ pub(crate) fn measure(
             }
             character += cluster.chars().count();
         }
-        cue.layout.ass_overrides.sort_by_key(|tag| tag.character);
+        cue.layout.formatting.sort_by_key(|block| block.character);
     }
     if glyphs.is_empty() {
         return Vec::new();

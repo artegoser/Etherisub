@@ -31,7 +31,7 @@ pub(super) fn prepare(project: &Project, replacing: bool) -> Result<Captions> {
         );
     }
     for cue in project.sorted() {
-        let text = crate::formats::ass::drawing::without_drawings(cue);
+        let text = cue.text.clone();
         if text.trim().is_empty() {
             continue;
         }

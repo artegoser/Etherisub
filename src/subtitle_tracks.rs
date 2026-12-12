@@ -454,11 +454,7 @@ impl Captions {
         captions.media = None;
         let empty = captions.cues.is_empty()
             || (chosen != SubtitleFormat::Ass
-                && captions.cues.iter().all(|cue| {
-                    crate::formats::ass::drawing::without_drawings(cue)
-                        .trim()
-                        .is_empty()
-                }));
+                && captions.cues.iter().all(|cue| cue.text.trim().is_empty()));
         ensure!(
             !empty || replacing,
             "Add at least one subtitle cue supported by the selected format"
@@ -577,10 +573,7 @@ fn remux(
             container.extension()
         );
         let project = if let Some(video) = crate::media::video_stream(&input) {
-            let (project, additional) =
-                formats::for_video_canvas(project, crate::media::video_size(&video));
-            warnings.extend(additional);
-            project
+            formats::for_video_canvas(project, crate::media::video_size(&video))
         } else {
             std::borrow::Cow::Borrowed(project)
         };
@@ -980,9 +973,7 @@ pub fn convert_extract(path: &Path, index: usize, output: &Path) -> Result<Vec<&
     let (mut project, mut warnings) = extract(path, index)?;
     let format = Format::from_path(output)?;
     if let Some(size) = crate::media::probe_video_size(path)? {
-        let (fitted, additional) = formats::for_video_canvas(&project, size);
-        project = fitted.into_owned();
-        warnings.extend(additional);
+        project = formats::for_video_canvas(&project, size).into_owned();
     }
     if format != Format::Project {
         project.media = None;

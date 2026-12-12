@@ -106,7 +106,6 @@ impl History {
             && p.layers == project.layers
             && p.speakers == project.speakers
             && p.styles == project.styles
-            && p.ass == project.ass
             && p.rendering == project.rendering;
         let slots: Option<Vec<_>> = if same_context && p.cues.len() == project.cues.len() {
             p.cues
@@ -250,7 +249,6 @@ impl History {
             || {
                 !project.cues.is_empty()
                     || !project.layers.is_empty()
-                    || project.ass.is_some()
                     || !project.rendering.is_default()
                     || !project.speakers.is_empty()
                     || !project.styles.is_empty()
@@ -258,7 +256,6 @@ impl History {
             |saved| {
                 saved.cues != project.cues
                     || saved.layers != project.layers
-                    || saved.ass != project.ass
                     || saved.rendering != project.rendering
                     || saved.speakers != project.speakers
                     || saved.styles != project.styles

@@ -1,8 +1,7 @@
-use std::borrow::Cow;
 use std::ops::Range;
 
+use super::import::AssOverride;
 use super::tags_iter;
-use crate::formats::ass::source::AssOverride;
 use crate::model::Cue;
 #[cfg(test)]
 use crate::model::formatting::Change;
@@ -177,8 +176,11 @@ pub(in crate::formats) fn parse_geometry(source: &str, scale: u8) -> Option<Geom
         .then_some(Geometry(segments))
 }
 
-pub fn spans(cue: &Cue) -> impl Iterator<Item = (Range<usize>, u8, f64)> + '_ {
-    let mut tags = cue.layout.ass_overrides.iter().peekable();
+pub(super) fn spans<'a>(
+    cue: &'a Cue,
+    overrides: &'a [AssOverride],
+) -> impl Iterator<Item = (Range<usize>, u8, f64)> + 'a {
+    let mut tags = overrides.iter().peekable();
     let mut boundaries = cue
         .text
         .char_indices()
@@ -224,12 +226,12 @@ pub fn spans(cue: &Cue) -> impl Iterator<Item = (Range<usize>, u8, f64)> + '_ {
 
 /// Decode a standalone drawing into local coordinates, retaining its paint
 /// and layout overrides. A trailing override uses boundary 1, after the shape.
-pub(in crate::formats) fn promote(cue: &mut Cue) {
+pub(super) fn promote(cue: &mut Cue, overrides: &mut Vec<AssOverride>) {
     if cue.shape.is_some() {
         return;
     }
     let Some((bytes, scale, baseline)) = ({
-        let mut spans = spans(cue);
+        let mut spans = spans(cue, overrides);
         spans.next().filter(|(bytes, _, _)| {
             spans.next().is_none()
                 && cue.text[..bytes.start].trim().is_empty()
@@ -249,7 +251,7 @@ pub(in crate::formats) fn promote(cue: &mut Cue) {
         baseline: baseline / divisor,
     });
     let end = cue.text[..bytes.end].chars().count();
-    for tag in &mut cue.layout.ass_overrides {
+    for tag in overrides.iter_mut() {
         tag.character = usize::from(tag.character >= end);
         if tags_iter(&tag.code).any(|(name, _)| matches!(name, "p" | "pbo")) {
             tag.code = tags_iter(&tag.code)
@@ -258,54 +260,8 @@ pub(in crate::formats) fn promote(cue: &mut Cue) {
                 .collect();
         }
     }
-    cue.layout
-        .ass_overrides
-        .retain(|tag| tag.mask.is_some() || !tag.code.is_empty());
+    overrides.retain(|tag| !tag.code.is_empty());
     cue.text.clear();
-}
-
-pub(in crate::formats) fn promote_masks(cue: &mut Cue) {
-    if !cue
-        .layout
-        .ass_overrides
-        .iter()
-        .any(|tag| tag.code.contains("clip"))
-    {
-        return;
-    }
-    let mut promoted = Vec::new();
-    for tag in std::mem::take(&mut cue.layout.ass_overrides) {
-        let mut start = 0;
-        for (name, value) in tags_iter(&tag.code) {
-            let Some(path) = vector_clip(name, value) else {
-                continue;
-            };
-            let at = name.as_ptr() as usize - tag.code.as_ptr() as usize - 1;
-            if start < at {
-                promoted.push(AssOverride {
-                    character: tag.character,
-                    code: tag.code[start..at].to_owned(),
-                    mask: None,
-                });
-            }
-            start = at + 1 + name.len() + value.len();
-            promoted.push(AssOverride {
-                character: tag.character,
-                code: String::new(),
-                mask: Some(Mask::new(path.into(), name == "iclip")),
-            });
-        }
-        if start == 0 {
-            promoted.push(tag);
-        } else if start < tag.code.len() {
-            promoted.push(AssOverride {
-                character: tag.character,
-                code: tag.code[start..].to_owned(),
-                mask: tag.mask,
-            });
-        }
-    }
-    cue.layout.ass_overrides = promoted;
 }
 
 pub(in crate::formats) fn vector_clip(name: &str, value: &str) -> Option<Geometry> {
@@ -324,50 +280,6 @@ pub(in crate::formats) fn vector_clip(name: &str, value: &str) -> Option<Geometr
     parse_geometry(path, scale)
 }
 
-pub fn clip_inverse(cue: &Cue) -> Option<bool> {
-    cue.masks()
-        .next()
-        .map(|_| cue.layout.inverse_clip)
-        .or_else(|| {
-            cue.layout.ass_overrides.iter().find_map(|tag| {
-                tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
-                    tags_iter(&tag.code)
-                        .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
-                })
-            })
-        })
-}
-
-pub fn without_drawings(cue: &Cue) -> String {
-    let mut text = String::new();
-    let mut start = 0;
-    for (bytes, _, _) in spans(cue) {
-        text.push_str(&cue.text[start..bytes.start]);
-        start = bytes.end;
-    }
-    text.push_str(&cue.text[start..]);
-    text
-}
-
-pub fn is_drawing(cue: &Cue) -> bool {
-    cue.shape.is_some() || spans(cue).next().is_some() && without_drawings(cue).trim().is_empty()
-}
-
-pub fn display_text(cue: &Cue) -> Cow<'_, str> {
-    if let Some(shape) = &cue.shape {
-        return Cow::Borrowed(shape.kind.label());
-    }
-    if spans(cue).next().is_none() {
-        return Cow::Borrowed(&cue.text);
-    }
-    let text = without_drawings(cue);
-    if text.trim().is_empty() {
-        Cow::Borrowed("Vector drawing")
-    } else {
-        Cow::Owned(text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,38 +296,36 @@ mod tests {
 
     #[test]
     fn finds_drawing_modes_in_mixed_unicode_text() {
-        let mut cue = Cue::new(1, 0.0, 1.0, "αm 0 0 l 10 0 10 10β");
-        cue.layout.ass_overrides = vec![
+        let cue = Cue::new(1, 0.0, 1.0, "αm 0 0 l 10 0 10 10β");
+        let overrides = vec![
             AssOverride {
                 character: 1,
                 code: "\\pbo3\\p2".into(),
-                mask: None,
             },
             AssOverride {
                 character: cue.text.chars().count() - 1,
                 code: "\\p0".into(),
-                mask: None,
             },
         ];
-        let (bytes, scale, baseline) = spans(&cue).next().unwrap();
+        let (bytes, scale, baseline) = spans(&cue, &overrides).next().unwrap();
         assert_eq!(scale, 2);
         assert_eq!(baseline, 3.);
         assert_eq!(&cue.text[bytes], "m 0 0 l 10 0 10 10");
-        assert_eq!(without_drawings(&cue), "αβ");
+        let (p, _) = super::super::decode("[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,α{\\pbo3\\p2}m 0 0 l 10 0 10 10{\\p0}β").unwrap();
+        assert_eq!(p.cues[0].text, "αβ");
     }
 
     #[test]
     fn promotes_and_edits_scaled_geometry_without_drawing_text() {
         let path = "m 0 0 l 50 0 50 40 0 40";
         let mut cue = Cue::new(1, 0.0, 2.0, path);
-        cue.layout.ass_overrides.push(AssOverride {
+        let mut overrides = vec![AssOverride {
             character: 0,
             code: r"\p2\pbo6\1c&HFFFFFF&".into(),
-            mask: None,
-        });
-        promote(&mut cue);
+        }];
+        promote(&mut cue, &mut overrides);
         assert!(cue.text.is_empty());
-        assert_eq!(cue.layout.ass_overrides[0].code, r"\1c&HFFFFFF&");
+        assert_eq!(overrides[0].code, r"\1c&HFFFFFF&");
         let shape = cue.shape.as_ref().unwrap();
         assert_eq!(shape.kind, crate::model::vector::Kind::Rectangle);
         assert_eq!(shape.dimension(0, 0.0), 25.0);
@@ -450,43 +360,21 @@ mod tests {
 
     #[test]
     fn edits_native_mask_without_touching_neighboring_overrides() {
-        let mut cue = Cue::new(1, 0.0, 2.0, "Text");
-        cue.layout.ass_overrides.push(AssOverride {
-            character: 0,
-            code: r"\pos(10,20)\iclip(2,m 0 0 l 10 0 10 10)\b1".into(),
-            mask: None,
-        });
-        promote_masks(&mut cue);
-        let mask = cue.layout.ass_overrides[1].mask.as_ref().unwrap();
-        assert_eq!(mask_code(mask), r"\iclip(m 0 0 l 5 0 5 5)");
+        let (mut native, _) = super::super::decode("[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\pos(10,20)\\iclip(2,m 0 0 l 10 0 10 10)\\b1}Text").unwrap();
+        let canvas = native.canvas_size().map(f64::from);
+        let cue = &mut native.cues[0];
+        let mask = cue.masks_mut().next().unwrap();
         assert_eq!(mask.path.points().nth(1), Some([5.0, 0.0]));
-        let mask = cue.layout.ass_overrides[1].mask.as_mut().unwrap();
         mask.path.0[0].points[0] = [2., 3.];
-        mask.inverse = false;
         assert_eq!(mask_code(mask), r"\clip(m 2 3 l 5 0 5 5)");
-        cue.layout.ass_overrides.retain(|tag| tag.mask.is_none());
-        let remaining: Vec<_> = cue
-            .layout
-            .ass_overrides
-            .iter()
-            .map(|tag| tag.code.as_str())
-            .collect();
-        assert_eq!(remaining, [r"\pos(10,20)", r"\b1"]);
+        cue.clear_clip();
+        assert!(cue.bold);
+        assert_eq!(cue.canvas_position(0., canvas), [10., 20.]);
     }
 
     #[test]
     fn edits_scaled_vector_clips_without_changing_neighboring_tags() {
-        let mut cue = Cue::new(1, 0.0, 1.0, "Text");
-        cue.layout.ass_overrides.push(AssOverride {
-            character: 0,
-            code: "\\pos(10,20)\\iclip(2,m 0 0 l 10 0 10 10)\\b1".into(),
-            mask: None,
-        });
-        let p = crate::model::Project {
-            cues: vec![cue],
-            ..Default::default()
-        };
-        let (mut native, _) = crate::formats::for_editing(p, Vec::new());
+        let (mut native, _) = super::super::decode("[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\pos(10,20)\\iclip(2,m 0 0 l 10 0 10 10)}T{\\b1}ext").unwrap();
         let cue = &mut native.cues[0];
         assert_eq!(cue.mask_inverse(), Some(true));
         let mask = cue.masks_mut().next().unwrap();

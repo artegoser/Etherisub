@@ -2,7 +2,7 @@
 //! and the cue's formatting can be represented together.
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use super::{automatic_placement, markup};
+use super::markup;
 use crate::model::{Cue, Keyframe, Project, Property, Track, Value, formatting::Change};
 
 #[derive(Default)]
@@ -244,14 +244,13 @@ pub(super) fn simplified(cue: &Cue) -> Option<Cue> {
                 .windows(3)
                 .any(|k| redundant(&k[0], &k[1], &k[2]))
     };
-    if cue.ass_event.is_some()
-        || !(cue.tracks.values().any(reducible)
-            || cue
-                .layout
-                .formatting
-                .iter()
-                .flat_map(|b| &b.changes)
-                .any(|c| matches!(c,Change::Animated{track,..} if reducible(track))))
+    if !(cue.tracks.values().any(reducible)
+        || cue
+            .layout
+            .formatting
+            .iter()
+            .flat_map(|b| &b.changes)
+            .any(|c| matches!(c,Change::Animated{track,..} if reducible(track))))
     {
         return None;
     }
@@ -297,9 +296,6 @@ fn inline_problem(track: &Track) -> Option<&'static str> {
 
 pub(super) fn compile(project: &Project, cue: &Cue) -> Result<Animation, String> {
     use Property::*;
-    if cue.ass_event.is_some() || !cue.layout.ass_overrides.is_empty() {
-        return Err("source overrides".into());
-    }
     if cue
         .shape
         .as_ref()
@@ -383,7 +379,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Result<Animation, String>
             let times = times()?;
             match property {
                 X | Y => {
-                    if automatic_placement(cue) {
+                    if cue.automatic_placement() {
                         return Err(reject("automatic placement"));
                     }
                     if let Some((prior, other)) = movement
@@ -399,7 +395,7 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Result<Animation, String>
                 Opacity => {}
                 Width | OriginX | OriginY => return Err(reject("cannot be transformed in ASS")),
                 ClipLeft | ClipTop | ClipRight | ClipBottom => {
-                    if super::drawing::clip_inverse(cue).is_some() {
+                    if cue.mask_inverse().is_some() {
                         return Err(reject("vector mask overrides the rectangle"));
                     }
                     if let Some((prior, other)) = clip
@@ -490,8 +486,6 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Result<Animation, String>
 /// tracks keep their own interior keys, rebased to the new event clock.
 pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
     if cue.tracks.values().any(Track::has_channels)
-        || cue.ass_event.is_some()
-        || !cue.layout.ass_overrides.is_empty()
         || cue
             .tracks
             .get(&Property::Feather)
@@ -529,7 +523,7 @@ pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
             return None;
         }
         if matches!(property, Property::X | Property::Y) {
-            if automatic_placement(cue) {
+            if cue.automatic_placement() {
                 return None;
             }
         } else if !Property::CLIP.contains(&property) {

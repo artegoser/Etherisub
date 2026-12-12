@@ -73,36 +73,34 @@ pub(crate) fn analyze(path: &Path, reference: usize) -> Result<Plan> {
         .filter(|stream| stream.parameters().medium() == ff::media::Type::Subtitle)
     {
         let index = stream.index();
-        let (label, estimate) =
-            if let Some(format) = SubtitleFormat::from_codec(stream.parameters().id()) {
-                let track = Track {
-                    index,
-                    format,
-                    metadata: TrackMetadata::from_stream(&stream),
-                };
-                let estimate = match extract(&source, index) {
-                    Ok((project, _)) => {
-                        let cues = project
-                            .cues
-                            .iter()
-                            .filter(|cue| {
-                                !formats::ass::drawing::is_drawing(cue)
-                                    && !formats::ass::drawing::display_text(cue).trim().is_empty()
-                            })
-                            .map(|cue| (cue.start, cue.end));
-                        estimate(reference_audio.align_subtitles(cues))
-                    }
-                    Err(error) => Estimate::Failed(format!("{error:#}")),
-                };
-                (track.label(), estimate)
-            } else {
-                let metadata = stream.metadata();
-                let title = metadata.get("title").filter(|title| !title.is_empty());
-                (
-                    title.map_or_else(|| format!("Subtitle track {index}"), str::to_owned),
-                    Estimate::Unsupported,
-                )
+        let (label, estimate) = if let Some(format) =
+            SubtitleFormat::from_codec(stream.parameters().id())
+        {
+            let track = Track {
+                index,
+                format,
+                metadata: TrackMetadata::from_stream(&stream),
             };
+            let estimate = match extract(&source, index) {
+                Ok((project, _)) => {
+                    let cues = project
+                        .cues
+                        .iter()
+                        .filter(|cue| !cue.is_drawing() && !cue.display_text().trim().is_empty())
+                        .map(|cue| (cue.start, cue.end));
+                    estimate(reference_audio.align_subtitles(cues))
+                }
+                Err(error) => Estimate::Failed(format!("{error:#}")),
+            };
+            (track.label(), estimate)
+        } else {
+            let metadata = stream.metadata();
+            let title = metadata.get("title").filter(|title| !title.is_empty());
+            (
+                title.map_or_else(|| format!("Subtitle track {index}"), str::to_owned),
+                Estimate::Unsupported,
+            )
+        };
         tracks.push(TrackResult {
             index,
             label,

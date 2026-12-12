@@ -7,7 +7,6 @@ use anyhow::{Context, Result, ensure};
 use libloading::Library;
 
 use crate::formats;
-use crate::formats::ass::source::{AssDocument, AssLine};
 use crate::model::{
     Project, Value,
     formatting::{Change, ColorMatrix, FontResource},
@@ -112,9 +111,7 @@ pub struct Renderer {
     size: (i32, i32),
     overlay: Option<Overlay>,
     attached_fonts: Vec<crate::subtitle_tracks::Font>,
-    document: Option<Arc<AssDocument>>,
     project_fonts: Option<Arc<Vec<FontResource>>>,
-    has_document_fonts: bool,
     track_coverage: bool,
     video_matrix: Option<ColorMatrix>,
 }
@@ -176,9 +173,7 @@ impl Renderer {
                 size: (0, 0),
                 overlay: None,
                 attached_fonts: fonts.to_vec(),
-                document: None,
                 project_fonts: None,
-                has_document_fonts: false,
                 track_coverage: false,
                 video_matrix: None,
             })
@@ -205,17 +200,10 @@ impl Renderer {
         if width == 0 || height == 0 || project.cues.is_empty() {
             return Ok(self.overlay.take().is_some());
         }
-        let extract_fonts = self.prepare_document_fonts(project)?;
+        self.prepare_document_fonts(project)?;
         let mut script = Vec::new();
         formats::write_preview(project, &mut script)?;
-        self.render_script(
-            project,
-            time,
-            (width, height),
-            script,
-            extract_fonts,
-            inspect,
-        )
+        self.render_script(project, time, (width, height), script, false, inspect)
     }
 
     pub(crate) fn render_ass(
@@ -304,27 +292,17 @@ impl Renderer {
         self.overlay.take()
     }
 
-    fn prepare_document_fonts(&mut self, project: &Project) -> Result<bool> {
-        let document = project.ass.as_ref();
+    fn prepare_document_fonts(&mut self, project: &Project) -> Result<()> {
         let fonts = (!project.rendering.fonts.is_empty()).then_some(&project.rendering.fonts);
         let same = |old: Option<&Arc<Vec<FontResource>>>, new| match (old, new) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             (None, None) => true,
             _ => false,
         };
-        let changed = !same(self.project_fonts.as_ref(), fonts)
-            || match (&self.document, document) {
-                (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
-                (None, None) => false,
-                _ => true,
-            };
-        if !changed {
-            return Ok(false);
+        if same(self.project_fonts.as_ref(), fonts) {
+            return Ok(());
         }
-        let has_source_fonts = document.is_some_and(|doc| {
-            doc.lines.iter().any(|line| matches!(line, AssLine::Source(text) if text.trim().eq_ignore_ascii_case("[Fonts]")))
-        });
-        if self.has_document_fonts {
+        if self.project_fonts.is_some() {
             // Embedded fonts are owned by libass's library, across track reloads.
             *self = self.fork()?;
         }
@@ -358,10 +336,8 @@ impl Renderer {
                 );
             }
         }
-        self.document = document.cloned();
         self.project_fonts = fonts.cloned();
-        self.has_document_fonts = has_source_fonts || fonts.is_some();
-        Ok(has_source_fonts)
+        Ok(())
     }
 }
 
@@ -660,8 +636,7 @@ impl Drop for Renderer {
 }
 
 pub(crate) fn cue_changes_over_time(cue: &crate::model::Cue) -> bool {
-    !cue.layout.effect.is_empty()
-        || cue.tracks.values().any(|track| track.keys.len() > 1)
+    cue.tracks.values().any(|track| track.keys.len() > 1)
         || cue.paths().any(|shape| shape.keys.len() > 1)
         || cue
             .layout
@@ -669,11 +644,6 @@ pub(crate) fn cue_changes_over_time(cue: &crate::model::Cue) -> bool {
             .iter()
             .flat_map(|block| &block.changes)
             .any(|change| matches!(change, Change::Animated { .. } | Change::Highlight { .. }))
-        || cue.layout.ass_overrides.iter().any(|block| {
-            [r"\move", r"\t", r"\fad", r"\k", r"\K"]
-                .iter()
-                .any(|tag| block.code.contains(tag))
-        })
 }
 
 pub fn snapshot(project: &Project, time: f64) -> Project {
@@ -699,7 +669,7 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
         .filter(|cue| cue.contains(time))
         .map(|cue| {
             let mut snapshot = cue.clone();
-            snapshot.layout.automatic_placement = Some(formats::automatic_placement(cue));
+            snapshot.layout.automatic_placement = Some(cue.automatic_placement());
             for change in snapshot
                 .layout
                 .formatting
@@ -711,13 +681,6 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
                 }
             }
             for (&property, track) in &mut snapshot.tracks {
-                if cue
-                    .ass_event
-                    .as_ref()
-                    .is_some_and(|event| event.uses_native_track(property, track))
-                {
-                    continue;
-                }
                 track.value = if property.is_color() {
                     Value::Rgb(cue.color(property, time).map(f64::from))
                 } else {
@@ -741,7 +704,6 @@ pub fn snapshot_active(project: &Project, time: f64) -> Project {
         canvas_from_video: project.canvas_from_video,
         fps: project.fps,
         cues,
-        ass: project.ass.clone(),
         rendering: project.rendering.clone(),
         styles: if needs_presets {
             project.styles.clone()

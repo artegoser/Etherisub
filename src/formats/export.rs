@@ -1,5 +1,5 @@
 mod comparison;
-use super::{Format, Project, encode_report, is_project_json, native};
+use super::{Format, Project, encode_report, is_project_json};
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -42,25 +42,27 @@ pub(crate) struct PreparedExport {
     warnings: Vec<&'static str>,
 }
 
+pub(super) fn temporary_file(path: &Path) -> Result<tempfile::NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(tempfile::NamedTempFile::new_in(parent)?)
+}
+
 impl PreparedExport {
     pub fn new(project: &Project, path: &Path, review: bool) -> Result<Self> {
         let format = Format::from_path(path)?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let mut file = temporary_file(path)?;
         let mut report = Report::default();
         let warnings;
         {
             let mut out = BufWriter::new(file.as_file_mut());
             warnings = if is_project_json(path) {
                 project.validate()?;
-                let (project, warnings) = native::project(project);
-                project.validate()?;
                 serde_json::to_writer_pretty(&mut out, project.with_storage_canvas().as_ref())?;
                 writeln!(out)?;
-                warnings
+                Vec::new()
             } else {
                 encode_report(project, format, &mut out, review.then_some(&mut report))?
             };

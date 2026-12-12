@@ -30,8 +30,7 @@ struct ProjectFile {
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
     let mut subtitles = Vec::new();
-    let (project, warnings) = super::native::project(project);
-    super::eths::write(&project, &mut subtitles)?;
+    super::eths::write(project, &mut subtitles)?;
     let file = ProjectFile {
         subtitles: ByteBuf::from(subtitles),
         placements: project
@@ -50,7 +49,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     ciborium::into_writer(&file, out).context("Encode Etherisub project")?;
-    Ok(warnings)
+    Ok(Vec::new())
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {

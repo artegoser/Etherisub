@@ -107,7 +107,7 @@ pub(super) fn write(
     out: &mut impl Write,
     mut report: Option<&mut Report>,
 ) -> Result<Vec<&'static str>> {
-    let (project, mut warnings) = super::native::project(project);
+    let mut warnings = Vec::new();
     let mut issues = Vec::new();
     let mut previous_end = None;
     for cue in project.sorted() {

@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::formats::ass::source::{AssDocument, AssEvent, AssOverride};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -617,7 +616,6 @@ pub struct Cue {
     pub style: Option<String>,
     pub(crate) style_overrides: track_tools::StyleOverrides,
     pub tracks: std::collections::BTreeMap<Property, Track>,
-    pub ass_event: Option<Arc<AssEvent>>,
     pub(crate) original_placement: Option<Placement>,
 }
 
@@ -639,12 +637,10 @@ pub struct Layout {
     pub wrap_from_project: bool,
     pub border_style: u8,
     pub actor: String,
-    pub effect: String,
     pub inverse_clip: bool,
     pub margins: Option<[f64; 3]>,
     pub formatting: Vec<formatting::FormatChange>,
     pub soft_breaks: BTreeSet<usize>,
-    pub ass_overrides: Vec<AssOverride>,
 }
 
 impl Default for Layout {
@@ -656,12 +652,10 @@ impl Default for Layout {
             wrap_from_project: true,
             border_style: 1,
             actor: String::new(),
-            effect: String::new(),
             inverse_clip: false,
             margins: None,
             formatting: Vec::new(),
             soft_breaks: BTreeSet::new(),
-            ass_overrides: Vec::new(),
         }
     }
 }
@@ -765,7 +759,6 @@ impl Cue {
             style: None,
             style_overrides: Default::default(),
             tracks: Default::default(),
-            ass_event: None,
             original_placement: None,
         }
     }
@@ -805,9 +798,6 @@ impl Cue {
                 character
             }
         };
-        for tag in &mut self.layout.ass_overrides {
-            tag.character = move_boundary(tag.character);
-        }
         for block in &mut self.layout.formatting {
             block.character = move_boundary(block.character);
         }
@@ -1056,7 +1046,6 @@ pub struct Project {
     pub layers: std::collections::BTreeMap<i32, String>,
     pub speakers: std::collections::BTreeSet<String>,
     pub styles: std::collections::BTreeMap<String, track_tools::CueStyle>,
-    pub ass: Option<Arc<AssDocument>>,
     pub rendering: Arc<formatting::RenderSettings>,
 }
 
@@ -1094,7 +1083,6 @@ impl Default for Project {
             layers: Default::default(),
             speakers: Default::default(),
             styles: Default::default(),
-            ass: None,
             rendering: Default::default(),
         }
     }
@@ -1218,12 +1206,7 @@ impl Project {
             cue.id
         );
         ensure!(
-            cue.shape.as_ref().is_none_or(vector::Shape::valid)
-                && cue
-                    .layout
-                    .ass_overrides
-                    .iter()
-                    .all(|block| { block.mask.as_ref().is_none_or(|m| m.valid()) }),
+            cue.shape.as_ref().is_none_or(vector::Shape::valid),
             "Invalid vector geometry for cue {}",
             cue.id
         );

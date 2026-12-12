@@ -242,7 +242,6 @@ impl Editor {
             .collect();
         self.document.project.cues.clear();
         self.document.project.layers.clear();
-        self.document.project.ass = None;
         self.document.project.rendering = Default::default();
         self.document.path = None;
         self.document.embedded = None;

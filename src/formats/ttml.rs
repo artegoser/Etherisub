@@ -53,7 +53,7 @@ pub(super) fn write(
     out: &mut impl Write,
     mut report: Option<&mut Report>,
 ) -> Result<Vec<&'static str>> {
-    let (project, mut warnings) = super::native::project(project);
+    let mut warnings = Vec::new();
     writeln!(
         out,
         r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" xml:lang="" xml:space="preserve"><head><layout>"#
@@ -91,7 +91,7 @@ pub(super) fn write(
                 VERTICAL[a / 3],
                 HORIZONTAL[a % 3]
             )?;
-            for (part, run, _) in timed_text::runs(&project, cue) {
+            for (part, run, _) in timed_text::runs(project, cue) {
                 let [r, g, b] = run.value(Property::FillColor, cue.start).rgb();
                 let scalar = |p| run.value(p, cue.start).scalar();
                 let alpha = (255. * scalar(Property::Opacity) * scalar(Property::FillOpacity))

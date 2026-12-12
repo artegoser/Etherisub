@@ -1031,10 +1031,14 @@ mod tests {
 
     #[test]
     fn video_waits_for_matching_subtitles_and_can_use_a_prefetched_overlay() {
-        let scene = |time, text, effect: &str| {
+        let scene = |time, text, animated: bool| {
             let mut project = Project::default();
             project.add(0.0, 3.0, text);
-            project.cues[0].layout.effect = effect.to_owned();
+            if animated {
+                let track = project.cues[0].track_mut(crate::model::Property::Y);
+                track.set_key(0., crate::model::Value::Scalar(1.));
+                track.set_key(3., crate::model::Value::Scalar(0.));
+            }
             Arc::new(Scene {
                 time,
                 project,
@@ -1053,17 +1057,17 @@ mod tests {
             inverted: None,
         };
         let mut renderer = Renderer::new();
-        renderer.frame = Some(frame(scene(1.0, "Previous caption", "")));
-        let upcoming = scene(2.0, "Next caption", "");
+        renderer.frame = Some(frame(scene(1.0, "Previous caption", false)));
+        let upcoming = scene(2.0, "Next caption", false);
         renderer.latest = Some(upcoming.clone());
         assert!(!renderer.video_ready(Sync::Video));
         renderer.prefetched = vec![frame(upcoming)];
         assert!(renderer.video_ready(Sync::Video));
-        renderer.latest = Some(scene(2.04, "Next caption", ""));
+        renderer.latest = Some(scene(2.04, "Next caption", false));
         assert!(renderer.video_ready(Sync::Video));
 
-        renderer.prefetched = vec![frame(scene(2.0, "Next caption", "Scroll up;0;360;40"))];
-        renderer.latest = Some(scene(2.04, "Next caption", "Scroll up;0;360;40"));
+        renderer.prefetched = vec![frame(scene(2.0, "Next caption", true))];
+        renderer.latest = Some(scene(2.04, "Next caption", true));
         assert!(!renderer.video_ready(Sync::Video));
     }
 

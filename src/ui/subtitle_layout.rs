@@ -114,7 +114,6 @@ impl<'a> CueRender<'a> {
                 height: project.height,
                 canvas_from_video: project.canvas_from_video,
                 fps: project.fps,
-                ass: project.ass.clone(),
                 rendering: project.rendering.clone(),
                 styles: project.styles.clone(),
                 ..Project::default()

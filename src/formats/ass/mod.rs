@@ -1,9 +1,9 @@
 mod animation;
-pub(crate) mod drawing;
-pub(super) mod fonts;
-pub(super) mod markup;
+mod drawing;
+mod fonts;
+mod import;
+mod markup;
 mod mask;
-pub(crate) mod source;
 mod ssa;
 
 use std::collections::HashMap;
@@ -13,13 +13,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 
 use super::note;
-use crate::formats::ass::source::{AssDocument, AssEvent, AssField, AssLine, AssOverride};
 use crate::model::{
     Cue, Project, Property, Track, Value,
-    formatting::{Change, ColorMatrix},
+    formatting::{Change, ColorMatrix, FontResource},
     timecode,
     track_tools::CueStyle,
 };
+use import::AssOverride;
 
 pub(super) const EVENT_FIELDS: [&str; 10] = [
     "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text",
@@ -32,6 +32,20 @@ fn opacity_from_alpha(alpha: u8) -> f64 {
     1. - f64::from(alpha) / 255.
 }
 
+pub(super) fn dialogue_lines(text: &str) -> Vec<&str> {
+    let mut events = false;
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            if line.starts_with('[') {
+                events = line == "[Events]";
+            }
+            events && line.starts_with("Dialogue:")
+        })
+        .collect()
+}
+
 pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
     let mut project = Project::default();
     let mut warnings = Vec::new();
@@ -40,34 +54,64 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
     let mut event_fields = EVENT_FIELDS.to_vec();
     let mut styles = HashMap::new();
     let mut events = Vec::new();
-    let mut lines = Vec::new();
-
-    for source in text.lines() {
-        let line = source.trim();
+    let render = Arc::make_mut(&mut project.rendering);
+    render.scale_outline_and_shadow = Some(false);
+    let mut reference = [None, None];
+    let mut lines = text.lines().map(str::trim).peekable();
+    while let Some(line) = lines.next() {
         if line.starts_with('[') {
             section = line;
         }
         if section == "[Events]"
             && let Some(value) = line.strip_prefix("Dialogue:")
         {
-            events.push((source, value.trim_start(), event_fields.clone()));
-            lines.push(AssLine::Dialogue(events.len() as u64));
+            events.push((value.trim_start(), event_fields.clone()));
             continue;
         }
-        lines.push(AssLine::Source(source.to_owned()));
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
         let value = value.trim();
         match (section, key) {
+            ("[Script Info]", "Title") => render.title = value.to_owned(),
+            ("[Script Info]", "LayoutResX") => reference[0] = value.parse().ok(),
+            ("[Script Info]", "LayoutResY") => reference[1] = value.parse().ok(),
+            ("[Script Info]", "WrapStyle") => render.wrapping = value.parse().ok(),
+            ("[Script Info]", "ScaledBorderAndShadow") => {
+                render.scale_outline_and_shadow = Some(value.eq_ignore_ascii_case("yes"));
+            }
+            ("[Script Info]", "YCbCr Matrix") => render.color_matrix = import::color_matrix(value),
+            ("[Fonts]", "fontname") => {
+                let mut data = String::new();
+                while let Some(next) = lines.next_if(|next| {
+                    !next.is_empty()
+                        && next.bytes().all(|b| (33..=96).contains(&b))
+                        && !(next.starts_with('[') && next.ends_with(']'))
+                        && !next.starts_with("fontname:")
+                }) {
+                    data.push_str(next);
+                }
+                let bytes = fonts::unpack_resource(&data);
+                if !bytes.is_empty() {
+                    Arc::make_mut(&mut render.fonts)
+                        .push(FontResource::new(value.to_owned(), bytes));
+                }
+            }
             ("[Script Info]", "PlayResX") => project.width = value.parse()?,
             ("[Script Info]", "PlayResY") => project.height = value.parse()?,
-            ("[V4+ Styles]" | "[V4 Styles]", "Format") => {
+            ("[V4+ Styles]" | "[V4 Styles]" | "[V4++ Styles]", "Format") => {
                 style_fields = value.split(',').map(str::trim).collect()
             }
-            ("[V4+ Styles]" | "[V4 Styles]", "Style") => {
+            ("[V4+ Styles]" | "[V4 Styles]" | "[V4++ Styles]", "Style") => {
                 let row = style_row(&style_fields, value);
                 if let Some(name) = row.get("Name") {
+                    let mut reference = Cue::new(0, 0.0, 1.0, "");
+                    apply_style(&mut reference, &row);
+                    reference.layout.margins = Some(margins(&row, |_| None));
+                    reference.layout.alignment = style_alignment(&row);
+                    project
+                        .styles
+                        .insert((*name).to_owned(), CueStyle::from_cue(&reference, 0.0));
                     styles.insert(*name, row);
                 }
             }
@@ -83,7 +127,11 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
     let width = f64::from(project.width);
     let height = f64::from(project.height);
     let empty_style = HashMap::new();
-    for (line, event, event_fields) in events {
+    if let [Some(width), Some(height)] = reference {
+        render.reference_size = Some([width, height]);
+    }
+    let wrap = *render.wrapping.get_or_insert(0);
+    for (event, event_fields) in events {
         let event_values: Vec<_> = event.splitn(event_fields.len(), ',').collect();
         let row: HashMap<_, _> = event_fields
             .iter()
@@ -99,8 +147,10 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             .and_then(|s| crate::model::parse_time(s))
             .context("Invalid ASS cue end")?;
         ensure!(end > start, "ASS cue ends before or at its start");
-        project.add(start, end, "");
+        let id = project.cues.len() as u64 + 1;
+        project.cues.push(project.new_cue(id, start, end, ""));
         let cue = project.cues.last_mut().unwrap();
+        let mut overrides = Vec::new();
         let style = row.get("Style").and_then(|name| styles.get(name.trim()));
         let style = style.unwrap_or(&empty_style);
         let [left, right, vertical] = margins(style, |key| row.get(key).copied());
@@ -115,31 +165,30 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             .unwrap_or_default();
         apply_style(cue, style);
         cue.layout.actor = row.get("Name").unwrap_or(&"").trim().to_owned();
-        cue.layout.effect = row.get("Effect").unwrap_or(&"").trim().to_owned();
+        cue.layout.margins = Some([left, right, vertical]);
+        cue.layout.wrap = wrap;
         cue.set_value(Property::Width, start, (width - left - right) / width);
         let alignment = style_alignment(style);
         let mut positioned = false;
         let mut fade = None;
-        let mut content = String::new();
+        let mut character = 0;
         let mut remainder = row.get("Text").copied().unwrap_or("");
         while let Some((before, after)) = remainder.split_once('{') {
-            content.push_str(before);
+            append_text(cue, before, &mut character);
             let Some((tags, rest)) = after.split_once('}') else {
-                content.push('{');
+                append_text(cue, "{", &mut character);
                 remainder = after;
                 break;
             };
             remainder = rest;
-            let character = plain_text(&content).chars().count();
             if !tags.is_empty() {
-                cue.layout.ass_overrides.push(AssOverride {
+                overrides.push(AssOverride {
                     character,
                     code: tags.to_owned(),
-                    mask: None,
                 });
             }
             for (tag, value) in tags_iter(tags) {
-                if !content.is_empty() && !matches!(tag, "pos" | "move" | "fad" | "fade") {
+                if character != 0 && !matches!(tag, "pos" | "move" | "fad" | "fade") {
                     continue;
                 }
                 match tag {
@@ -301,11 +350,8 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
                 _ => unreachable!(),
             }
         }
-        content.push_str(remainder);
-        cue.text = plain_text(&content);
-        let alignment = cue
-            .layout
-            .ass_overrides
+        append_text(cue, remainder, &mut character);
+        let alignment = overrides
             .iter()
             .flat_map(|tag| tags_iter(&tag.code))
             .find(|(name, _)| matches!(*name, "an" | "a"))
@@ -326,17 +372,30 @@ pub fn decode(text: &str) -> Result<(Project, Vec<&'static str>)> {
             cue.set_value(Property::X, start, x / width);
             cue.set_value(Property::Y, start, y / height);
         }
+        drawing::promote(cue, &mut overrides);
+        if cue.shape.is_none()
+            && let Some(name) = row.get("Style").map(|name| name.trim())
+            && project.styles.contains_key(name)
+        {
+            cue.style = Some(name.to_owned());
+        }
+        cue.layout.automatic_placement = Some(!positioned && cue.shape.is_none());
+        if let Some(effect) = row
+            .get("Effect")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            import::convert_scroll(effect, cue, [width, height], &mut warnings);
+        }
+        import::formatting(
+            cue,
+            overrides,
+            [width, height],
+            &project.styles,
+            &mut warnings,
+        );
         cue.remember_placement();
-        drawing::promote(cue);
-        drawing::promote_masks(cue);
-        cue.ass_event = Some(Arc::new(AssEvent {
-            line: line.to_owned(),
-            format: event_fields.into_iter().map(str::to_owned).collect(),
-            values: event_values.into_iter().map(str::to_owned).collect(),
-            baseline: Box::new(cue.clone()),
-        }));
     }
-    project.ass = Some(Arc::new(AssDocument { lines }));
     Ok((project, warnings))
 }
 
@@ -461,10 +520,20 @@ pub(super) fn alignment(tag: &str, value: &str) -> Option<u8> {
     }
 }
 
-fn plain_text(text: &str) -> String {
-    text.replace("\\N", "\n")
-        .replace("\\n", "\n")
-        .replace("\\h", "\u{a0}")
+fn append_text(cue: &mut Cue, text: &str, character: &mut usize) {
+    let mut chars = text.chars().peekable();
+    while let Some(mut ch) = chars.next() {
+        if ch == '\\'
+            && let Some(escape) = chars.next_if(|c| matches!(c, 'n' | 'N' | 'h'))
+        {
+            if escape == 'n' {
+                cue.layout.soft_breaks.insert(*character);
+            }
+            ch = if escape == 'h' { '\u{a0}' } else { '\n' };
+        }
+        cue.text.push(ch);
+        *character += 1;
+    }
 }
 
 pub(super) fn number(text: &str) -> Option<f64> {
@@ -753,28 +822,12 @@ pub(super) fn encode_mapped(
 ) -> Result<Vec<&'static str>> {
     let preview = mode == Mode::Preview;
     let ssa = mode == Mode::Ssa;
-    let (native, mut warnings) = if ssa {
-        super::native::project(project)
-    } else {
-        (std::borrow::Cow::Borrowed(project), Vec::new())
-    };
-    let project = native.as_ref();
+    let mut warnings = Vec::new();
     if project.media.is_some() {
         note(
             &mut warnings,
             "The media reference is only stored in the project format",
         );
-    }
-    if let Some(document) = &project.ass {
-        encode_document(
-            project,
-            document,
-            out,
-            preview,
-            &mut warnings,
-            report.map(|r| &mut r.groups),
-        )?;
-        return Ok(warnings);
     }
     writeln!(
         out,
@@ -825,7 +878,7 @@ pub(super) fn encode_mapped(
             if cue.shape.is_some()
                 || cue.tracks.values().any(|t| !t.keys.is_empty())
                 || cue.masks().next().is_some()
-                || !automatic_placement(cue)
+                || !cue.automatic_placement()
             {
                 note(
                     &mut issues,
@@ -999,325 +1052,6 @@ fn write_editor_styles(out: &mut impl Write, names: [&str; 2]) -> Result<()> {
     Ok(())
 }
 
-fn encode_document(
-    project: &Project,
-    document: &AssDocument,
-    out: &mut impl Write,
-    preview: bool,
-    warnings: &mut Vec<&'static str>,
-    mut groups: Option<&mut Vec<(u64, usize)>>,
-) -> Result<()> {
-    let mut cues: HashMap<_, _> = project.cues.iter().map(|cue| (cue.id, cue)).collect();
-    let source = document.lines.iter().filter_map(|line| match line {
-        AssLine::Source(line) => Some(line.as_str()),
-        AssLine::Dialogue(_) => None,
-    });
-    let mut suffix = 0;
-    let editor_styles = loop {
-        let names = [
-            format!("Etherisub Outline {suffix}"),
-            format!("Etherisub Box {suffix}"),
-        ];
-        if !source
-            .clone()
-            .any(|line| names.iter().any(|name| line.contains(name)))
-        {
-            break names;
-        }
-        suffix += 1;
-    };
-    let mut style_header = project.cues.iter().any(|cue| {
-        cue.ass_event
-            .as_ref()
-            .is_none_or(|event| event.field_changed(cue, AssField::BorderStyle))
-    });
-    let mut default_style = preview
-        && !source.clone().any(|line| {
-            matches!(
-                line.trim(),
-                "[V4 Styles]" | "[V4+ Styles]" | "[V4++ Styles]"
-            )
-        });
-    for line in &document.lines {
-        match line {
-            AssLine::Source(line) => {
-                if default_style && line.trim() == "[Events]" {
-                    write_editor_styles(out, ["Default", "Box"])?;
-                    default_style = false;
-                }
-                if style_header && line.trim() == "[Events]" {
-                    write_editor_styles(out, editor_styles.each_ref().map(String::as_str))?;
-                    style_header = false;
-                }
-                writeln!(out, "{line}")?;
-            }
-            AssLine::Dialogue(id) => {
-                if let Some(cue) = cues.remove(id) {
-                    record_cue(out, &mut groups, cue.id, |out| {
-                        encode_source_cue(project, cue, out, preview, warnings, &editor_styles)
-                    })?;
-                }
-            }
-        }
-    }
-    if !cues.is_empty() {
-        if style_header {
-            write_editor_styles(out, editor_styles.each_ref().map(String::as_str))?;
-        }
-        writeln!(out, "\n[Events]\nFormat: {}", EVENT_FIELDS.join(", "))?;
-        for cue in project
-            .sorted()
-            .into_iter()
-            .filter(|cue| cues.contains_key(&cue.id))
-        {
-            let format = cue
-                .ass_event
-                .as_ref()
-                .map(|event| &event.format)
-                .filter(|format| format.as_slice() != EVENT_FIELDS);
-            if let Some(format) = format {
-                writeln!(out, "Format: {}", format.join(", "))?;
-            }
-            record_cue(out, &mut groups, cue.id, |out| {
-                encode_source_cue(project, cue, out, preview, warnings, &editor_styles)
-            })?;
-            if format.is_some() {
-                writeln!(out, "Format: {}", EVENT_FIELDS.join(", "))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn uses_source_style(cue: &Cue) -> bool {
-    cue.ass_event.as_ref().is_some_and(|event| {
-        cue.tracks == event.baseline.tracks
-            && AssField::ALL
-                .into_iter()
-                .all(|field| !event.field_changed(cue, field))
-    })
-}
-
-fn position_tag(name: &str) -> bool {
-    matches!(name, "pos" | "move")
-}
-
-fn has_position(cue: &Cue) -> bool {
-    cue.layout
-        .ass_overrides
-        .iter()
-        .any(|tag| tags_iter(&tag.code).any(|(name, _)| position_tag(name)))
-}
-
-pub(crate) fn automatic_placement(cue: &Cue) -> bool {
-    !drawing::is_drawing(cue)
-        && cue.layout.automatic_placement.unwrap_or_else(|| {
-            cue.ass_event.as_ref().is_some_and(|event| {
-                !has_position(cue)
-                    && [Property::X, Property::Y]
-                        .into_iter()
-                        .all(|property| !event.track_changed(&cue.tracks, property))
-            })
-        })
-}
-
-fn dialogue_fields(line: &str, count: usize) -> Vec<String> {
-    line.trim_start_matches("Dialogue: ")
-        .splitn(count, ',')
-        .map(str::to_owned)
-        .collect()
-}
-
-fn encode_source_cue(
-    project: &Project,
-    cue: &Cue,
-    out: &mut impl Write,
-    preview: bool,
-    warnings: &mut Vec<&'static str>,
-    editor_styles: &[String; 2],
-) -> Result<()> {
-    let Some(event) = &cue.ass_event else {
-        let mut generated = Vec::new();
-        encode_cue(
-            project,
-            cue,
-            &mut generated,
-            Mode::ass(preview),
-            warnings,
-            ["Default", "Box"],
-        )?;
-        for line in String::from_utf8(generated)?.lines() {
-            let mut fields = dialogue_fields(line, EVENT_FIELDS.len());
-            fields[3].clone_from(&editor_styles[usize::from(cue.layout.border_style == 3)]);
-            writeln!(out, "Dialogue: {}", fields.join(","))?;
-        }
-        return Ok(());
-    };
-    let base = &event.baseline;
-    let body_unchanged = cue.text == base.text
-        && cue.shape == base.shape
-        && cue.layout.ass_overrides == base.layout.ass_overrides;
-    let source_style = uses_source_style(cue);
-    let automatic = automatic_placement(cue);
-    let placement_changed = !drawing::is_drawing(cue) && automatic == has_position(base);
-    let animated_path = !preview && cue.paths().any(|shape| shape.keys.len() > 1);
-    if source_style
-        && !animated_path
-        && !placement_changed
-        && body_unchanged
-        && cue.start == base.start
-        && cue.end == base.end
-        && cue.render_layer() == base.render_layer()
-        && cue.layout.actor == base.layout.actor
-        && cue.layout.effect == base.layout.effect
-    {
-        writeln!(out, "{}", event.line)?;
-        return Ok(());
-    }
-
-    let mut generated = Vec::new();
-    if !source_style || animated_path || (!automatic && placement_changed) {
-        encode_cue(
-            project,
-            cue,
-            &mut generated,
-            Mode::ass(preview),
-            warnings,
-            ["Default", "Box"],
-        )?;
-    }
-    let generated = String::from_utf8(generated)?;
-    let generated_lines: Vec<_> = generated.lines().collect();
-    let changed = |property| event.track_changed(&cue.tracks, property);
-    let field_changed = |field| event.field_changed(cue, field);
-    let alignment_changed = field_changed(AssField::Alignment);
-    let wrapping_changed = field_changed(AssField::Wrap);
-    let position_changed = !automatic
-        && (placement_changed
-            || changed(Property::X)
-            || changed(Property::Y)
-            || ((alignment_changed || changed(Property::Width)) && !has_position(cue)));
-    let origin_changed = changed(Property::OriginX) || changed(Property::OriginY);
-    let clip_changed =
-        field_changed(AssField::InverseClip) || Property::CLIP.iter().any(|&p| changed(p));
-    let uses_editor_style = field_changed(AssField::BorderStyle);
-    let source = event.format.iter().zip(&event.values);
-    for line in generated_lines
-        .iter()
-        .copied()
-        .map(Some)
-        .chain(generated_lines.is_empty().then_some(None))
-    {
-        let generated = line.map(|line| dialogue_fields(line, EVENT_FIELDS.len()));
-        let generated_field = |field: &str| {
-            let columns = generated.as_ref()?;
-            let index = EVENT_FIELDS.iter().position(|&name| name == field)?;
-            columns.get(index).map(String::as_str)
-        };
-        let body = if source_style && body_unchanged && !animated_path && !placement_changed {
-            None
-        } else {
-            let native = generated_field("Text")
-                .and_then(|text| text.strip_prefix('{')?.split_once('}'))
-                .map_or("", |(tags, _)| tags);
-            let extra: String = tags_iter(native)
-                .filter(|&(tag, value)| {
-                    uses_editor_style
-                        || match tag {
-                            "an" => alignment_changed,
-                            "q" => wrapping_changed,
-                            "pos" => position_changed,
-                            "org" => origin_changed,
-                            "clip" | "iclip" => clip_changed,
-                            "fn" => field_changed(AssField::Font),
-                            "b" => field_changed(AssField::Bold),
-                            "i" => field_changed(AssField::Italic),
-                            "u" => field_changed(AssField::Underline),
-                            "s" => field_changed(AssField::Strike),
-                            "1a" | "2a" | "3a" | "4a" => {
-                                changed(Property::Opacity)
-                                    || values(tag, value)
-                                        .is_some_and(|pairs| pairs.iter().any(|(p, _)| changed(*p)))
-                            }
-                            _ => values(tag, value)
-                                .is_some_and(|pairs| pairs.iter().any(|(p, _)| changed(*p))),
-                        }
-                })
-                .map(|(tag, value)| format!("\\{tag}{value}"))
-                .collect();
-            let mut extra = extra;
-            if !source_style && cue.font.is_empty() && field_changed(AssField::Font) {
-                extra.push_str("\\fn");
-            }
-            Some(ass_text(
-                project,
-                cue,
-                |tag| {
-                    ((automatic || position_changed) && position_tag(tag))
-                        || (alignment_changed && matches!(tag, "an" | "a"))
-                        || (wrapping_changed && tag == "q")
-                        || (origin_changed && tag == "org")
-                        || (clip_changed && matches!(tag, "clip" | "iclip"))
-                },
-                &extra,
-                generated_field("Start")
-                    .and_then(crate::model::parse_time)
-                    .filter(|_| generated_lines.len() > 1)
-                    .map(|time| cue.local(time)),
-                "",
-            ))
-        };
-        let fields =
-            source
-                .clone()
-                .map(|(name, original)| {
-                    match name.as_str() {
-                        "Layer" if cue.render_layer() != base.render_layer() => {
-                            Some(cue.render_layer().to_string())
-                        }
-                        "Start"
-                            if event.line.is_empty()
-                                || generated_lines.len() > 1
-                                || cue.start != base.start =>
-                        {
-                            Some(generated_field("Start").map_or_else(
-                                || event_timecode(cue.start, preview, true),
-                                str::to_owned,
-                            ))
-                        }
-                        "End"
-                            if event.line.is_empty()
-                                || generated_lines.len() > 1
-                                || cue.end != base.end =>
-                        {
-                            Some(generated_field("End").map_or_else(
-                                || event_timecode(cue.end, preview, false),
-                                str::to_owned,
-                            ))
-                        }
-                        "Name" if cue.layout.actor != base.layout.actor => {
-                            Some(cue.layout.actor.replace([',', '\n', '\r'], ""))
-                        }
-                        "Effect" if cue.layout.effect != base.layout.effect => {
-                            Some(cue.layout.effect.replace([',', '\n', '\r'], ""))
-                        }
-                        "Style" if uses_editor_style => {
-                            Some(editor_styles[usize::from(cue.layout.border_style == 3)].clone())
-                        }
-                        "MarginL" | "MarginR" if changed(Property::Width) => {
-                            generated_field(name).map(str::to_owned)
-                        }
-                        "Text" => body.clone(),
-                        _ => None,
-                    }
-                    .unwrap_or_else(|| original.clone())
-                })
-                .collect::<Vec<_>>();
-        writeln!(out, "Dialogue: {}", fields.join(","))?;
-    }
-    Ok(())
-}
-
 fn event_centiseconds(time: f64, preview: bool, start: bool) -> f64 {
     let centiseconds = time * 100.0;
     if !preview {
@@ -1329,11 +1063,6 @@ fn event_centiseconds(time: f64, preview: bool, start: bool) -> f64 {
     }
 }
 
-fn event_timecode(time: f64, preview: bool, start: bool) -> String {
-    timecode(event_centiseconds(time, preview, start) / 100.0, '.', 2)
-}
-
-/// Return the source presentation time and the next distinct ASS timestamp.
 fn sample_interval(project: &Project, at: u64, end: u64) -> (f64, u64) {
     let starts = project.frames.starts();
     let seconds = at as f64 / 100.;
@@ -1381,13 +1110,7 @@ fn encode_cue(
     let animated_path = cue.paths().any(|shape| !shape.keys.is_empty());
     let animated = cue.layout.formatting.iter().flat_map(|block| &block.changes)
         .any(|change| matches!(change,Change::Animated{track,..} if !animation::inline_supported(track))) || cue.paths().any(|shape| shape.keys.len() > 1)
-        || cue.tracks.iter().any(|(property, track)| {
-            track.keys.len() > 1
-                && cue
-                    .ass_event
-                    .as_ref()
-                    .is_none_or(|event| !event.uses_native_track(*property, track))
-        });
+        || cue.tracks.values().any(|track| track.keys.len() > 1);
     let mut sampling = None;
     let animation = if !animated {
         animation::Animation::default()
@@ -1457,8 +1180,7 @@ fn encode_cue(
         .filter(|_| !feathered && !ssa)
         .map(|(_, s)| s)
         .filter(|s| !cue.layout.inverse_clip && s.matches_appearance(cue));
-    let automatic = automatic_placement(cue);
-    let omit = |tag: &str| automatic && position_tag(tag);
+    let automatic = cue.automatic_placement();
     let restores_cue_style = changes().any(|change| {
         matches!(
             change,
@@ -1468,8 +1190,8 @@ fn encode_cue(
     let timed = dynamic
         && changes()
             .any(|change| matches!(change, Change::Animated { .. } | Change::Highlight { .. }));
-    let static_text = (!animated_path && !restores_cue_style && !timed)
-        .then(|| ass_text(project, cue, omit, "", None, ""));
+    let static_text =
+        (!animated_path && !restores_cue_style && !timed).then(|| ass_text(project, cue, None, ""));
     if cue.text.contains(['{', '}'])
         || ["\\N", "\\n", "\\h"]
             .iter()
@@ -1557,7 +1279,7 @@ fn encode_cue(
             write!(effects, "\\org({x:.6},{y:.6})")?;
         }
         if !has_clip_override
-            && drawing::clip_inverse(cue).is_none()
+            && cue.mask_inverse().is_none()
             && (Property::CLIP
                 .iter()
                 .any(|property| cue.tracks.contains_key(property))
@@ -1618,7 +1340,6 @@ fn encode_cue(
             format!("\\fn{font}")
         };
         let actor = cue.layout.actor.replace([',', '\n', '\r'], "");
-        let effect = cue.layout.effect.replace([',', '\n', '\r'], "");
         let alignment = if has_alignment_override
             || linked.is_some_and(|(_, s)| s.alignment == cue.layout.alignment)
         {
@@ -1651,8 +1372,6 @@ fn encode_cue(
                 std::borrow::Cow::Owned(ass_text(
                     project,
                     cue,
-                    omit,
-                    "",
                     dynamic.then(|| cue.local(sample)),
                     &appearance,
                 ))
@@ -1660,7 +1379,7 @@ fn encode_cue(
             std::borrow::Cow::Borrowed,
         );
         let tags = format!("{alignment}{position}{wrap}{appearance}{}", animation.tags);
-        let mut body = format!("{style},{actor},{left:.0},{right:.0},{vertical:.0},{effect},");
+        let mut body = format!("{style},{actor},{left:.0},{right:.0},{vertical:.0},,");
         let prefix = body.len();
         if !tags.is_empty() {
             write!(body, "{{{tags}}}")?;
@@ -1697,56 +1416,14 @@ fn encode_cue(
     Ok(sampling)
 }
 
-fn ass_text(
-    project: &Project,
-    cue: &Cue,
-    omit: impl Fn(&str) -> bool,
-    after_leading: &str,
-    sample: Option<f64>,
-    appearance: &str,
-) -> String {
-    let spacing = source_spacing(cue);
-    ass_body(
-        project,
-        cue,
-        omit,
-        after_leading,
-        sample,
-        appearance,
-        |index| spacing.get(&index).copied(),
-    )
-}
-
-fn ass_body(
-    project: &Project,
-    cue: &Cue,
-    omit: impl Fn(&str) -> bool,
-    after_leading: &str,
-    sample: Option<f64>,
-    appearance: &str,
-    spacing: impl Fn(usize) -> Option<&'static str>,
-) -> String {
+fn ass_text(project: &Project, cue: &Cue, sample: Option<f64>, appearance: &str) -> String {
     let mut output = String::new();
-    let mut tags = cue.layout.ass_overrides.iter().peekable();
     let mut formatting = cue.layout.formatting.iter().peekable();
     let push_tags = |output: &mut String, code: &str| {
         if !code.is_empty() {
             output.push('{');
             output.push_str(&code.replace(['{', '}', '\n', '\r'], ""));
             output.push('}');
-        }
-    };
-    let code = |tag: &AssOverride| {
-        if let Some(mask) = &tag.mask {
-            return drawing::mask_code(mask);
-        }
-        if tags_iter(&tag.code).any(|(name, _)| omit(name)) {
-            tags_iter(&tag.code)
-                .filter(|(name, _)| !omit(name))
-                .map(|(name, value)| format!("\\{name}{value}"))
-                .collect::<String>()
-        } else {
-            tag.code.clone()
         }
     };
     let rotated = [
@@ -1807,9 +1484,7 @@ fn ass_body(
                     current_style = name.as_ref().and_then(|n| project.styles.get(n));
                     if name.is_none() {
                         code.push_str(appearance);
-                    } else if project.ass.is_none()
-                        && let Some(style) = current_style
-                    {
+                    } else if let Some(style) = current_style {
                         write_style_effects(&mut code, style);
                         if compound && cue.feathered() {
                             use Property::*;
@@ -1829,10 +1504,6 @@ fn ass_body(
         }
         push_tags(output, &code);
     };
-    while let Some(tag) = tags.next_if(|tag| tag.character == 0) {
-        push_tags(&mut output, &code(tag));
-    }
-    push_tags(&mut output, after_leading);
     for block in std::iter::from_fn(|| formatting.next_if(|block| block.character == 0)) {
         native(&mut output, block);
     }
@@ -1847,13 +1518,6 @@ fn ass_body(
         for block in std::iter::from_fn(|| formatting.next_if(|block| block.character <= index)) {
             native(&mut output, block);
         }
-        while let Some(tag) = tags.next_if(|tag| tag.character <= index) {
-            push_tags(&mut output, &code(tag));
-        }
-        if let Some(escape) = spacing(index) {
-            output.push_str(escape);
-            continue;
-        }
         match character {
             '{' => output.push('｛'),
             '}' => output.push('｝'),
@@ -1862,9 +1526,6 @@ fn ass_body(
             '\u{a0}' => output.push_str("\\h"),
             _ => output.push(character),
         }
-    }
-    for tag in tags {
-        push_tags(&mut output, &code(tag));
     }
     for block in formatting {
         native(&mut output, block);
@@ -1891,61 +1552,6 @@ fn write_style_effects(out: &mut String, style: &crate::model::track_tools::CueS
             markup::write(&Change::Property { property, value }, out);
         }
     }
-}
-
-pub(super) fn source_spacing(cue: &Cue) -> HashMap<usize, &'static str> {
-    let mut spacing = HashMap::new();
-    let Some(event) = &cue.ass_event else {
-        return spacing;
-    };
-    let Some(original) = event
-        .format
-        .iter()
-        .position(|name| name == "Text")
-        .and_then(|index| event.values.get(index))
-    else {
-        return spacing;
-    };
-    let old_text = &event.baseline.text;
-    let prefix = old_text
-        .chars()
-        .zip(cue.text.chars())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let old_size = old_text.chars().count();
-    let new_size = cue.text.chars().count();
-    let suffix = old_text
-        .chars()
-        .rev()
-        .zip(cue.text.chars().rev())
-        .take(old_size.min(new_size) - prefix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut index = 0;
-    let mut rest = original.as_str();
-    while let Some(character) = rest.chars().next() {
-        if character == '{'
-            && let Some((_, after)) = rest.split_once('}')
-        {
-            rest = after;
-            continue;
-        }
-        if let Some(escape) = ["\\n", "\\N", "\\h"]
-            .into_iter()
-            .find(|code| rest.starts_with(code))
-        {
-            if index < prefix {
-                spacing.insert(index, escape);
-            } else if index >= old_size - suffix && index < old_size {
-                spacing.insert(new_size - (old_size - index), escape);
-            }
-            rest = &rest[escape.len()..];
-        } else {
-            rest = &rest[character.len_utf8()..];
-        }
-        index += 1;
-    }
-    spacing
 }
 
 #[cfg(test)]
@@ -2118,7 +1724,7 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Default,,20,30,40,,{\an7\move(50,60,110,120)\k
         let (mut project, warnings) = decode(source).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let cue = &mut project.cues[0];
-        assert!(!cue.layout.ass_overrides.is_empty());
+        assert!(!cue.layout.formatting.is_empty());
         let original = cue.tracks.clone();
         let original_alignment = cue.layout.alignment;
         cue.center_in_frame(0.0);
@@ -2203,7 +1809,7 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
     }
 
     #[test]
-    fn preserves_imported_motion_and_samples_native_edits() {
+    fn preserves_imported_motion_and_compiles_edited_segments() {
         let (mut project, warnings) = decode("[Script Info]\nPlayResX: 1000\nPlayResY: 500\n[Events]\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an5\\move(200,250,800,250)\\c&HFF0000&}hi").unwrap();
         let cue = &project.cues[0];
         assert!(warnings.is_empty());
@@ -2223,8 +1829,14 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\a5\an3\pos(115,72)\fs38}Pivo
         output.clear();
         encode(&project, &mut output, false).unwrap();
         let (samples, _) = decode(std::str::from_utf8(&output).unwrap()).unwrap();
-        assert_eq!(samples.cues.len(), 20);
-        assert!((samples.cues[10].sample(Property::X, 2.0) - 0.6).abs() < 0.001);
+        assert_eq!(samples.cues.len(), 2);
+        for time in [1.0, 1.5, 2.0, 2.5] {
+            let cue = samples.cues.iter().find(|c| c.contains(time)).unwrap();
+            assert!(
+                (cue.sample(Property::X, time) - project.cues[0].sample(Property::X, time)).abs()
+                    < 0.001
+            );
+        }
     }
 
     #[test]
@@ -2276,6 +1888,25 @@ Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\an7\pos(100,50)\p1}m 0 0 l 6
     }
 
     #[test]
+    fn scrolling_is_imported_as_editable_keys_and_a_clip() -> Result<()> {
+        let (p, warnings) = decode(
+            "[Script Info]\nPlayResY: 400\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,Scroll up;40;360;10,Hello",
+        )?;
+        let cue = &p.cues[0];
+        assert!(!cue.automatic_placement());
+        assert_eq!(cue.sample(Property::ClipTop, 0.), 0.1);
+        assert_eq!(cue.sample(Property::ClipBottom, 0.), 0.9);
+        assert_eq!(cue.sample(Property::Y, 1.), 0.65);
+        assert!(warnings.iter().any(|w| w.contains("scrolling")));
+        let mut out = Vec::new();
+        encode(&p, &mut out, false)?;
+        let text = String::from_utf8(out)?;
+        assert!(!text.contains("Scroll up"));
+        assert!(text.contains(r"\move("));
+        Ok(())
+    }
+
+    #[test]
     fn placement_mode_survives_styling_and_keeps_manual_position_available() {
         let input = r"[Script Info]
 PlayResX: 640
@@ -2285,8 +1916,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:01.00,0:00:02.00,Default,,20,20,20,,{\pos(100,300)\i1}Manual
 Dialogue: 0,0:00:01.00,0:00:02.00,Default,,20,20,20,,Automatic";
         let (mut project, _) = decode(input).unwrap();
-        assert!(!automatic_placement(&project.cues[0]));
-        assert!(automatic_placement(&project.cues[1]));
+        assert!(!project.cues[0].automatic_placement());
+        assert!(project.cues[1].automatic_placement());
         project.cues[0].layout.automatic_placement = Some(true);
         project.cues[1].set_value(Property::Width, 1.0, 0.5);
         let script = |project: &Project, preview| {
@@ -2297,12 +1928,18 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,,20,20,20,,Automatic";
         for preview in [true, false] {
             let output = script(&project, preview);
             assert!(!output.contains("\\pos("));
-            assert!(output.contains("{\\i1}Manual"));
+            let (reopened, _) = decode(&output).unwrap();
+            assert_eq!(reopened.cues[0].text, "Manual");
+            assert!(reopened.cues[0].italic);
         }
         project.cues[0].layout.automatic_placement = Some(false);
         project.cues[1].layout.automatic_placement = Some(false);
         let output = script(&project, true);
         assert_eq!(output.matches("\\pos(").count(), 2);
-        assert!(output.contains("\\pos(100,300)"));
+        let (reopened, _) = decode(&output).unwrap();
+        assert_eq!(
+            reopened.cues[0].canvas_position(1., [640., 360.]),
+            [100., 300.]
+        );
     }
 }

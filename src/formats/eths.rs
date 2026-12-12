@@ -29,9 +29,8 @@ struct Subtitles {
 }
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
-    let (project, warnings) = super::native::project(project);
     project.validate()?;
-    let mut project = project.into_owned();
+    let mut project = project.clone();
     project.normalize_track();
     let subtitles = Subtitles {
         cues: project
@@ -50,7 +49,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     ciborium::into_writer(&subtitles, out).context("Encode Etherisub subtitles")?;
-    Ok(warnings)
+    Ok(Vec::new())
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
@@ -244,7 +243,9 @@ mod tests {
             return;
         };
         for time in [0.0, 0.5, 1.5] {
-            renderer.render(&project, time, (640, 360)).unwrap();
+            renderer
+                .render_ass(source.as_bytes(), time, (640, 360))
+                .unwrap();
             let original = renderer.overlay().unwrap().bgra.clone();
             renderer.render(&restored, time, (640, 360)).unwrap();
             assert!(

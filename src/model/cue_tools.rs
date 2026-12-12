@@ -77,7 +77,6 @@ impl Project {
         for cue in cues.into_iter().skip(1) {
             append_styled_text(&mut merged, cue);
         }
-        merged.ass_event = None;
         self.validate_cue(&merged)
             .context("Cannot merge these cues")?;
         let id = merged.id;
@@ -147,12 +146,6 @@ impl Project {
         right.text = rest.to_owned();
         let left_end = first.chars().count();
         let right_start = cue.text[..cue.text.len() - rest.len()].chars().count();
-        left.layout
-            .ass_overrides
-            .retain(|tag| tag.character <= left_end);
-        for tag in &mut right.layout.ass_overrides {
-            tag.character = tag.character.saturating_sub(right_start);
-        }
         left.layout
             .formatting
             .retain(|block| block.character <= left_end);

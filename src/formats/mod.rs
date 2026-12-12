@@ -1,12 +1,10 @@
-pub(crate) mod ass;
-pub(crate) use ass::automatic_placement;
+mod ass;
 mod ether;
 mod eths;
 mod export;
 pub(crate) use export::PreparedExport;
 use export::Report;
 mod lrc;
-mod native;
 mod timed_text;
 mod ttml;
 
@@ -16,7 +14,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::formats::ass::source::AssLine;
 use crate::model::Project;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,31 +54,19 @@ pub fn write_preview(project: &Project, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn for_video_canvas(
-    project: &Project,
-    size: [u32; 2],
-) -> (std::borrow::Cow<'_, Project>, Vec<&'static str>) {
+pub(crate) fn for_video_canvas(project: &Project, size: [u32; 2]) -> std::borrow::Cow<'_, Project> {
     if project.canvas_from_video && project.canvas_size() == size {
-        return (std::borrow::Cow::Borrowed(project), Vec::new());
+        return std::borrow::Cow::Borrowed(project);
     }
-    let (project, warnings) = native::project(project);
-    let mut project = project.into_owned();
+    let mut project = project.clone();
     project.fit_video_canvas(size);
-    (std::borrow::Cow::Owned(project), warnings)
+    std::borrow::Cow::Owned(project)
 }
 
 pub(crate) fn for_editing(
-    project: Project,
-    mut warnings: Vec<&'static str>,
+    mut project: Project,
+    warnings: Vec<&'static str>,
 ) -> (Project, Vec<&'static str>) {
-    let (native, additional) = native::project(&project);
-    for warning in additional {
-        note(&mut warnings, warning);
-    }
-    let mut project = match native {
-        std::borrow::Cow::Owned(project) => project,
-        std::borrow::Cow::Borrowed(_) => project,
-    };
     if project
         .rendering
         .fonts
@@ -120,7 +105,6 @@ impl AssSource {
         previous: &Project,
     ) -> Result<(Project, Vec<&'static str>)> {
         use std::collections::HashMap;
-        use std::sync::Arc;
 
         ensure!(
             source
@@ -130,15 +114,18 @@ impl AssSource {
         );
         let (mut project, warnings) = decode(Format::Ass, source)?;
         project.speakers.clone_from(&previous.speakers);
-        project.styles.clone_from(&previous.styles);
-        let before = decode(Format::Ass, &self.text)?.0;
-        let event_line = |cue: &crate::model::Cue| {
-            cue.ass_event
-                .as_ref()
-                .map_or_else(String::new, |event| event.line.clone())
-        };
-        let before: Vec<_> = before.cues.iter().map(event_line).collect();
-        let after: Vec<_> = project.cues.iter().map(event_line).collect();
+        for (name, style) in &previous.styles {
+            project
+                .styles
+                .entry(name.clone())
+                .or_insert_with(|| style.clone());
+        }
+        let before = ass::dialogue_lines(&self.text);
+        let after = ass::dialogue_lines(source);
+        ensure!(
+            after.len() == project.cues.len(),
+            "Could not match ASS source cue boundaries"
+        );
         let mut positions = HashMap::<_, Vec<usize>>::new();
         for (index, line) in after.iter().enumerate() {
             positions.entry(line).or_default().push(index);
@@ -174,17 +161,12 @@ impl AssSource {
             .map(|cue| cue.id)
             .max()
             .unwrap_or_default();
-        let mut ids = HashMap::new();
         let mut original_index = 0;
         let mut parsed = std::mem::take(&mut project.cues).into_iter().peekable();
         while let Some(mut cue) = parsed.next() {
-            let first_id = cue.id;
             if let Some(&(id, count)) = retained.get(&original_index) {
                 let original = originals[&id];
-                if count > 1
-                    || (original.ass_event.is_none()
-                        && original.tracks.values().any(|track| track.keys.len() > 1))
-                {
+                if count > 1 || original.tracks.values().any(|track| track.keys.len() > 1) {
                     cue = original.clone();
                     for _ in 1..count {
                         parsed.next();
@@ -201,21 +183,7 @@ impl AssSource {
                 cue.id = next;
                 original_index += 1;
             }
-            ids.insert(first_id, cue.id);
             project.cues.push(cue);
-        }
-        if let Some(document) = &mut project.ass {
-            Arc::make_mut(document).lines.retain_mut(|line| match line {
-                AssLine::Dialogue(id) => {
-                    if let Some(&next) = ids.get(id) {
-                        *id = next;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                AssLine::Source(_) => true,
-            });
         }
         project.validate()?;
         Ok((project, warnings))
@@ -250,6 +218,18 @@ fn decode_bytes(format: Format, bytes: &[u8]) -> Result<(Project, Vec<&'static s
     }
 }
 
+/// Direct ASS copies preserve script sections and tags that have no native equivalent.
+pub fn copy_ass(input: &Path, output: &Path) -> Result<()> {
+    let bytes = fs::read(input).with_context(|| format!("Read {}", input.display()))?;
+    decode_bytes(Format::Ass, &bytes).with_context(|| format!("Parse {}", input.display()))?;
+    let mut file = export::temporary_file(output)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(output)
+        .with_context(|| format!("Save {}", output.display()))?;
+    Ok(())
+}
+
 pub fn write(project: &Project, path: &Path) -> Result<Vec<&'static str>> {
     PreparedExport::new(project, path, false)?.save()
 }
@@ -258,11 +238,7 @@ fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     let text = text.trim_start_matches('\u{feff}');
     let (project, warnings) = match format {
         Format::Project | Format::Eths => bail!("Use the native file reader"),
-        Format::Ssa => {
-            let (source, warnings) = ass::decode(&text.replace('\r', ""))?;
-            for_editing(source, warnings)
-        }
-        Format::Ass => ass::decode(&text.replace('\r', ""))?,
+        Format::Ssa | Format::Ass => ass::decode(&text.replace('\r', ""))?,
         Format::Lrc => lrc::read(text)?,
         Format::Ttml => ttml::read(text)?,
         Format::Srt | Format::Vtt => timed_text::read(format, text)?,
@@ -480,6 +456,21 @@ mod tests {
             project.cues[0].sample(Property::Opacity, 0.0),
             1.0 - 80.0 / 255.0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn direct_ass_copy_preserves_source_and_validates_before_replacement() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input.ass");
+        let output = dir.path().join("output.ass");
+        let source = "\u{feff}[Script Info]\r\n; note\r\n[Events]\r\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\unknown42}Text\r\n";
+        fs::write(&input, source)?;
+        copy_ass(&input, &output)?;
+        assert_eq!(fs::read(&output)?, source.as_bytes());
+        fs::write(&input, "[Events]\nDialogue: bad")?;
+        assert!(copy_ass(&input, &output).is_err());
+        assert_eq!(fs::read(&output)?, source.as_bytes());
         Ok(())
     }
 

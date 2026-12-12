@@ -85,7 +85,13 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Some(Command::Convert { input, output, fps }) => {
-            let (project, mut warnings) = formats::read(&input)?;
+            if fps.is_none()
+                && formats::Format::from_path(&input)? == formats::Format::Ass
+                && formats::Format::from_path(&output)? == formats::Format::Ass
+            {
+                return formats::copy_ass(&input, &output);
+            }
+            let (project, warnings) = formats::read(&input)?;
             let video_size = project.media.as_ref().and_then(|media| {
                 let path = input
                     .parent()
@@ -94,9 +100,7 @@ fn main() -> Result<()> {
                 media::probe_video_size(&path).ok().flatten()
             });
             let mut project = if let Some(size) = video_size {
-                let (project, additional) = formats::for_video_canvas(&project, size);
-                warnings.extend(additional);
-                project
+                formats::for_video_canvas(&project, size)
             } else {
                 std::borrow::Cow::Borrowed(&project)
             };

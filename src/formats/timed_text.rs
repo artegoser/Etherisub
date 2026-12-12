@@ -552,7 +552,7 @@ pub(super) fn write(
     out: &mut impl Write,
     mut report: Option<&mut super::Report>,
 ) -> Result<Vec<&'static str>> {
-    let (project, mut warnings) = super::native::project(project);
+    let mut warnings = Vec::new();
     let web = format == Format::Vtt;
     if web {
         writeln!(out, "WEBVTT\n")?;
@@ -568,7 +568,7 @@ pub(super) fn write(
     for cue in project.sorted() {
         let mut row_written = false;
         if has_text(cue, &mut issues) {
-            let row = render_row(&project, cue, web, &mut issues);
+            let row = render_row(project, cue, web, &mut issues);
             if seen.contains(&row) {
                 note(
                     &mut issues,
