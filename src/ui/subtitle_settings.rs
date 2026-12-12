@@ -54,6 +54,7 @@ pub(super) fn wrapping_choices(default: &'static str) -> Vec<Choice<Option<u8>>>
 impl Editor {
     pub(super) fn open_subtitle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_inline(false, window, cx);
+        self.close_karaoke();
         self.cue_tools.managing_styles = false;
         self.cue_tools.editing_from = None;
         self.subtitle_settings_scroll.set_offset(Point::default());

@@ -22,19 +22,28 @@ impl Editor {
         let selected = if project_settings { None } else { self.cue() };
         let vector = selected.is_some_and(crate::model::Cue::is_drawing);
         let tab = self.inspector.tab;
-        let scroll = if project_settings {
+        let karaoke = self.karaoke_open();
+        let scroll = if karaoke {
+            &self.formatting_editor.karaoke_scroll
+        } else if project_settings {
             &self.subtitle_settings_scroll
         } else {
             &self.inspector.scroll[tab as usize]
         };
         let header = self.inspector_header(selected, project_settings, cx);
         let editing_style = self.managed_style_name();
-        let style_list_visible = if project_settings {
-            self.cue_tools.managing_styles && editing_style.is_none()
-        } else {
-            selected.is_some() && !vector && tab == InspectorTab::Style && !self.has_selected_text()
-        };
-        let fields = if let Some(name) = editing_style {
+        let style_list_visible = !karaoke
+            && if project_settings {
+                self.cue_tools.managing_styles && editing_style.is_none()
+            } else {
+                selected.is_some()
+                    && !vector
+                    && tab == InspectorTab::Style
+                    && !self.has_selected_text()
+            };
+        let fields = if karaoke {
+            selected.map(|cue| form().child(self.karaoke_controls(cue, cx)))
+        } else if let Some(name) = editing_style {
             Some(form().child(self.style_editor(name, &self.document.project.styles[name], cx)))
         } else if project_settings {
             Some(
@@ -201,6 +210,8 @@ impl Editor {
     ) -> Div {
         let p = palette(cx);
         let tab = self.inspector.tab;
+        let karaoke = self.karaoke_open();
+        let selected = selected.filter(|_| !karaoke);
         let vector = selected.is_some_and(crate::model::Cue::is_drawing);
         div()
             .flex()
@@ -220,7 +231,9 @@ impl Editor {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(14.0))
-                            .child(if self.managed_style_name().is_some() {
+                            .child(if karaoke {
+                                "Karaoke"
+                            } else if self.managed_style_name().is_some() {
                                 "Edit shared style"
                             } else if project_settings {
                                 "Subtitle settings"
@@ -228,6 +241,17 @@ impl Editor {
                                 "Properties"
                             }),
                     )
+                    .when(karaoke, |header| {
+                        header.child(
+                            crate::ui::controls::form_button("close-karaoke", "check", "Done")
+                                .primary()
+                                .on_click(cx.listener(|editor, _, window, cx| {
+                                    editor.close_karaoke();
+                                    editor.focus.focus(window);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(project_settings, |header| {
                         header.child(
                             crate::ui::controls::form_button(
@@ -371,6 +395,20 @@ impl Editor {
                     .justify_between()
                     .h(px(24.0))
                     .child(section_title("Subtitle text", p))
+                    .when(selection.is_none() && !cue.text.trim().is_empty(), |row| {
+                        row.child(
+                            crate::ui::controls::form_button(
+                                "edit-karaoke",
+                                "wave-sine",
+                                "Karaoke",
+                            )
+                            .on_click(
+                                cx.listener(|editor, _, window, cx| {
+                                    editor.open_karaoke(window, cx)
+                                }),
+                            ),
+                        )
+                    })
                     .when_some(selection, |row, bytes| {
                         row.child(value_field::label(
                             format!("{} selected", cue.text[bytes.clone()].chars().count()),
@@ -476,8 +514,7 @@ impl Editor {
         form()
             .child(content)
             .when(!vector, |form| {
-                form.children(self.karaoke_controls(cue, cx))
-                    .children(self.soft_break_controls(cue, cx))
+                form.children(self.soft_break_controls(cue, cx))
             })
             .child(
                 section("Timing", p).child(

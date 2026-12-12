@@ -1,14 +1,16 @@
 use gpui::{prelude::*, *};
-use gpui_component::Disableable;
+use gpui_component::{Disableable, Sizable, button::Button};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Address, effect_section};
+use super::Address;
 use crate::model::{
     Cue,
     formatting::{Change, FormatChange, Highlight},
 };
 use crate::ui::{
-    Editor, IconLabel, icon_button,
+    Editor,
+    controls::form_button,
+    icon,
     selector::{Choice, Selector},
     theme::palette,
     value_field,
@@ -373,8 +375,51 @@ fn tap_end(cue: &mut Cue, index: usize, time: f64) -> bool {
 }
 
 impl Editor {
+    pub(in crate::ui) fn karaoke_open(&self) -> bool {
+        !self.subtitle_settings_open
+            && self
+                .formatting_editor
+                .karaoke
+                .is_some_and(|(id, _)| self.selected == Some(id))
+    }
+
+    pub(in crate::ui) fn close_karaoke(&mut self) {
+        self.formatting_editor.karaoke = None;
+        self.formatting_editor.karaoke_zoom = false;
+    }
+
+    pub(in crate::ui) fn open_karaoke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_inline(false, window, cx);
+        let Some(cue) = self
+            .cue()
+            .filter(|c| !c.is_drawing() && !c.text.trim().is_empty())
+        else {
+            self.report("Select a text cue to edit karaoke", cx);
+            return;
+        };
+        let id = cue.id;
+        let time = cue.local(self.playback.time);
+        let index = words(cue)
+            .iter()
+            .position(|w| time >= w.start && time < w.end)
+            .unwrap_or(0);
+        if self.subtitle_settings_open {
+            self.close_subtitle_settings(window, cx);
+        }
+        self.set_font_picker_open(false, window, cx);
+        self.inspector.close_colors(window, cx);
+        self.wheel_scroll.cancel();
+        self.formatting_editor
+            .karaoke_scroll
+            .set_offset(Point::default());
+        self.formatting_editor.karaoke = Some((id, index));
+        self.formatting_editor.karaoke_zoom = false;
+        self.focus.focus(window);
+        cx.notify();
+    }
+
     pub(in crate::ui) fn tap_karaoke(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.inspector.tab != crate::ui::inspector::InspectorTab::Caption {
+        if !self.karaoke_open() {
             return false;
         }
         let Some(cue) = self.cue() else {
@@ -591,51 +636,56 @@ impl Editor {
         let id = cue.id;
         let index = insertion_index(&words(cue), &selection.clone().unwrap_or(0..cue.text.len()));
         let label = if index.is_none() {
-            "Already timed"
+            "Edit karaoke"
         } else if selection.is_some() {
             "Time selected words"
         } else {
-            "Time words"
+            "Time all words"
         };
-        icon_button(
-            "karaoke-start",
-            "wave-sine",
-            IconLabel::Text(label),
-            false,
-            cx.listener(move |editor, _, window, cx| {
-                if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id)
-                    && let Some(index) = index
+        form_button("karaoke-start", "wave-sine", label)
+            .disabled(index.is_some() && text.unicode_words().next().is_none())
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                if editor.selected != Some(id) {
+                    return;
+                }
+                editor.open_karaoke(window, cx);
+                if let Some(index) = index
+                    && let Some(cue) = editor.cue_mut()
                     && start_karaoke(cue, selection.clone())
                 {
                     editor.formatting_editor.karaoke = Some((id, index));
-                    editor.select_inspector_tab(
-                        crate::ui::inspector::InspectorTab::Caption,
-                        window,
-                        cx,
-                    );
-                    editor.focus.focus(window);
                     editor.note_change(cx);
                 }
-            }),
-            cx,
-        )
-        .disabled(index.is_none() || text.unicode_words().next().is_none())
-        .w_full()
-        .justify_start()
-        .border_1()
-        .border_color(rgb(palette(cx).line))
+            }))
     }
 
-    pub(in crate::ui) fn karaoke_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Option<Div> {
-        if cue.shape.is_some() || cue.text.trim().is_empty() {
-            return None;
-        }
+    pub(in crate::ui) fn karaoke_controls(&self, cue: &Cue, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let id = cue.id;
         let words = words(cue);
-        let section = effect_section("Karaoke", "wave-sine", words.is_empty(), p);
+        let section = div().flex().flex_col().gap(px(14.));
+        let group = |label: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(9.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.base))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+        };
         if words.is_empty() {
-            return Some(section.child(self.start_word_button(cue, cx)));
+            return section.child(
+                group("Word timing")
+                    .child(div().child(cue.text.clone()))
+                    .child(value_field::label(
+                        "Start with even timing, then drag word edges or tap K during playback.",
+                        cx,
+                    ))
+                    .child(self.start_word_button(cue, cx)),
+            );
         }
         let selected = self
             .formatting_editor
@@ -681,188 +731,209 @@ impl Editor {
         let end = cue.local(self.document.project.snap(self.playback.time));
         let can_set_end =
             self.playback.time >= start && self.playback.time <= cue.end && end > word.start;
-        let word_list = div()
-            .id("karaoke-words")
-            .flex()
-            .flex_wrap()
-            .gap(px(4.0))
-            .max_h(px(132.0))
-            .overflow_y_scroll()
-            .children(words.iter().enumerate().map(|(index, word)| {
-                let at = (start + word.start).clamp(cue.start, cue.end);
-                let label = if word.text.is_empty() {
-                    "Pause"
+        let jump = |next: bool| {
+            let index = if next {
+                (selected + 1).min(count - 1)
+            } else {
+                selected.saturating_sub(1)
+            };
+            let at = (start + words[index].start).clamp(cue.start, cue.end);
+            Button::new(if next { "next-word" } else { "previous-word" })
+                .small()
+                .outline()
+                .icon(icon(if next {
+                    "player-track-next"
                 } else {
-                    word.text
-                };
-                super::super::button_base(
-                    ("karaoke-word", index),
-                    index == selected,
-                    p,
-                    if index == selected {
-                        p.accent_text()
-                    } else {
-                        p.text
-                    },
-                    cx,
-                )
-                .h(px(27.0))
-                .max_w(px(220.0))
-                .px(px(6.0))
-                .border_1()
-                .border_color(rgb(p.line))
-                .child(div().truncate().child(label.to_owned()))
-                .tooltip(format!("{} · {:.2} s from cue start", label, word.start))
+                    "player-track-prev"
+                }))
+                .tooltip(if next { "Next word" } else { "Previous word" })
+                .disabled(index == selected)
                 .on_click(cx.listener(move |editor, _, window, cx| {
                     if editor.selected == Some(id) {
                         editor.formatting_editor.karaoke = Some((id, index));
                         editor.seek(at, window, cx);
                     }
                 }))
-            }));
-        Some(
-            section
-                .when(self.has_selected_text(), |s| s.child(self.start_word_button(cue,cx)))
-                .child(value_field::row()
-                    .child(value_field::label(format!("{:.3} – {:.3} s",word.start,word.end),cx))
-                    .child(crate::ui::button("zoom-word", if self.formatting_editor.karaoke_zoom {"Fit cue"} else {"Zoom to word"},self.formatting_editor.karaoke_zoom,cx.listener(|editor,_,_,cx| {
-                        editor.formatting_editor.karaoke_zoom = !editor.formatting_editor.karaoke_zoom;
-                        cx.notify();
-                    }),cx)))
-                .child(self.word_timeline(cue, &words, selected, cx))
-                .child(value_field::label(
-                    "Drag edges · Alt-drag for a gap · K to tap ends",
-                    cx,
-                ))
-                .child(word_list)
-                .child(
-                    value_field::row().child(split)
-                        .child(crate::ui::button("even-words","Space evenly",false,cx.listener(move |editor,_,_,cx| {
-                            if let Some(cue)=editor.cue_mut().filter(|cue|cue.id==id) {
-                                distribute(cue);
-                                editor.note_change(cx);
-                            }
-                        }),cx).disabled(count<2))
-                        .child(
-                        crate::ui::button(
-                            "karaoke-join",
-                            "Join next",
-                            false,
-                            cx.listener(move |editor, _, _, cx| {
-                                if editor
+        };
+        let zoom = self.formatting_editor.karaoke_zoom;
+        let highlight = Selector::new(
+            "karaoke-highlight",
+            "Highlight",
+            cx.entity().downgrade(),
+            move |next, editor, _, cx| {
+                highlight_address.edit(editor, cx, |change| {
+                    let Change::Highlight { mode, .. } = change else {
+                        return false;
+                    };
+                    if *mode == next {
+                        return false;
+                    }
+                    *mode = next;
+                    true
+                });
+            },
+        )
+        .group(
+            "Highlight",
+            vec![
+                Choice::new(Highlight::Sweep, "Sweep"),
+                Choice::new(Highlight::Instant, "Instant"),
+                Choice::new(Highlight::Outline, "Outline"),
+            ],
+        )
+        .selected(Some(word.mode));
+        let timeline = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(jump(false))
+                    .child(value_field::label(
+                        format!("{} / {}", selected + 1, count),
+                        cx,
+                    ))
+                    .child(jump(true))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                if word.text.is_empty() {
+                                    "Pause"
+                                } else {
+                                    word.text
+                                }
+                                .to_owned(),
+                            ),
+                    )
+                    .child(
+                        form_button(
+                            "zoom-word",
+                            if zoom { "zoom-out" } else { "zoom-in" },
+                            if zoom { "Fit cue" } else { "Zoom" },
+                        )
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.formatting_editor.karaoke_zoom =
+                                !editor.formatting_editor.karaoke_zoom;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(self.word_timeline(cue, &words, selected, cx))
+            .child(value_field::label(
+                "Drag a word edge to retime it. Hold Alt to leave a gap.",
+                cx,
+            ));
+        let timing = group("Timing at the playhead")
+            .child(value_field::label(
+                format!(
+                    "Start {:.3} s     End {:.3} s     Duration {:.3} s",
+                    word.start,
+                    word.end,
+                    word.end - word.start
+                ),
+                cx,
+            ))
+            .child(
+                value_field::row()
+                    .flex_wrap()
+                    .child(
+                        form_button("karaoke-playhead", "timeline", "Set start")
+                            .disabled(!can_set)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                let time = editor.playback.time;
+                                if let Some(cue) = editor
                                     .cue_mut()
-                                    .filter(|cue| cue.id == id)
-                                    .is_some_and(|cue| join_next(cue, selected))
+                                    .filter(|cue| cue.id == id && cue.contains(time))
+                                    && move_boundary(cue, selected, cue.local(time))
                                 {
                                     editor.note_change(cx);
                                 }
-                            }),
-                            cx,
-                        )
-                        .disabled(selected + 1 == count),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(4.0))
-                        .child(value_field::label("Highlight",cx))
-                        .child(
-                            Selector::new(
-                                "karaoke-highlight",
-                                "Highlight",
-                                cx.entity().downgrade(),
-                                move |next, editor, _, cx| {
-                                    highlight_address.edit(editor, cx, |change| {
-                                        let Change::Highlight { mode, .. } = change else {
-                                            return false;
-                                        };
-                                        if *mode == next {
-                                            return false;
-                                        }
-                                        *mode = next;
-                                        true
-                                    });
-                                },
-                            )
-                            .width(px(108.0))
-                            .group(
-                                "Highlight",
-                                vec![
-                                    Choice::new(Highlight::Sweep, "Sweep"),
-                                    Choice::new(Highlight::Instant, "Instant"),
-                                    Choice::new(Highlight::Outline, "Outline"),
-                                ],
-                            )
-                            .selected(Some(word.mode)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.0))
-                        .child(
-                            icon_button(
-                                "karaoke-playhead",
-                                "timeline",
-                                IconLabel::Text("Set start"),
-                                false,
-                                cx.listener(move |editor, _, _, cx| {
-                                    let time = editor.playback.time;
-                                    if let Some(cue) = editor
-                                        .cue_mut()
-                                        .filter(|cue| cue.id == id && cue.contains(time))
-                                        && move_boundary(cue, selected, cue.local(time))
-                                    {
-                                        editor.note_change(cx);
-                                    }
-                                }),
-                                cx,
-                            )
-                            .tooltip("Set the selected word’s start at the playhead")
-                            .disabled(!can_set),
-                        )
-                        .child(
-                            icon_button(
-                                "karaoke-end",
-                                "player-track-next",
-                                IconLabel::Text("End & next · K"),
-                                false,
-                                cx.listener(move |editor, _, _, cx| {
-                                    if editor.selected == Some(id) {
-                                        editor.tap_karaoke(cx);
-                                    }
-                                }),
-                                cx,
-                            )
-                            .tooltip("Set the word’s end at the playhead and advance")
-                            .disabled(!can_set_end),
-                        )
-                        .child(icon_button(
-                            "remove-karaoke",
-                            "trash",
-                            IconLabel::Hint("Remove all word timing"),
-                            false,
-                            cx.listener(move |editor, _, _, cx| {
-                                if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
-                                    for block in &mut cue.layout.formatting {
-                                        block.changes.retain(|change| {
-                                            !matches!(change, Change::Highlight { .. } | Change::Inherit(crate::model::document::Attribute::Highlight))
-                                        });
-                                    }
-                                    cue.layout
-                                        .formatting
-                                        .retain(|block| !block.changes.is_empty());
-                                    editor.formatting_editor.karaoke = None;
-                                    editor.note_change(cx);
+                            })),
+                    )
+                    .child(
+                        form_button("karaoke-end", "player-track-next", "End & next · K")
+                            .disabled(!can_set_end)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                if editor.selected == Some(id) {
+                                    editor.tap_karaoke(cx);
                                 }
-                            }),
-                            cx,
-                        )),
+                            })),
+                    ),
+            );
+        let selected_word = group("Selected word")
+            .child(
+                value_field::row().child(split).child(
+                    form_button("karaoke-join", "squares", "Join next")
+                        .disabled(selected + 1 == count)
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            if editor
+                                .cue_mut()
+                                .filter(|cue| cue.id == id)
+                                .is_some_and(|cue| join_next(cue, selected))
+                            {
+                                editor.note_change(cx);
+                            }
+                        })),
                 ),
-        )
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(value_field::label("Highlight", cx))
+                    .child(highlight),
+            );
+        let whole_cue = group("Whole cue").child(
+            value_field::row()
+                .flex_wrap()
+                .child(
+                    form_button("even-words", "space", "Space evenly")
+                        .disabled(count < 2)
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
+                                distribute(cue);
+                                editor.note_change(cx);
+                            }
+                        })),
+                )
+                .child(
+                    form_button("remove-karaoke", "trash", "Remove timing").on_click(cx.listener(
+                        move |editor, _, _, cx| {
+                            if let Some(cue) = editor.cue_mut().filter(|cue| cue.id == id) {
+                                for block in &mut cue.layout.formatting {
+                                    block.changes.retain(|change| {
+                                        !matches!(
+                                            change,
+                                            Change::Highlight { .. }
+                                                | Change::Inherit(
+                                                    crate::model::document::Attribute::Highlight
+                                                )
+                                        )
+                                    });
+                                }
+                                cue.layout
+                                    .formatting
+                                    .retain(|block| !block.changes.is_empty());
+                                editor.close_karaoke();
+                                editor.note_change(cx);
+                            }
+                        },
+                    )),
+                ),
+        );
+        section
+            .child(timeline)
+            .child(timing)
+            .child(selected_word)
+            .child(whole_cue)
     }
 }
 

@@ -55,6 +55,7 @@ impl Editor {
         self.timeline_y = px(0.0);
         self.cue_list_rows.clear();
         self.cue_tools.reset(window, cx);
+        self.close_karaoke();
         self.document.path = path.filter(|_| !importing);
         self.document.embedded = None;
         self.document.dirty = importing;

@@ -577,6 +577,10 @@ impl Editor {
                                     .icon(icon("adjustments")),
                                 )
                                 .item(
+                                    menu_item(&project, "Edit karaoke…", Editor::open_karaoke)
+                                        .icon(icon("wave-sine")),
+                                )
+                                .item(
                                     menu_item(
                                         &project,
                                         "Edit ASS source…",

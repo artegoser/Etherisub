@@ -196,6 +196,7 @@ pub(super) struct FormattingEditor {
     pub(super) inline_keys: std::collections::BTreeSet<usize>,
     karaoke: Option<(u64, usize)>,
     karaoke_zoom: bool,
+    pub(super) karaoke_scroll: ScrollHandle,
 }
 
 impl FormattingEditor {

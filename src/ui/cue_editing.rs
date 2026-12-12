@@ -50,6 +50,7 @@ impl Editor {
     pub(super) fn deselect(&mut self, cx: &mut Context<Self>) {
         self.leave_vector_edit();
         self.color_sample = None;
+        self.close_karaoke();
         self.selected = None;
         self.inspector.clear_selection();
         self.timeline_selection = Default::default();
@@ -84,6 +85,7 @@ impl Editor {
             self.inspector.close_colors(window, cx);
             self.finish_inline(false, window, cx);
             self.inspector.clear_selection();
+            self.close_karaoke();
             self.selected = Some(id);
             self.set_font_picker_open(false, window, cx);
             self.clear_key_selection();

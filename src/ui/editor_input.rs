@@ -382,6 +382,13 @@ impl Editor {
             }
             return true;
         }
+        if key.key == "escape" && self.karaoke_open() {
+            self.close_karaoke();
+            self.focus.focus(window);
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
         if self.layer_edit.is_some() {
             if key.key == "escape" {
                 self.finish_layer_edit(true, window, cx);
