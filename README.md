@@ -19,10 +19,6 @@
 - Import and export ETHS, ASS, SSA, SRT, WebVTT, Enhanced LRC and TTML. Save editable projects as `.ether`.
 - Manage embedded audio and subtitle tracks, or render subtitles into the video.
 
-### Timeline navigation
-
-Scroll over the timeline, ruler or waveform to pan vertically. Hold **Ctrl** to pan along the time axis, **Alt** to zoom around the pointer or **Shift** to change track height. Drag with the **middle mouse button** to pan both axes. These gestures leave the playhead in place. During playback, panning or zooming along the time axis suspends automatic scrolling until you seek or restart playback.
-
 ### Editing in pixels or percentages
 
 Position and size fields start in video pixels, independent of preview zoom. Click the unit to switch between `px` and `%` for related fields, or type either unit directly. For example, on a 1920 × 1080 video, `50%` for X is `960px` and `5%` for font size is `54px`. Drag the inspector unit to adjust a value and hold Shift for fine changes.
