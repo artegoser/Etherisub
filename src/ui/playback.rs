@@ -37,7 +37,11 @@ impl Editor {
             .info
             .as_ref()
             .map_or(0.0, |info| info.duration)
-            .max(self.document.project.duration())
+            .max(
+                self.timing_preview_project()
+                    .unwrap_or(&self.document.project)
+                    .duration(),
+            )
     }
 
     pub(super) fn range_end(&self) -> f64 {
@@ -185,8 +189,17 @@ impl Editor {
     }
 
     fn loop_bounds(&self) -> Option<(f64, f64)> {
-        self.cue()
-            .filter(|cue| self.playback.loop_cue && cue.start < cue.end)
+        if !self.playback.loop_cue {
+            return None;
+        }
+        let cue = match self.timing_preview_project() {
+            Some(project) => {
+                let id = self.selected?;
+                project.cues.iter().find(|cue| cue.id == id)
+            }
+            None => self.cue(),
+        };
+        cue.filter(|cue| cue.start >= 0. && cue.start < cue.end)
             .map(|cue| (cue.start, cue.end))
     }
 
@@ -219,7 +232,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.inspector.has_focus(window, cx)
+        if self.track_sync.is_some()
+            || self.inspector.has_focus(window, cx)
             || self.cue_list_edit.is_some()
             || self.inline_edit.is_some()
             || self.preview_drag.is_some()
@@ -508,6 +522,7 @@ impl Editor {
                 .and_then(|info| info.selected_audio),
             self.playback.indexing_frames,
         ));
+        self.update_preview_audio(cx);
         self.playback.waveform = Default::default();
         self.audio_timeline.reset(window);
         self.playback.auto_open_track = false;
@@ -522,6 +537,7 @@ impl Editor {
     }
 
     pub(super) fn unload_media(&mut self, window: &mut Window) {
+        self.track_sync = None;
         self.playback.clock = None;
         self.playback.media = None;
         self.playback.info = None;
@@ -540,6 +556,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.track_sync = None;
         self.color_sample = None;
         self.finish_inline(false, window, cx);
         self.camera = preview::Camera::default();

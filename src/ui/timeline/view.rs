@@ -25,8 +25,13 @@ const LAYER_NAME_LINE: f32 = LAYER_NAME_SIZE + 4.0;
 impl Editor {
     pub(in crate::ui) fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let layers = self.document.project.layer_ids();
-        let project = if matches!(self.timeline_drag, Some(TimelineDrag::Group(_))) {
+        let layers = self
+            .timing_preview_project()
+            .unwrap_or(&self.document.project)
+            .layer_ids();
+        let project = if self.track_sync.is_some()
+            || matches!(self.timeline_drag, Some(TimelineDrag::Group(_)))
+        {
             self.timeline_preview_project()
         } else {
             &self.document.project
@@ -36,14 +41,7 @@ impl Editor {
         self.cue_lanes.set(cue_lanes);
         let names: Vec<_> = layers
             .iter()
-            .map(|id| {
-                self.document
-                    .project
-                    .layers
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_default()
-            })
+            .map(|id| project.layers.get(id).cloned().unwrap_or_default())
             .collect();
         let active_layer = self.selected_layer;
         let (rows, sliding_clip, moving) = self.timeline_motion.frame(cue_lanes, Instant::now());
@@ -115,11 +113,12 @@ impl Editor {
             .cues
             .iter()
             .find(|cue| Some(cue.id) == self.selected)
+            .filter(|_| self.track_sync.is_none())
             .cloned();
         let clip_selection = self.timeline_selection.clips.clone();
         let key_selection = self.timeline_selection.keys.clone();
         let blocked = self.timeline_selection.blocked;
-        let trim_clip = (clip_selection.len() < 2)
+        let trim_clip = (self.track_sync.is_none() && clip_selection.len() < 2)
             .then(|| visible.iter().find(|clip| Some(clip.id) == self.selected))
             .flatten()
             .cloned();
@@ -157,7 +156,9 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if !contains(this.timeline_viewport.get(), event.position) {
+                    if this.track_sync.is_some()
+                        || !contains(this.timeline_viewport.get(), event.position)
+                    {
                         return;
                     }
                     let axis = this.timeline_axis();

@@ -112,16 +112,21 @@ impl Editor {
                             "sync-tracks",
                             "wave-sine",
                             IconLabel::Text("Sync"),
-                            false,
+                            self.track_sync.is_some(),
                             cx.listener(|editor, _, window, cx| editor.open_track_sync(window, cx)),
                             cx,
                         )
-                        .tooltip("Auto Sync and precise timing offsets")
-                        .disabled(self.media_job.is_some()),
+                        .tooltip("Timing and Auto Sync · D to adjust with the mouse")
+                        .disabled(
+                            self.media_job.is_some()
+                                || (self.playback.loading && self.track_sync.is_none()),
+                        ),
                     )
                 },
             )
-            .child(self.track_selectors(compact, cx))
+            .when(self.track_sync.is_none(), |bar| {
+                bar.child(self.track_selectors(compact, cx))
+            })
             .child(
                 div()
                     .flex_1()

@@ -672,7 +672,7 @@ impl Editor {
     fn track_height(&self, visible_height: Pixels) -> Pixels {
         timeline_height(
             visible_height,
-            self.selected.is_some(),
+            self.selected.is_some() && self.track_sync.is_none(),
             self.track_lane_height(),
             self.cue_lanes.get(),
             self.key_lane_count(),
@@ -680,7 +680,9 @@ impl Editor {
     }
 
     fn key_lane_count(&self) -> usize {
-        self.cue().map_or(0, cue_key_lanes)
+        self.cue()
+            .filter(|_| self.track_sync.is_none())
+            .map_or(0, cue_key_lanes)
     }
 
     fn timeline_axis(&self) -> Axis {
@@ -745,7 +747,7 @@ impl Editor {
         let view = self.view;
         let extent = self.time_extent();
         let offset_y = self.timeline_y;
-        let selected = self.selected.is_some();
+        let selected = self.selected.is_some() && self.track_sync.is_none();
         let key_lanes = self.key_lane_count();
         let cue_lanes = self.cue_lanes.get();
         let lane = self.track_lane_height();

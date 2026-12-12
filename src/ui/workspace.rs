@@ -159,7 +159,11 @@ impl Editor {
         } else {
             layout.properties_width < 358.
         };
-        let properties = self.inspector_view(cx).into_any_element();
+        let properties = if let Some(sync) = &self.track_sync {
+            self.timing_panel(sync, cx).into_any_element()
+        } else {
+            self.inspector_view(cx).into_any_element()
+        };
         Workspace {
             layout,
             wheel_shortcuts,
@@ -172,6 +176,11 @@ impl Editor {
 
     fn tracks_panel(&mut self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
+        let tab = if self.track_sync.is_some() {
+            Tab::Timeline
+        } else {
+            self.tab
+        };
         div()
             .size_full()
             .flex()
@@ -180,11 +189,13 @@ impl Editor {
             .child(self.time_ruler(cx))
             .child(self.waveform_view(cx))
             .child(div().h(px(1.0)).flex_none().bg(rgb(p.line)))
-            .child(match self.tab {
+            .child(match tab {
                 Tab::Timeline => self.timeline(cx).into_any_element(),
                 Tab::Cues => self.cue_list(window, cx).into_any_element(),
             })
-            .child(self.workspace_tabs(cx))
+            .when(self.track_sync.is_none(), |panel| {
+                panel.child(self.workspace_tabs(cx))
+            })
     }
 
     fn status_bar(&self, corners: Corners<Pixels>) -> StatusBar {
@@ -231,9 +242,6 @@ impl Editor {
         surface
             .when_some(self.track_settings.as_ref(), |editor, settings| {
                 editor.child(self.track_settings_dialog(settings, corners, cx))
-            })
-            .when_some(self.track_sync.as_ref(), |editor, sync| {
-                editor.child(self.track_sync_dialog(sync, corners, cx))
             })
             .children(self.font_confirmation(corners, cx))
             .when(self.mux_settings_open, |editor| {

@@ -596,7 +596,7 @@ impl Editor {
                                 .item(
                                     menu_item(
                                         &project,
-                                        "Auto Sync and offsets…",
+                                        "Track timing and Auto Sync…",
                                         Editor::open_track_sync,
                                     )
                                     .icon(icon("wave-sine")),

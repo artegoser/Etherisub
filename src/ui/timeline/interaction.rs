@@ -64,6 +64,9 @@ impl Editor {
     }
 
     pub(in crate::ui) fn timeline_preview_project(&self) -> &Project {
+        if let Some(project) = self.timing_preview_project() {
+            return project;
+        }
         self.timeline_motion
             .scene
             .as_ref()
@@ -218,6 +221,14 @@ impl Editor {
         let toggle = event.modifiers.control || event.modifiers.platform;
         let pan =
             event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt);
+        if self.track_sync.is_some() && !pan {
+            if at.x >= axis.start_x() && event.button == MouseButton::Left {
+                self.focus.focus(window);
+                self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
+                self.start_scrub(axis.time(at.x), window, cx);
+            }
+            return;
+        }
         let clip = (!pan && at.x >= axis.start_x())
             .then(|| self.cue_at(axis, at))
             .flatten();

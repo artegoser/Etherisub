@@ -98,6 +98,9 @@ fn spectrum_texture(
         let first = (axis.view.start + f64::from(x) / f64::from(width) * axis.view.span)
             * wave.spectrum_per_second;
         let last = first + axis.view.span / f64::from(width) * wave.spectrum_per_second;
+        if last <= 0. {
+            continue;
+        }
         let a = (first.floor() as usize).min(wave.spectrum.len());
         let b = (last.ceil() as usize).max(a + 1).min(wave.spectrum.len());
         if a >= b {
@@ -206,13 +209,18 @@ impl Editor {
         let renderer = audio.renderer.clone();
         let data = self.playback.waveform.clone();
         let preview = data.clone();
+        let signal_view = super::timeline::View {
+            start: view.start - self.sync_audio_seconds(cx),
+            ..view
+        };
         let time = self.timeline_position(self.playback.time);
         let selected = self.selected;
         let paint_view = audio.axis(view).cue_paint_view();
-        let clips: Vec<_> = super::timeline::cues_in_view(&self.document.project, paint_view)
-            .into_iter()
-            .map(|cue| (cue.id, cue.start, cue.end))
-            .collect();
+        let clips: Vec<_> =
+            super::timeline::cues_in_view(self.timeline_preview_project(), paint_view)
+                .into_iter()
+                .map(|cue| (cue.id, cue.start, cue.end))
+                .collect();
         let heading = if self.playback.info.as_ref().is_none_or(|info| !info.audio) {
             "No audio"
         } else if !data.complete {
@@ -244,7 +252,13 @@ impl Editor {
                         bounds_cell.set(bounds);
                         let axis = Axis::new(view, bounds);
                         let texture = if show_spectrum {
-                            spectrum_texture(axis, &data, &mut cache.borrow_mut(), window, p)
+                            spectrum_texture(
+                                Axis::new(signal_view, bounds),
+                                &data,
+                                &mut cache.borrow_mut(),
+                                window,
+                                p,
+                            )
                         } else {
                             None
                         };
@@ -290,7 +304,7 @@ impl Editor {
                                     );
                                 } else if !show_spectrum {
                                     renderer.borrow_mut().paint(
-                                        axis,
+                                        Axis::new(signal_view, axis.bounds),
                                         signal_bounds(axis),
                                         &preview,
                                         window,
@@ -410,6 +424,11 @@ impl Editor {
         }
         self.focus.focus(window);
         let click = axis.time(event.position.x);
+        if self.track_sync.is_some() {
+            self.timeline_drag = Some(super::TimelineDrag::Scrub(MouseButton::Left));
+            self.start_scrub(click, window, cx);
+            return;
+        }
         let signal = signal_bounds(axis);
         if signal.contains(&event.position) {
             if event.modifiers.control || event.modifiers.platform {
@@ -465,6 +484,9 @@ impl Editor {
             return;
         }
         let at = axis.time(event.position.x);
+        if self.track_sync.is_some() {
+            return;
+        }
         if !event.modifiers.shift
             && let Some(id) = self.audio_cue_at(at)
         {

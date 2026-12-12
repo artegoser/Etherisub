@@ -316,6 +316,22 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.track_sync.is_some() {
+            let time = self.playback.time;
+            let cues = self.timeline_preview_project().sorted();
+            let at = if forward {
+                cues.iter().find(|c| c.start > time + 0.001)
+            } else {
+                cues.iter().rev().find(|c| c.start < time - 0.001)
+            }
+            .map(|cue| cue.start);
+            if let Some(at) = at {
+                self.playback.clamp_restored_playhead = false;
+                self.set_time(at, media::Seek::CueStart, window, cx);
+                self.reveal_time();
+            }
+            return;
+        }
         let cues = self.document.project.sorted();
         let selected = cues.iter().position(|cue| Some(cue.id) == self.selected);
         let next = if forward {

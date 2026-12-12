@@ -64,6 +64,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.freeze_quick_offset(cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.formatting_editor.drag.take().is_some() {
             self.finish_history();
         }
@@ -102,7 +107,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag_adjustment(event.position.x, window, cx) {
+        if self.drag_offset(event, window, cx) || self.drag_adjustment(event.position.x, window, cx)
+        {
             return;
         }
         self.move_preview(event.position, window, cx);
@@ -125,6 +131,7 @@ impl Editor {
         self.finish_preview_pan(button, cx);
         self.release_timeline_drag(event, window, cx);
         if button == MouseButton::Left {
+            self.release_offset_drag(cx);
             if self.formatting_editor.drag.take().is_some() {
                 self.finish_history();
             }
@@ -152,7 +159,7 @@ impl Editor {
             return;
         }
         let key = &event.keystroke;
-        if self.handle_local_shortcut(key, window, cx) {
+        if self.timing_shortcut(event, window, cx) || self.handle_local_shortcut(key, window, cx) {
             return;
         }
         if key.modifiers.control || key.modifiers.platform {
@@ -211,6 +218,11 @@ impl Editor {
                 return;
             }
             match key.key.as_str() {
+                "d" | "в"
+                    if !event.is_held && !key.modifiers.alt && self.focus.is_focused(window) =>
+                {
+                    self.quick_offset(window, cx)
+                }
                 "k" | "л" if !event.is_held && !key.modifiers.alt && self.tap_karaoke(cx) => {}
                 "space" if self.focus.is_focused(window) => self.toggle_play(window, cx),
                 "home" | "end" => {
@@ -297,15 +309,6 @@ impl Editor {
         if self.ass_source.is_some() {
             if key.key == "escape" {
                 self.close_ass_source(window, cx);
-                cx.stop_propagation();
-            }
-            return true;
-        }
-        if self.track_sync.is_some() {
-            if key.key == "escape" {
-                if !self.cancel_file_picker(window, cx) {
-                    self.close_track_sync(window, cx);
-                }
                 cx.stop_propagation();
             }
             return true;

@@ -119,6 +119,12 @@ impl Editor {
     pub(super) fn preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let gutter = px(8.0);
         let tools_width = px(42.0);
+        if self.track_sync.is_some() {
+            return div()
+                .size_full()
+                .flex()
+                .child(self.preview_stage(gutter, window, cx));
+        }
         let controls_left = gutter * 2.0 + tools_width;
         div()
             .size_full()
@@ -176,7 +182,7 @@ impl Editor {
         let captions: Vec<_> = captions
             .into_iter()
             .filter(|cue| !cue.is_drawing())
-            .map(|cue| Caption::new(cue, time, &self.document.project))
+            .map(|cue| Caption::new(cue, time, project))
             .collect();
         let edit_id = self.inline_edit.as_ref().map(|edit| edit.id);
         let area = self.preview_area.clone();
@@ -191,12 +197,15 @@ impl Editor {
                 .picture_at_playhead()
                 .zip(video)
                 .is_some_and(|(frame, shown)| frame.timing.contains(shown.time));
-        let selected =
-            if self.playback.clock.is_none() && !self.scrubbing() && displayed_at_playhead {
-                self.selected
-            } else {
-                None
-            };
+        let selected = if self.track_sync.is_none()
+            && self.playback.clock.is_none()
+            && !self.scrubbing()
+            && displayed_at_playhead
+        {
+            self.selected
+        } else {
+            None
+        };
         let frame_bounds = self.preview_bounds.clone();
         let empty = self.playback.media.is_none()
             && self.document.project.cues.is_empty()
@@ -300,7 +309,19 @@ impl Editor {
                 element.cursor(CursorStyle::Crosshair)
             })
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_preview_pan))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down))
+            .when_else(
+                self.track_sync.is_none(),
+                |stage| stage.on_mouse_down(MouseButton::Left, cx.listener(Self::preview_down)),
+                |stage| {
+                    stage.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|editor, _, window, cx| {
+                            editor.focus.focus(window);
+                            editor.toggle_play(window, cx);
+                        }),
+                    )
+                },
+            )
             .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
                 if !empty && !loading {
                     this.scroll_preview(event.delta, event.position, cx);

@@ -34,7 +34,7 @@ impl Renderer {
         }
 
         let samples = source.bins_per_second;
-        let first = axis.view.start * samples;
+        let first = (axis.view.start * samples).max(0.);
         let end = (axis.view.end() * samples).min(source.peaks.len() as f64);
         if end <= first {
             return;

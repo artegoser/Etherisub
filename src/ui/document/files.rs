@@ -27,6 +27,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_track_sync(window, cx);
         self.leave_vector_edit();
         let parent = path
             .as_deref()

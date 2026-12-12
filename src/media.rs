@@ -139,10 +139,19 @@ struct Request {
     sequence: u64,
     epoch: u64,
     play_run: u64,
+    audio_epoch: u64,
+    audio_offset_ms: i32,
     time: f64,
     playing: bool,
     frame_step: Option<i32>,
     seek: Seek,
+}
+
+impl Request {
+    fn audio_time(self) -> f64 {
+        // A negative cursor gives a delayed track silence before its first sample.
+        self.time - f64::from(self.audio_offset_ms) / 1000.
+    }
 }
 
 #[derive(Default)]
@@ -258,7 +267,8 @@ impl Media {
         if seek.explicit() || request.playing != playing {
             request.epoch += 1;
             if let Ok(mut audio) = self.audio.lock() {
-                audio.reset(request.epoch, time, playing);
+                request.audio_epoch += 1;
+                audio.reset(request.audio_epoch, request.audio_time(), playing);
             }
         }
         if playing && !request.playing {
@@ -276,6 +286,22 @@ impl Media {
         request.epoch
     }
 
+    /// Reposition only the audio decoder. Frequent adjustments must not
+    /// invalidate video frames or restart the playback clock.
+    pub fn preview_audio_offset(&self, ms: i32) {
+        let mut request = self.control.request.lock().unwrap();
+        if request.audio_offset_ms == ms {
+            return;
+        }
+        request.audio_offset_ms = ms;
+        let mut audio = self.audio.lock().unwrap();
+        if !audio.reposition(request.audio_time()) {
+            request.audio_epoch += 1;
+            audio.reset(request.audio_epoch, request.audio_time(), request.playing);
+            self.control.wake.notify_all();
+        }
+    }
+
     pub fn step_video(&self, forward: bool) -> u64 {
         let mut request = self.control.request.lock().unwrap();
         request.sequence += 1;
@@ -285,7 +311,8 @@ impl Media {
         request.seek = Seek::Position;
         request.playing = false;
         if let Ok(mut audio) = self.audio.lock() {
-            audio.reset(request.epoch, request.time, false);
+            request.audio_epoch += 1;
+            audio.reset(request.audio_epoch, request.audio_time(), false);
         }
         self.control.wake.notify_all();
         request.epoch
@@ -1280,6 +1307,7 @@ struct AudioBuffer {
     playing: bool,
     rate: u32,
     queue: VecDeque<(i64, Vec<[f32; 2]>)>,
+    next_chunk: usize,
 }
 
 impl AudioBuffer {
@@ -1288,6 +1316,21 @@ impl AudioBuffer {
         self.cursor = (time * f64::from(self.rate)).round() as i64;
         self.playing = playing;
         self.queue.clear();
+        self.next_chunk = 0;
+    }
+
+    fn reposition(&mut self, time: f64) -> bool {
+        let cursor = (time * f64::from(self.rate)).round() as i64;
+        if self.playing
+            && let (Some((first, _)), Some((last, samples))) =
+                (self.queue.front(), self.queue.back())
+            && (*first..*last + samples.len() as i64).contains(&cursor)
+        {
+            self.cursor = cursor;
+            self.next_chunk = 0;
+            return true;
+        }
+        false
     }
 
     fn render<T: cpal::Sample + cpal::FromSample<f32>>(
@@ -1298,14 +1341,24 @@ impl AudioBuffer {
         for frame in output.chunks_mut(channels) {
             let mut sample = [0.0, 0.0];
             if self.playing && self.rate != 0 {
+                // Keep one second of history so small backward drags can play
+                // immediately without seeking the source on every pointer event.
                 while self
                     .queue
-                    .front()
+                    .get(self.next_chunk)
                     .is_some_and(|(at, chunk)| *at + chunk.len() as i64 <= self.cursor)
                 {
-                    self.queue.pop_front();
+                    self.next_chunk += 1;
                 }
-                if let Some((at, chunk)) = self.queue.front()
+                while self.next_chunk > 0
+                    && self.queue.front().is_some_and(|(at, chunk)| {
+                        *at + chunk.len() as i64 <= self.cursor - i64::from(self.rate)
+                    })
+                {
+                    self.queue.pop_front();
+                    self.next_chunk -= 1;
+                }
+                if let Some((at, chunk)) = self.queue.get(self.next_chunk)
                     && let Ok(index) = usize::try_from(self.cursor - at)
                 {
                     sample = chunk[index];
@@ -1465,7 +1518,7 @@ fn play_audio(
         let request = control.request.lock().unwrap();
         let mut buffer = shared.lock().unwrap();
         buffer.rate = rate;
-        buffer.reset(request.epoch, request.time, request.playing);
+        buffer.reset(request.audio_epoch, request.audio_time(), request.playing);
     }
     stream
         .play()
@@ -1482,11 +1535,13 @@ fn play_audio(
             crate::debug_log::event("audio.output.recovered", format_args!(""));
         }
         let request = *control.request.lock().unwrap();
-        if request.epoch != epoch {
-            epoch = request.epoch;
-            eof = false;
-            if request.playing {
-                audio.seek(request.time).map_err(AudioFailure::Track)?;
+        if request.audio_epoch != epoch {
+            epoch = request.audio_epoch;
+            let at = request.audio_time();
+            let duration = audio.input.info.duration;
+            eof = duration > 0. && at >= duration;
+            if request.playing && !eof {
+                audio.seek(at.max(0.)).map_err(AudioFailure::Track)?;
             }
         }
         let needs_audio = if request.playing && !eof {
@@ -1751,6 +1806,35 @@ mod tests {
         let bins = spectrum(&block);
         assert!(bins[22] > 225, "{bins:?}");
         assert!(bins[3] < 25, "{bins:?}");
+    }
+
+    #[test]
+    fn preview_offset_shifts_audio_without_moving_video_or_losing_rewind_samples() {
+        let mut request = Request {
+            time: 0.1,
+            audio_offset_ms: 102,
+            ..Default::default()
+        };
+        let mut buffer = AudioBuffer {
+            rate: 1000,
+            ..Default::default()
+        };
+        buffer.reset(1, request.audio_time(), true);
+        buffer.queue.push_back((0, vec![[0.25; 2]; 2]));
+        buffer.queue.push_back((2, vec![[0.5; 2]; 2]));
+        let mut output = [0_f32; 6];
+        buffer.render(&mut output, 1);
+        assert_eq!(output, [0., 0., 0.25, 0.25, 0.5, 0.5]);
+        request.audio_offset_ms = 99;
+        assert!(buffer.reposition(request.audio_time()));
+        buffer.render(&mut output[..2], 1);
+        assert_eq!(output[..2], [0.25, 0.5]);
+        request.audio_offset_ms = -50;
+        assert!(!buffer.reposition(request.audio_time()));
+        buffer.reset(2, request.audio_time(), true);
+        assert_eq!(buffer.cursor, 150);
+        assert_eq!(request.time, 0.1);
+        assert_eq!(request.epoch, 0);
     }
 
     #[test]
