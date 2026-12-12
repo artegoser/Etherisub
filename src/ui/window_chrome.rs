@@ -588,7 +588,15 @@ impl Editor {
                                     &project,
                                     "Check subtitles",
                                     Editor::review_cue_issues,
-                                ));
+                                ))
+                                .item(
+                                    menu_item(
+                                        &project,
+                                        "Auto Sync and offsets…",
+                                        Editor::open_track_sync,
+                                    )
+                                    .icon(icon("wave-sine")),
+                                );
                             if let Some(container) = container {
                                 menu = menu.separator().item(menu_item(
                                     &project,

@@ -1,4 +1,4 @@
-//! Constant-offset alignment of dialogue and subtitle activity.
+//! Align audio and subtitle activity, with optional local subtitle corrections.
 
 pub const SAMPLE_RATE: u32 = 8_000;
 const FRAMES_PER_SECOND: usize = 50;
@@ -116,6 +116,19 @@ pub struct AudioActivity {
     dialogue: Vec<f32>,
 }
 
+#[derive(Debug)]
+pub struct Alignment {
+    pub global: Offset,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug)]
+pub struct Section {
+    pub start: f64,
+    pub end: f64,
+    pub offset: Offset,
+}
+
 impl AudioActivity {
     pub fn align_audio(&self, target: &Self) -> Option<Offset> {
         estimate(&self.spectrum, &target.spectrum, 0.43)
@@ -123,6 +136,11 @@ impl AudioActivity {
     }
 
     pub fn align_subtitles(&self, cues: impl IntoIterator<Item = (f64, f64)>) -> Option<Offset> {
+        let target = self.subtitle_activity(cues);
+        estimate(&self.dialogue, &target, 0.24)
+    }
+
+    fn subtitle_activity(&self, cues: impl IntoIterator<Item = (f64, f64)>) -> Vec<f32> {
         let mut target = vec![0.0_f32; self.dialogue.len() + MAX_SHIFT as usize];
         let mut end = 0;
         for (start, stop) in cues {
@@ -134,7 +152,75 @@ impl AudioActivity {
             }
         }
         target.truncate(end.max(self.dialogue.len()));
-        estimate(&self.dialogue, &target, 0.24)
+        target
+    }
+
+    /// Keep a common offset across overlapping captions. Only refine on
+    /// either side of a pause long enough to absorb both local adjustments.
+    pub fn align_sections(&self, mut cues: Vec<(f64, f64)>) -> Option<Alignment> {
+        cues.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let target = self.subtitle_activity(cues.iter().copied());
+        let global = estimate(&self.dialogue, &target, 0.24)?;
+        let mut sections = Vec::new();
+        let mut first = 0;
+        let mut end = 0.0_f64;
+        for (i, &(_, stop)) in cues.iter().enumerate() {
+            end = end.max(stop);
+            let start = cues[first].0;
+            if cues
+                .get(i + 1)
+                .is_some_and(|next| next.0 - end < 2.5 || end - start < 12.)
+            {
+                continue;
+            }
+            if i + 1 - first >= 3
+                && let Some(offset) = self.refine(&target, start, end, global)
+            {
+                sections.push(Section { start, end, offset });
+            }
+            first = i + 1;
+        }
+        Some(Alignment { global, sections })
+    }
+
+    fn refine(&self, target: &[f32], start: f64, end: f64, global: Offset) -> Option<Offset> {
+        let radius = FRAMES_PER_SECOND as isize;
+        let center = global.0 as isize;
+        let from = ((start * FRAMES_PER_SECOND as f64).round() as isize - radius)
+            .max(0)
+            .max(radius - center);
+        let to = ((end * FRAMES_PER_SECOND as f64).round() as isize)
+            .saturating_add(radius)
+            .min(target.len() as isize)
+            .min(self.dialogue.len() as isize - center - radius);
+        if to - from < MIN_OVERLAP as isize {
+            return None;
+        }
+        let window = &target[from as usize..to as usize];
+        let similarity = |offset: isize| {
+            let at = (from + offset) as usize;
+            score(
+                &self.dialogue[at..at + window.len()],
+                window,
+                0,
+                MIN_OVERLAP,
+            )
+        };
+        let initial = similarity(center)?;
+        let scores: Vec<_> = (center - radius..=center + radius)
+            .filter_map(|offset| Some((offset, similarity(offset)?)))
+            .collect();
+        let &(best, value) = scores.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        // Weak evidence, competing peaks and tiny improvements stay global.
+        if value < 0.50
+            || value - initial < 0.055
+            || scores
+                .iter()
+                .any(|&(at, other)| at.abs_diff(best) > COARSE_STEP && value - other < 0.025)
+        {
+            return None;
+        }
+        Some(Offset(best as i32))
     }
 }
 
@@ -300,6 +386,31 @@ mod tests {
             features.push((delay + i * 321) as i64, chunk);
         }
         features.finish()
+    }
+
+    #[test]
+    fn second_pass_corrects_local_drift_without_moving_aligned_sections() {
+        let mut dialogue = vec![0.; 80 * FRAMES_PER_SECOND];
+        let mut cues = Vec::new();
+        for section in 0..4 {
+            for (a, b) in [(1, 2), (4, 6), (8, 9), (10, 11), (12, 14)] {
+                let start = section * 20 + a;
+                let end = section * 20 + b;
+                dialogue[start * FRAMES_PER_SECOND..end * FRAMES_PER_SECOND].fill(1.);
+                let delay = if section == 2 { 1.4 } else { 1. };
+                cues.push((start as f64 + delay, end as f64 + delay));
+            }
+        }
+        let audio = AudioActivity {
+            spectrum: vec![],
+            dialogue,
+        };
+        let alignment = audio.align_sections(cues).unwrap();
+        assert_eq!(alignment.global.milliseconds(), -1000);
+        assert_eq!(alignment.sections.len(), 1);
+        assert_eq!(alignment.sections[0].offset.milliseconds(), -1400);
+        assert!(alignment.sections[0].start > 40. && alignment.sections[0].end < 60.);
+        assert!(audio.align_sections(vec![]).is_none());
     }
 
     #[test]

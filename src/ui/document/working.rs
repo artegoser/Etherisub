@@ -1,6 +1,6 @@
 use std::{
     cell::OnceCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::{Deref, DerefMut},
 };
 
@@ -125,6 +125,16 @@ impl WorkingProject {
         }
         self.touch_selection(ids);
         self.data.set_speaker(ids, name)
+    }
+
+    pub fn shift_offsets(&mut self, offsets: &BTreeMap<u64, f64>) -> anyhow::Result<usize> {
+        for &id in offsets.keys() {
+            if let Some(i) = self.index(id) {
+                self.touched.insert(i);
+            }
+        }
+        self.data
+            .shift_by(|cue| offsets.get(&cue.id).copied().unwrap_or_default())
     }
 
     pub fn shift_cues(&mut self, ids: &BTreeSet<u64>, delta: f64) -> anyhow::Result<usize> {

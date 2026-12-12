@@ -5,115 +5,84 @@ pub(crate) enum Estimate {
     Reference,
     Offset(i32),
     Uncertain,
-    Unsupported,
     Failed(String),
 }
 
-#[derive(Debug)]
-pub(crate) struct TrackResult {
-    pub index: usize,
-    pub label: String,
-    pub estimate: Estimate,
-}
-
-pub(crate) struct Plan {
-    source: PathBuf,
+#[derive(Clone)]
+pub(crate) struct Source {
+    path: PathBuf,
     metadata: fs::Metadata,
-    pub tracks: Vec<TrackResult>,
 }
 
-impl Plan {
-    pub fn changes(&self) -> usize {
-        self.tracks
-            .iter()
-            .filter(|track| matches!(track.estimate, Estimate::Offset(ms) if ms != 0))
-            .count()
+impl Source {
+    pub fn capture(path: &Path) -> Result<Self> {
+        let path = path.canonicalize().context("Find source media")?;
+        let metadata = fs::metadata(&path)?;
+        Ok(Self { path, metadata })
+    }
+
+    pub fn align_cues(
+        &self,
+        reference: usize,
+        cues: Vec<(f64, f64)>,
+    ) -> Result<track_sync::Alignment> {
+        self.check_source()?;
+        let audio = crate::media::audio_activity(&self.path, reference)?;
+        let alignment = audio
+            .align_sections(cues)
+            .context("No reliable match. Try another audio track or enter an offset.")?;
+        self.check_source()?;
+        Ok(alignment)
     }
 
     fn check_source(&self) -> Result<()> {
         ensure!(
-            same_file_version(&self.metadata, &fs::metadata(&self.source)?),
-            "The source media changed. Analyze its tracks again."
+            same_file_version(&self.metadata, &fs::metadata(&self.path)?),
+            "The source media changed. Reopen track timing."
         );
         Ok(())
     }
 }
 
-pub(crate) fn analyze(path: &Path, reference: usize) -> Result<Plan> {
+pub(crate) fn analyze(source: &Source, reference: usize) -> Result<BTreeMap<usize, Estimate>> {
     ff::init()?;
-    let source = path.canonicalize().context("Find source media")?;
-    let metadata = fs::metadata(&source)?;
-    let input = open(&source)?;
+    source.check_source()?;
+    let input = open(&source.path)?;
     let audio = audio_tracks(&input);
     ensure!(
         audio.iter().any(|track| track.index == reference),
         "Choose a reference audio track"
     );
     let reference_audio =
-        crate::media::audio_activity(&source, reference).context("Read reference audio")?;
-    let mut tracks = Vec::new();
+        crate::media::audio_activity(&source.path, reference).context("Read reference audio")?;
+    let mut tracks = BTreeMap::new();
     for track in audio {
         let estimate = if track.index == reference {
             Estimate::Reference
         } else {
-            match crate::media::audio_activity(&source, track.index) {
+            match crate::media::audio_activity(&source.path, track.index) {
                 Ok(audio) => estimate(reference_audio.align_audio(&audio)),
                 Err(error) => Estimate::Failed(format!("{error:#}")),
             }
         };
-        tracks.push(TrackResult {
-            index: track.index,
-            label: track.label(),
-            estimate,
-        });
+        tracks.insert(track.index, estimate);
     }
-
-    for stream in input
-        .streams()
-        .filter(|stream| stream.parameters().medium() == ff::media::Type::Subtitle)
-    {
-        let index = stream.index();
-        let (label, estimate) = if let Some(format) =
-            SubtitleFormat::from_codec(stream.parameters().id())
-        {
-            let track = Track {
-                index,
-                format,
-                metadata: TrackMetadata::from_stream(&stream),
-            };
-            let estimate = match extract(&source, index) {
-                Ok((project, _)) => {
-                    let cues = project
-                        .cues
-                        .iter()
-                        .filter(|cue| !cue.is_drawing() && !cue.display_text().trim().is_empty())
-                        .map(|cue| (cue.start, cue.end));
-                    estimate(reference_audio.align_subtitles(cues))
-                }
-                Err(error) => Estimate::Failed(format!("{error:#}")),
-            };
-            (track.label(), estimate)
-        } else {
-            let metadata = stream.metadata();
-            let title = metadata.get("title").filter(|title| !title.is_empty());
-            (
-                title.map_or_else(|| format!("Subtitle track {index}"), str::to_owned),
-                Estimate::Unsupported,
-            )
+    for track in inspect(&input) {
+        let result = match extract(&source.path, track.index) {
+            Ok((project, _)) => {
+                let cues = project
+                    .cues
+                    .iter()
+                    .filter(|cue| !cue.is_drawing() && !cue.text.trim().is_empty())
+                    .map(|cue| (cue.start, cue.end));
+                estimate(reference_audio.align_subtitles(cues))
+            }
+            Err(error) => Estimate::Failed(format!("{error:#}")),
         };
-        tracks.push(TrackResult {
-            index,
-            label,
-            estimate,
-        });
+        tracks.insert(track.index, result);
     }
-    let plan = Plan {
-        source,
-        metadata,
-        tracks,
-    };
-    plan.check_source()?;
-    Ok(plan)
+    source.check_source()?;
+    Ok(tracks)
 }
 
 fn estimate(offset: Option<track_sync::Offset>) -> Estimate {
@@ -122,35 +91,45 @@ fn estimate(offset: Option<track_sync::Offset>) -> Estimate {
     })
 }
 
-pub(crate) fn export(plan: &Plan, destination: &Path) -> Result<()> {
-    let container = Container::from_path(&plan.source).context("Unsupported source container")?;
+pub(crate) fn export(
+    source: &Source,
+    offsets: &BTreeMap<usize, i32>,
+    destination: &Path,
+) -> Result<()> {
+    ff::init()?;
+    let container = Container::from_path(&source.path).context("Unsupported source container")?;
     ensure!(
         Container::from_path(destination) == Some(container),
         "Use a .{} destination",
         container.extension()
     );
     ensure!(
-        destination.canonicalize().ok().as_ref() != Some(&plan.source),
+        destination.canonicalize().ok().as_ref() != Some(&source.path),
         "Choose a different file for the synced copy"
     );
-    ensure!(plan.changes() != 0, "There are no offsets to apply");
-    plan.check_source()?;
+    ensure!(
+        offsets.values().any(|&v| v != 0),
+        "There are no offsets to apply"
+    );
+    source.check_source()?;
 
-    let input = open(&plan.source)?;
+    let input = open(&source.path)?;
+    for &index in offsets.keys() {
+        ensure!(
+            input.stream(index).is_some_and(|s| matches!(
+                s.parameters().medium(),
+                ff::media::Type::Audio | ff::media::Type::Subtitle
+            )),
+            "No audio or subtitle track at index {index}"
+        );
+    }
     let start = origin(&input);
     let mut shift_groups = BTreeMap::<i32, Vec<usize>>::new();
     let mut subtitles = Vec::new();
     let mut input_bases = Vec::new();
     for stream in input.streams() {
         let index = stream.index();
-        let shift = plan
-            .tracks
-            .iter()
-            .find_map(|track| match track.estimate {
-                Estimate::Offset(ms) if track.index == index => Some(ms),
-                _ => None,
-            })
-            .unwrap_or(0);
+        let shift = offsets.get(&index).copied().unwrap_or_default();
         shift_groups.entry(shift).or_default().push(index);
         subtitles.push(stream.parameters().medium() == ff::media::Type::Subtitle);
         input_bases.push(stream.time_base());
@@ -181,7 +160,7 @@ pub(crate) fn export(plan: &Plan, destination: &Path) -> Result<()> {
     let mut readers = Vec::with_capacity(shift_groups.len());
     for (shift, streams) in shift_groups {
         let mut reader = ShiftedInput {
-            input: open(&plan.source)?,
+            input: open(&source.path)?,
             streams,
             shift,
             next: None,
@@ -190,6 +169,7 @@ pub(crate) fn export(plan: &Plan, destination: &Path) -> Result<()> {
         readers.push(reader);
     }
     drop(input);
+    let mut written = vec![false; input_bases.len()];
     while let Some((reader, _)) = readers
         .iter_mut()
         .filter_map(|reader| {
@@ -200,6 +180,7 @@ pub(crate) fn export(plan: &Plan, destination: &Path) -> Result<()> {
     {
         let (_, mut packet) = reader.next.take().unwrap();
         let index = packet.stream();
+        written[index] = true;
         write_packet(
             &mut output,
             &mut packet,
@@ -210,10 +191,16 @@ pub(crate) fn export(plan: &Plan, destination: &Path) -> Result<()> {
         )?;
         reader.advance(start, &input_bases, &subtitles)?;
     }
+    for (&index, &offset) in offsets {
+        ensure!(
+            offset == 0 || written[index],
+            "Offset would remove every packet of track {index}"
+        );
+    }
     output.write_trailer().context("Finalize synced copy")?;
     drop(output);
     temp.as_file().sync_all()?;
-    plan.check_source()?;
+    source.check_source()?;
     temp.persist(destination)
         .map_err(|error| destination_write_error(error.error, parent))?;
     Ok(())
@@ -345,15 +332,38 @@ mod tests {
         )?;
         let original = fs::read(&source)?;
 
-        let plan = analyze(&source, 0)?;
-        assert_eq!(plan.changes(), 2, "{:?}", plan.tracks);
-        assert!(matches!(plan.tracks[1].estimate, Estimate::Offset(ms) if (ms + 1600).abs() <= 20));
-        assert!(matches!(plan.tracks[2].estimate, Estimate::Offset(ms) if (ms + 800).abs() <= 40));
-        assert!(export(&plan, &source).is_err());
-        export(&plan, &destination)?;
+        let media = Source::capture(&source)?;
+        let offsets = BTreeMap::from([(1, 37), (2, -13)]);
+        export(&media, &offsets, &destination)?;
+        let mut shifted = open(&destination)?;
+        let base = shifted.stream(1).unwrap().time_base();
+        let packet = loop {
+            let packet = read_packet(&mut shifted)?.context("Missing shifted audio")?;
+            if packet.stream() == 1 {
+                break packet;
+            }
+        };
+        assert_eq!(packet.pts().unwrap().rescale(base, MICROSECONDS), 37_000);
+        drop(shifted);
+        assert!((extract(&destination, 2)?.0.cues[0].start - 1.587).abs() < 0.001);
+        assert!(export(&media, &BTreeMap::from([(1, -30_000)]), &destination).is_err());
+        assert!(export(&media, &BTreeMap::from([(999, 13)]), &destination).is_err());
 
-        let synced = analyze(&destination, 0)?;
-        assert!(matches!(synced.tracks[1].estimate, Estimate::Offset(ms) if ms.abs() <= 20));
+        let plan = analyze(&media, 0)?;
+        assert!(matches!(plan[&1], Estimate::Offset(ms) if (ms + 1600).abs() <= 20));
+        assert!(matches!(plan[&2], Estimate::Offset(ms) if (ms + 800).abs() <= 40));
+        let offsets = plan
+            .iter()
+            .filter_map(|(&i, result)| match result {
+                Estimate::Offset(ms) => Some((i, *ms)),
+                _ => None,
+            })
+            .collect();
+        assert!(export(&media, &offsets, &source).is_err());
+        export(&media, &offsets, &destination)?;
+
+        let synced = analyze(&Source::capture(&destination)?, 0)?;
+        assert!(matches!(synced[&1], Estimate::Offset(ms) if ms.abs() <= 20));
         assert!((extract(&destination, 2)?.0.cues[0].start - PHRASES[0].0).abs() <= 0.04);
         assert_eq!(
             open(&destination)?.stream(1).unwrap().parameters().id(),

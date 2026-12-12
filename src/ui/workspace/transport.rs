@@ -101,6 +101,26 @@ impl Editor {
                     .text_size(px(11.0))
                     .child(format!("F {}", self.document.project.frame(time))),
             )
+            .when(
+                !self.document.project.cues.is_empty()
+                    || self.playback.info.as_ref().is_some_and(|info| {
+                        !info.audio_tracks.is_empty() || !info.subtitles.is_empty()
+                    }),
+                |bar| {
+                    bar.child(
+                        icon_button(
+                            "sync-tracks",
+                            "wave-sine",
+                            IconLabel::Text("Sync"),
+                            false,
+                            cx.listener(|editor, _, window, cx| editor.open_track_sync(window, cx)),
+                            cx,
+                        )
+                        .tooltip("Auto Sync and precise timing offsets")
+                        .disabled(self.media_job.is_some()),
+                    )
+                },
+            )
             .child(self.track_selectors(compact, cx))
             .child(
                 div()

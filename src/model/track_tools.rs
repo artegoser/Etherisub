@@ -512,42 +512,47 @@ impl Project {
         if shift == 0.0 {
             return Ok(0);
         }
+        self.shift_by(|cue| if ids.contains(&cue.id) { shift } else { 0. })
+    }
+
+    pub(crate) fn shift_by(&mut self, offset: impl Fn(&Cue) -> f64) -> Result<usize> {
         let mut intervals = Vec::with_capacity(self.cues.len());
-        let mut count = 0;
-        for cue in &self.cues {
-            let moving = ids.contains(&cue.id);
-            let (start, end) = if moving {
-                count += 1;
-                (cue.start + shift, cue.end + shift)
-            } else {
-                (cue.start, cue.end)
-            };
+        let mut edits = Vec::new();
+        for (i, cue) in self.cues.iter().enumerate() {
+            let shift = offset(cue);
+            let (start, end) = (cue.start + shift, cue.end + shift);
             ensure!(
                 start >= 0.0 && end.is_finite() && end > start,
                 "The offset places cue {} outside the valid time range",
                 cue.id
             );
-            intervals.push((cue.layer, start, end, moving));
+            if shift != 0. {
+                edits.push((i, start, end));
+            }
+            intervals.push((cue.layer, start, end, shift));
         }
         intervals.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut layer = None;
-        let mut ends = [0.0_f64; 2];
-        for (next_layer, start, end, moving) in intervals {
-            if layer != Some(next_layer) {
-                layer = Some(next_layer);
-                ends = [0.0; 2];
+        // A connected set of overlapping intervals must share one offset.
+        let mut previous = None;
+        for (layer, start, end, shift) in intervals {
+            if let Some((last_layer, until, last_shift)) = previous
+                && last_layer == layer
+                && start < until - 1e-8
+            {
+                ensure!(
+                    shift == last_shift,
+                    "The offset overlaps another clip on {}",
+                    self.layer_label(layer)
+                );
+                previous = Some((layer, end.max(until), shift));
+            } else {
+                previous = Some((layer, end, shift));
             }
-            ensure!(
-                ends[usize::from(!moving)] - start < 1e-8,
-                "The offset overlaps another clip on {}",
-                self.layer_label(next_layer)
-            );
-            let own_end = &mut ends[usize::from(moving)];
-            *own_end = own_end.max(end);
         }
-        for cue in self.cues.iter_mut().filter(|cue| ids.contains(&cue.id)) {
-            cue.start += shift;
-            cue.end += shift;
+        let count = edits.len();
+        for (i, start, end) in edits {
+            self.cues[i].start = start;
+            self.cues[i].end = end;
         }
         Ok(count)
     }
