@@ -346,6 +346,7 @@ impl Editor {
                     self.selected_graph_key(self.show_playhead_keys()),
                     self.timeline_drag,
                     self.graph_range,
+                    self.graph_channel,
                 );
                 let near = |point: Point<Pixels>| {
                     (point.x - at.x).abs() <= px(7.0) && (point.y - at.y).abs() <= px(7.0)
@@ -672,7 +673,14 @@ impl Editor {
                     return;
                 };
                 let target = self.graph_target();
-                let graph = Graph::new(cue, &target, Some(index), Some(drag), None);
+                let graph = Graph::new(
+                    cue,
+                    &target,
+                    Some(index),
+                    Some(drag),
+                    None,
+                    self.graph_channel,
+                );
                 if index >= graph.keys.len() {
                     return;
                 }
@@ -683,10 +691,11 @@ impl Editor {
                     return;
                 };
                 let local = to - cue.start;
+                let channel = self.graph_channel;
                 let Some(track) = self.cue_mut().and_then(|cue| target.editable(cue)) else {
                     return;
                 };
-                track.move_key(index, local, range.value(axis, position.y));
+                track.move_key(index, local, range.value(axis, position.y), channel);
                 self.seek(to, window, cx);
                 self.note_graph_change(cx);
             }
@@ -696,12 +705,19 @@ impl Editor {
                 range,
             } => {
                 let target = self.graph_target();
+                let channel = self.graph_channel;
                 let Some(cue) = self.cue_mut() else { return };
                 let local = at - cue.start;
                 if target
                     .editable(cue)
                     .and_then(|track| {
-                        track.move_handle(index, incoming, local, range.value(axis, position.y))
+                        track.move_handle(
+                            index,
+                            incoming,
+                            local,
+                            range.value(axis, position.y),
+                            channel,
+                        )
                     })
                     .is_none()
                 {

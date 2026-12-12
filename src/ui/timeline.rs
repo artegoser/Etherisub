@@ -19,7 +19,7 @@ use super::theme::Palette;
 use super::{Editor, Tab};
 
 use graph::Graph;
-pub(super) use graph::Range;
+pub(super) use graph::{Channel, Range};
 pub(super) use motion::DragMotion;
 pub(super) use selection::Selection;
 use selection::{GroupDrag, Marquee};
@@ -722,6 +722,7 @@ impl Editor {
             self.key,
             None,
             self.graph_range,
+            self.graph_channel,
         );
         let y = animated_tracks(cue)
             .position(|(property, _)| property == self.property)
@@ -982,6 +983,7 @@ impl Editor {
                 self.selected_graph_key(false),
                 None,
                 self.graph_range,
+                self.graph_channel,
             );
             let range = graph.range;
             let center = range.value(axis, event.position.y);

@@ -197,6 +197,7 @@ impl Editor {
                 key,
                 drag,
                 graph_range,
+                graph_channel: self.graph_channel,
                 visible,
                 key_selection,
                 inline_keys: self.formatting_editor.inline_keys.clone(),
@@ -243,6 +244,7 @@ struct TimelineCanvas {
     key: Option<usize>,
     drag: Option<TimelineDrag>,
     graph_range: Option<Range>,
+    graph_channel: super::Channel,
     visible: Vec<Clip>,
     key_selection: BTreeSet<KeyId>,
     inline_keys: BTreeSet<usize>,
@@ -287,6 +289,7 @@ impl RenderOnce for TimelineCanvas {
             key,
             drag,
             graph_range,
+            graph_channel,
             visible,
             key_selection,
             inline_keys,
@@ -392,7 +395,7 @@ impl RenderOnce for TimelineCanvas {
                 }
                 let graph = selected
                     .as_ref()
-                    .map(|cue| Graph::new(cue, &target, key, drag, graph_range));
+                    .map(|cue| Graph::new(cue, &target, key, drag, graph_range,graph_channel));
                 let curve_top = axis.y(axis.graph_top());
                 let marquee = match drag {
                     Some(TimelineDrag::Marquee(marquee)) => marquee

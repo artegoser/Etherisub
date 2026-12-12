@@ -517,7 +517,14 @@ impl Editor {
                     .zip(bounds)
                     .map_or_else(BTreeSet::new, |(cue, bounds)| {
                         let graph = (marquee.area == Area::Curve).then(|| {
-                            Graph::new(cue, &self.graph_target(), self.key, None, self.graph_range)
+                            Graph::new(
+                                cue,
+                                &self.graph_target(),
+                                self.key,
+                                None,
+                                self.graph_range,
+                                self.graph_channel,
+                            )
                         });
                         key_hits(cue, axis, bounds, graph.as_ref())
                     });

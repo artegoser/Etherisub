@@ -10,6 +10,36 @@ use crate::ui::drawing::{diamond, fill_rect, label, line, offset, pixel_line, te
 use crate::ui::theme::{Palette, palette};
 use crate::ui::{Editor, formatting::Address};
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::ui) enum Channel {
+    #[default]
+    Default,
+    Color(usize),
+    Point(usize, usize),
+}
+
+impl Channel {
+    fn color(self) -> usize {
+        if let Self::Color(i) = self { i } else { 0 }
+    }
+    fn value(self, value: Value) -> f64 {
+        match value {
+            Value::Rgb(c) => c[self.color()],
+            Value::Scalar(v) => v,
+        }
+    }
+    fn coordinate(self, path: &crate::model::vector::Geometry) -> Option<f64> {
+        let Self::Point(i, axis) = self else {
+            return None;
+        };
+        Some(path.points().nth(i)?[axis])
+    }
+}
+
+fn progress(a: f64, b: f64, value: f64) -> Option<f64> {
+    ((b - a).abs() > 1e-8).then(|| (value - a) / (b - a))
+}
+
 use super::{Axis, CURVE_LABEL_HEIGHT, TimelineDrag, selection::KeyId};
 
 #[derive(Clone, Copy)]
@@ -21,21 +51,9 @@ pub(in crate::ui) struct Range {
 impl Range {
     fn from_project(cue: &Cue, property: Option<Property>, keys: &[Keyframe]) -> Self {
         if property.is_some_and(Property::is_color) {
-            let (min, max) =
-                keys.iter()
-                    .enumerate()
-                    .fold((0.0_f64, 1.0_f64), |(mut min, mut max), (i, key)| {
-                        for value in [key.curve.out[1], key.curve.incoming[1]] {
-                            let value = if i % 2 == 0 { value } else { 1.0 - value };
-                            min = min.min(value);
-                            max = max.max(value);
-                        }
-                        (min, max)
-                    });
-            let pad = (max - min) * 0.15;
             return Self {
-                min: min - pad,
-                max: max + pad,
+                min: -20.,
+                max: 275.,
             };
         }
         let base = keys.first().map_or_else(
@@ -161,15 +179,30 @@ impl Editable<'_> {
         }
     }
 
-    pub(super) fn move_key(self, index: usize, time: f64, value: f64) {
+    pub(super) fn move_key(self, index: usize, time: f64, value: f64, channel: Channel) {
         match self {
             Self::Values(p, track) => {
                 track.keys[index].at = time;
-                if !p.is_color() {
+                if let Value::Rgb(mut rgb) = track.keys[index].value {
+                    rgb[channel.color()] = value.clamp(0., 255.);
+                    track.set_key_value(index, Value::Rgb(rgb));
+                } else {
                     track.set_key_value(index, Value::Scalar(p.clamp(value)));
                 }
             }
-            Self::Geometry(path) => path.retime_key(index, time),
+            Self::Geometry(path) => {
+                path.retime_key(index, time);
+                if let Channel::Point(i, axis) = channel
+                    && let Some(point) = Arc::make_mut(&mut path.keys)[index]
+                        .path
+                        .0
+                        .iter_mut()
+                        .flat_map(|s| &mut s.points)
+                        .nth(i)
+                {
+                    point[axis] = value;
+                }
+            }
         }
     }
 
@@ -179,15 +212,21 @@ impl Editable<'_> {
         incoming: bool,
         at: f64,
         value: f64,
+        channel: Channel,
     ) -> Option<()> {
         match self {
             Self::Geometry(path) => {
                 let count = path.keys.len().checked_sub(1)?;
-                let b = path.keys.get(index + 1)?.at;
-                let a = &mut Arc::make_mut(&mut path.keys)[index];
-                let x = (at - a.at) / (b - a.at);
-                a.curve
-                    .set_handle(incoming, [x, value * count as f64 - index as f64]);
+                let b = path.keys.get(index + 1)?;
+                let a = path.keys.get(index)?;
+                let x = (at - a.at) / (b.at - a.at);
+                let y = match (channel.coordinate(&a.path), channel.coordinate(&b.path)) {
+                    (Some(a), Some(b)) => progress(a, b, value)?,
+                    _ => value * count as f64 - index as f64,
+                };
+                Arc::make_mut(&mut path.keys)[index]
+                    .curve
+                    .set_handle(incoming, [x, y]);
             }
             Self::Values(property, track) => {
                 let [a, b] = track.keys.get(index..=index + 1)? else {
@@ -195,11 +234,7 @@ impl Editable<'_> {
                 };
                 let x = (at - a.at) / (b.at - a.at);
                 if property.is_color() {
-                    let y = if index.is_multiple_of(2) {
-                        value
-                    } else {
-                        1.0 - value
-                    };
+                    let y = progress(channel.value(a.value), channel.value(b.value), value)?;
                     track.keys[index].curve.set_handle(incoming, [x, y]);
                 } else {
                     let (a, b) = (a.value.scalar(), b.value.scalar());
@@ -220,16 +255,14 @@ impl Editable<'_> {
     }
 }
 
-// Geometry has no scalar value. Each segment spans an equal share of the
-// progress axis, so its vertical handles edit interpolation without moving points.
-fn progress_keys(path: &AnimatedPath) -> Vec<Keyframe> {
+fn path_keys(path: &AnimatedPath, channel: Channel) -> Vec<Keyframe> {
     let count = path.keys.len().saturating_sub(1).max(1) as f64;
     path.keys
         .iter()
         .enumerate()
         .map(|(i, k)| Keyframe {
             at: k.at,
-            value: Value::Scalar(i as f64 / count),
+            value: Value::Scalar(channel.coordinate(&k.path).unwrap_or(i as f64 / count)),
             curve: k.curve,
         })
         .collect()
@@ -239,7 +272,8 @@ pub(super) struct Graph<'a> {
     cue: &'a Cue,
     pub(super) property: Option<Property>,
     pub(super) inline: bool,
-    label: &'static str,
+    label: SharedString,
+    channel: Channel,
     pub(super) keys: Cow<'a, [Keyframe]>,
     pub(super) range: Range,
     selected: Option<usize>,
@@ -252,6 +286,7 @@ impl<'a> Graph<'a> {
         selected: Option<usize>,
         drag: Option<TimelineDrag>,
         view: Option<Range>,
+        channel: Channel,
     ) -> Self {
         let inline = matches!(target, Target::Inline(_));
         let (property, label, keys): (_, _, Cow<'_, [Keyframe]>) = match target {
@@ -270,11 +305,13 @@ impl<'a> Graph<'a> {
                     property.label(),
                     Cow::Borrowed(&track.keys),
                 ),
-                Some(Change::Graphic(shape)) => {
-                    (None, "Drawing progress", Cow::Owned(progress_keys(shape)))
-                }
+                Some(Change::Graphic(shape)) => (
+                    None,
+                    "Drawing progress",
+                    Cow::Owned(path_keys(shape, channel)),
+                ),
                 Some(Change::Mask(mask)) => {
-                    (None, "Mask progress", Cow::Owned(progress_keys(mask)))
+                    (None, "Mask progress", Cow::Owned(path_keys(mask, channel)))
                 }
                 _ => (None, "Text range", Cow::Borrowed(&[])),
             },
@@ -284,9 +321,18 @@ impl<'a> Graph<'a> {
                 Cow::Owned(
                     cue.shape
                         .as_ref()
-                        .map_or_else(Vec::new, |s| progress_keys(s)),
+                        .map_or_else(Vec::new, |s| path_keys(s, channel)),
                 ),
             ),
+        };
+        let label = match (property, channel) {
+            (Some(p), _) if p.is_color() => {
+                format!("{} · {}", label, ["R", "G", "B"][channel.color()]).into()
+            }
+            (None, Channel::Point(i, axis)) => {
+                format!("Point {} · {}", i + 1, ["X", "Y"][axis]).into()
+            }
+            _ => SharedString::from(label),
         };
         let range = match drag {
             Some(TimelineDrag::Key { range, .. } | TimelineDrag::Handle { range, .. }) => range,
@@ -296,6 +342,7 @@ impl<'a> Graph<'a> {
             cue,
             property,
             inline,
+            channel,
             label,
             keys,
             range,
@@ -304,11 +351,7 @@ impl<'a> Graph<'a> {
     }
 
     fn value(&self, index: usize) -> f64 {
-        if self.property.is_some_and(Property::is_color) {
-            (index % 2) as f64
-        } else {
-            self.keys[index].value.scalar()
-        }
+        self.channel.value(self.keys[index].value)
     }
 
     pub(super) fn point(&self, axis: Axis, key: usize) -> Point<Pixels> {
@@ -336,7 +379,9 @@ impl<'a> Graph<'a> {
     pub(super) fn handles(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
         (0..self.keys.len().saturating_sub(1))
             .filter(|index| {
-                !self.keys[*index].curve.hold
+                let shared = self.property.is_none_or(Property::is_color);
+                (!shared || (self.value(*index) - self.value(*index + 1)).abs() > 1e-8)
+                    && !self.keys[*index].curve.hold
                     && self
                         .selected
                         .is_some_and(|key| *index == key || *index + 1 == key)
@@ -381,7 +426,8 @@ impl<'a> Graph<'a> {
             let y = self.range.y(
                 axis,
                 if self.property.is_some_and(Property::is_color) {
-                    0.5
+                    self.channel
+                        .value(self.cue.value(self.property.unwrap(), time))
                 } else {
                     self.property.map_or(0., |p| self.cue.sample(p, time))
                 },
@@ -390,6 +436,29 @@ impl<'a> Graph<'a> {
                 pixel_line(window, point(from, y), point(to, y), p.accent, 1.0);
             }
             return;
+        }
+        if self.property.is_some_and(Property::is_color) {
+            // Use the track's easing, including holds, for the visible swatch.
+            let mut x = from;
+            while x < to {
+                let t = axis.time(x) - self.cue.start;
+                let i = self.keys.partition_point(|k| k.at <= t).saturating_sub(1);
+                let a = &self.keys[i];
+                let color = match self.keys.get(i + 1) {
+                    Some(b) if t > a.at => a
+                        .value
+                        .interpolate(b.value, a.curve.sample((t - a.at) / (b.at - a.at))),
+                    _ => a.value,
+                };
+                let [r, g, b] = color.rgb();
+                let width = px(2.).min(to - x);
+                fill_rect(
+                    window,
+                    Bounds::new(point(x, axis.y(axis.graph_top() + 2.)), size(width, px(7.))),
+                    rgb(u32::from_be_bytes([0, r, g, b])),
+                );
+                x += width;
+            }
         }
         let first = self.point(axis, 0);
         let last = self.point(axis, self.keys.len() - 1);
@@ -469,14 +538,14 @@ impl<'a> Graph<'a> {
             window,
             cx,
             point(x, axis.y(axis.graph_top() + 5.0)),
-            self.label,
+            self.label.clone(),
             11.0,
             p.text,
             false,
         );
         for value in self.range.guides() {
-            let text = if self.property.is_none_or(Property::is_percent)
-                || self.property.is_some_and(Property::is_color)
+            let text = if self.property.is_some_and(Property::is_percent)
+                || (self.property.is_none() && !matches!(self.channel, Channel::Point(..)))
             {
                 format!("{:.1}%", value * 100.0)
             } else {
@@ -507,11 +576,35 @@ impl<'a> Graph<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Address, AnimatedPath, Arc, Change, Cue, Graph, Property, Target, Value};
+    use super::{Address, AnimatedPath, Arc, Change, Channel, Cue, Graph, Property, Target, Value};
     use crate::model::{
         formatting::FormatChange,
         vector::{Geometry, Mask},
     };
+
+    #[test]
+    fn color_channel_keys_follow_values_and_keep_other_channels() {
+        let mut cue = Cue::new(1, 0., 2., "ab");
+        let p = Property::FillColor;
+        let t = cue.track_mut(p);
+        t.set_key(0., Value::Rgb([11., 20., 30.]));
+        t.set_key(2., Value::Rgb([11., 80., 30.]));
+        let target = Target::Cue(p);
+        let green = Channel::Color(1);
+        target
+            .editable(&mut cue)
+            .unwrap()
+            .move_handle(0, false, 0.5, 50., green)
+            .unwrap();
+        let graph = Graph::new(&cue, &target, None, None, None, green);
+        assert_eq!((graph.value(0), graph.value(1)), (20., 80.));
+        assert_eq!(graph.keys[0].curve.out, [0.25, 0.5]);
+        target
+            .editable(&mut cue)
+            .unwrap()
+            .move_key(0, 0., 64., green);
+        assert_eq!(cue.color(p, 0.), [11, 64, 30]);
+    }
 
     #[test]
     fn mask_handles_scale_with_the_selected_segment_and_leave_points_intact() {
@@ -531,9 +624,9 @@ mod tests {
         target
             .editable(&mut cue)
             .unwrap()
-            .move_handle(1, false, 1.25, 0.875)
+            .move_handle(1, false, 1.25, 0.875, Channel::Default)
             .unwrap();
-        let graph = Graph::new(&cue, &target, Some(1), None, None);
+        let graph = Graph::new(&cue, &target, Some(1), None, None, Channel::Default);
         assert_eq!(graph.keys[1].curve.out, [0.25, 0.75]);
         assert_eq!(graph.keys[1].value, Value::Scalar(0.5));
         assert_eq!(graph.keys[0].curve, Default::default());
@@ -542,6 +635,13 @@ mod tests {
         };
         assert_eq!(mask.keys[2].path.points().next(), Some([20., 0.]));
         assert!(mask.path_at(1.5).points().next().unwrap()[0] > 10.);
+        let x = Channel::Point(0, 0);
+        target.editable(&mut cue).unwrap().move_key(2, 2., 18., x);
+        let graph = Graph::new(&cue, &target, None, None, None, x);
+        assert_eq!(graph.value(2), 18.);
+        let y = Channel::Point(0, 1);
+        let graph = Graph::new(&cue, &target, None, None, None, y);
+        assert_eq!(graph.value(2), 0.);
     }
 
     #[test]
@@ -562,8 +662,11 @@ mod tests {
         });
         let target = Target::Inline(Address::root(1, 0, 0));
         assert_eq!(target.editable(&mut cue).unwrap().insert(1.), Some(1));
-        target.editable(&mut cue).unwrap().move_key(1, 1.25, 26.);
-        let graph = Graph::new(&cue, &target, Some(1), None, None);
+        target
+            .editable(&mut cue)
+            .unwrap()
+            .move_key(1, 1.25, 26., Channel::Default);
+        let graph = Graph::new(&cue, &target, Some(1), None, None, Channel::Default);
         assert_eq!(graph.keys[1].at, 1.25);
         assert_eq!(graph.keys[1].value, Value::Scalar(26.));
         assert_eq!(cue.tracks[&p], original);

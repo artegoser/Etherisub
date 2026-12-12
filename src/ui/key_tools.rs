@@ -3,6 +3,7 @@ use super::{
     Editor,
     formatting::Address,
     selector::{Choice, Selector},
+    timeline::Channel,
 };
 use crate::model::{
     Bezier, Cue, Keyframe, Property, Track,
@@ -82,6 +83,7 @@ enum Action {
     Copy,
     Paste,
     Interpolate(usize),
+    Graph(Channel),
 }
 
 fn reverse_curve(c: Bezier) -> Bezier {
@@ -331,6 +333,38 @@ impl Editor {
                     })
                     .min(track.keys.len() - 2)
             });
+        let change = inline.as_ref().and_then(|a| a.get(cue));
+        let path = match change {
+            Some(Change::Mask(m)) => Some(&m.geometry),
+            Some(Change::Graphic(s)) => Some(&s.geometry),
+            _ if shape => cue.shape.as_ref().map(|s| &s.geometry),
+            _ => None,
+        };
+        let mut channels = Vec::new();
+        let mut add_channel = |channel, label: String| {
+            let item = Choice::new(Action::Graph(channel), label);
+            let selected = self.graph_channel == channel
+                || (channel == Channel::Color(0)
+                    && !matches!(self.graph_channel, Channel::Color(_)));
+            channels.push(if selected { item.icon("check") } else { item });
+        };
+        if let Some(path) = path {
+            add_channel(Channel::Default, "Path progress".into());
+            if let Some(key) = path.keys.first() {
+                for (i, _) in key.path.points().enumerate() {
+                    for (axis, name) in ["X", "Y"].into_iter().enumerate() {
+                        add_channel(Channel::Point(i, axis), format!("Point {} · {name}", i + 1));
+                    }
+                }
+            }
+        } else if match change {
+            Some(Change::Animated { property, .. }) => property.is_color(),
+            _ => property.is_color(),
+        } {
+            for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+                add_channel(Channel::Color(i), name.into());
+            }
+        }
         let presets = super::formatting::curve_presets();
         let id = cue.id;
         Some(
@@ -345,6 +379,12 @@ impl Editor {
                 move |action, editor, window, cx| {
                     editor.focus.focus(window);
                     match action {
+                        Action::Graph(channel) => {
+                            editor.graph_channel = channel;
+                            editor.graph_range = None;
+                            cx.notify();
+                            return;
+                        }
                         Action::Interpolate(i) => {
                             if let Some(key) = editor
                                 .cue_mut()
@@ -445,6 +485,7 @@ impl Editor {
                     })
                     .unwrap_or_default(),
             )
+            .group("Graph channel", channels)
             .group(
                 "Whole track",
                 vec![
