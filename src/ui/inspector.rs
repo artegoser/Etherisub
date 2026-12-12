@@ -1193,6 +1193,39 @@ impl Editor {
                         row.child(self.property_slider(cue, property, active, mixed, cx))
                     }),
             )
+            .when(
+                !selection
+                    && cue
+                        .style
+                        .as_ref()
+                        .and_then(|n| self.document.project.styles.get(n))
+                        .is_some_and(|style| {
+                            style.value(property).is_some()
+                                && cue.tracks.get(&property).is_some_and(|t| {
+                                    t.keys.is_empty()
+                                        && (cue.style_overrides.contains(&property)
+                                            || !style.inherited(property, t))
+                                })
+                        }),
+                |row| {
+                    row.child(
+                        Button::new(("reset-style-value", property as usize))
+                            .small()
+                            .ghost()
+                            .w(px(KEY_BUTTON_WIDTH))
+                            .px(px(0.))
+                            .icon(icon("x"))
+                            .tooltip("Restore this property from each selected cue’s style")
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                let ids = editor.selected_cue_ids();
+                                if editor.document.project.reset_style_property(&ids, property) {
+                                    editor.note_change(cx);
+                                    editor.sync_inspector(editor.playback.time, true, window, cx);
+                                }
+                            })),
+                    )
+                },
+            )
             .child(
                 div()
                     .w(px(if property.is_color() {
@@ -1204,78 +1237,33 @@ impl Editor {
                     .child(input),
             )
             .when(!selection, |row| {
-                let animated = cue
-                    .tracks
-                    .get(&property)
-                    .is_some_and(|t| !t.keys.is_empty());
+                let navigate = |forward: bool| {
+                    let (id, glyph, hint) = if forward {
+                        ("next-key", "player-track-next", "Next keyframe")
+                    } else {
+                        ("previous-key", "player-track-prev", "Previous keyframe")
+                    };
+                    key_button(
+                        id,
+                        glyph,
+                        hint,
+                        self.adjacent_key_target(property, forward).is_some(),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.focus.focus(window);
+                        if editor.property != property {
+                            editor.choose_property(property, cx);
+                        }
+                        editor.adjacent_key(forward, window, cx);
+                    }))
+                };
                 let controls = div()
                     .flex()
                     .items_center()
                     .justify_end()
                     .flex_none()
                     .w(px(KEY_BUTTON_WIDTH * 4.))
-                    .when(
-                        cue.style
-                            .as_ref()
-                            .and_then(|n| self.document.project.styles.get(n))
-                            .is_some_and(|style| {
-                                style.value(property).is_some()
-                                    && cue.tracks.get(&property).is_some_and(|t| {
-                                        t.keys.is_empty()
-                                            && (cue.style_overrides.contains(&property)
-                                                || !style.inherited(property, t))
-                                    })
-                            }),
-                        |row| {
-                            row.child(
-                                Button::new(("reset-style-value", property as usize))
-                                    .small()
-                                    .ghost()
-                                    .w(px(KEY_BUTTON_WIDTH))
-                                    .px(px(0.))
-                                    .icon(icon("x"))
-                                    .tooltip("Restore this property from each selected cue’s style")
-                                    .on_click(cx.listener(move |editor, _, window, cx| {
-                                        let ids = editor.selected_cue_ids();
-                                        if editor
-                                            .document
-                                            .project
-                                            .reset_style_property(&ids, property)
-                                        {
-                                            editor.note_change(cx);
-                                            editor.sync_inspector(
-                                                editor.playback.time,
-                                                true,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                        },
-                    )
-                    .when(animated, |group| {
-                        group.child(
-                            key_button(
-                                "previous-key",
-                                "player-track-prev",
-                                "Previous keyframe",
-                                playing || self.adjacent_key_target(property, false).is_some(),
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    if this.adjacent_key_target(property, false).is_none() {
-                                        return;
-                                    }
-                                    this.focus.focus(window);
-                                    if this.property != property {
-                                        this.choose_property(property, cx);
-                                    }
-                                    this.adjacent_key(false, window, cx);
-                                },
-                            )),
-                        )
-                    })
+                    .child(navigate(false))
                     .child(
                         key_button(
                             "toggle-key",
@@ -1301,31 +1289,7 @@ impl Editor {
                             },
                         )),
                     )
-                    .when(!animated, |group| {
-                        group.child(div().w(px(KEY_BUTTON_WIDTH)))
-                    })
-                    .when(animated, |group| {
-                        group.child(
-                            key_button(
-                                "next-key",
-                                "player-track-next",
-                                "Next keyframe",
-                                playing || self.adjacent_key_target(property, true).is_some(),
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    if this.adjacent_key_target(property, true).is_none() {
-                                        return;
-                                    }
-                                    this.focus.focus(window);
-                                    if this.property != property {
-                                        this.choose_property(property, cx);
-                                    }
-                                    this.adjacent_key(true, window, cx);
-                                },
-                            )),
-                        )
-                    })
+                    .child(navigate(true))
                     .child(
                         Button::new(("show-curve", property as usize))
                             .small()
