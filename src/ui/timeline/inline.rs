@@ -8,7 +8,7 @@ pub(super) fn first_row(cue: &Cue) -> usize {
 }
 
 pub(super) struct Lane {
-    address: Address,
+    pub(super) address: Address,
     pub label: String,
     pub times: Vec<f64>,
     tab: InspectorTab,
@@ -83,6 +83,10 @@ impl Editor {
             .map(|(_, i)| i);
         self.focus.focus(window);
         self.clear_key_selection();
+        self.graph_range = None;
+        if self.has_selected_text() {
+            self.deselect_subtitle_text(window, cx);
+        }
         self.select_inspector_tab(lane.tab, window, cx);
         self.formatting_editor.selected = Some(address.clone());
         let target = self.document.project.snap(axis.time(x)).clamp(start, end);

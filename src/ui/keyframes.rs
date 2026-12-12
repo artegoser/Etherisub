@@ -7,13 +7,30 @@ use super::{Editor, TimelineDrag};
 
 impl Editor {
     pub(super) fn clear_key_selection(&mut self) {
+        if self.formatting_editor.inline_key.is_some()
+            || self
+                .timeline_selection
+                .keys
+                .iter()
+                .any(|k| k.property.is_none())
+        {
+            self.graph_range = None;
+        }
         self.key = None;
         self.formatting_editor.inline_key = None;
         self.timeline_selection.keys.clear();
     }
 
     pub(super) fn select_inline_key(&mut self, address: super::formatting::Address, index: usize) {
-        self.clear_key_selection();
+        if self
+            .formatting_editor
+            .inline_key
+            .as_ref()
+            .is_none_or(|(a, _)| *a != address)
+        {
+            self.clear_key_selection();
+            self.graph_range = None;
+        }
         self.formatting_editor.inline_key = Some((address, index));
     }
 
@@ -55,7 +72,14 @@ impl Editor {
     }
 
     pub(super) fn choose_property(&mut self, property: Property, cx: &mut Context<Self>) {
-        if self.property != property {
+        if self.property != property
+            || self.formatting_editor.inline_key.is_some()
+            || self
+                .timeline_selection
+                .keys
+                .iter()
+                .any(|k| k.property.is_none())
+        {
             self.graph_range = None;
         }
         self.formatting_editor.inline_key = None;

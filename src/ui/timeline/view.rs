@@ -127,10 +127,8 @@ impl Editor {
         let fps = self.document.project.fps;
         let show_playhead_keys = self.show_playhead_keys();
         let current_frame = show_playhead_keys.then(|| self.document.project.frame(time));
-        let property = self.property;
-        let key = (key_selection.len() < 2)
-            .then(|| self.graph_key(show_playhead_keys))
-            .flatten();
+        let target = self.graph_target();
+        let key = self.selected_graph_key(show_playhead_keys);
         let drag = self.timeline_drag;
         let snap_line = match drag {
             Some(TimelineDrag::Clip {
@@ -195,7 +193,7 @@ impl Editor {
                 editing_row,
                 editor,
                 selected,
-                property,
+                target,
                 key,
                 drag,
                 graph_range,
@@ -240,7 +238,7 @@ struct TimelineCanvas {
     editing_row: Option<usize>,
     editor: WeakEntity<Editor>,
     selected: Option<Cue>,
-    property: Property,
+    target: super::graph::Target,
     key: Option<usize>,
     drag: Option<TimelineDrag>,
     graph_range: Option<Range>,
@@ -283,7 +281,7 @@ impl RenderOnce for TimelineCanvas {
             editing_row,
             editor,
             selected,
-            property,
+            target,
             key,
             drag,
             graph_range,
@@ -391,7 +389,7 @@ impl RenderOnce for TimelineCanvas {
                 }
                 let graph = selected
                     .as_ref()
-                    .map(|cue| Graph::new(cue, property, key, drag, graph_range));
+                    .map(|cue| Graph::new(cue, &target, key, drag, graph_range));
                 let curve_top = axis.y(axis.graph_top());
                 let marquee = match drag {
                     Some(TimelineDrag::Marquee(marquee)) => marquee
@@ -489,7 +487,7 @@ impl RenderOnce for TimelineCanvas {
                             .chain((!path_keys(cue).is_empty()).then_some(None));
                         for (row, track) in lanes.enumerate() {
                             let top = axis.key_lane_top(row);
-                            let active = track == Some(property);
+                            let active = track.map_or_else(||target == super::graph::Target::Shape, |p|target == super::graph::Target::Cue(p));
                             fill_rect(
                                 window,
                                 Bounds::new(
@@ -525,13 +523,17 @@ impl RenderOnce for TimelineCanvas {
                     if let Some(cue) = &selected {
                         for (row, lane) in super::inline::lanes(cue).enumerate() {
                             let top = axis.key_lane_top(super::inline::first_row(cue) + row);
+                            let active = matches!(&target, super::graph::Target::Inline(address) if address == &lane.address);
+                            if active {
+                                fill_rect(window,Bounds::new(point(axis.bounds.left(),axis.y(top)),size(axis.end_x()-axis.bounds.left(),px(KEY_LANE))),rgb(p.selected()));
+                            }
                             label(
                                 window,
                                 cx,
                                 offset(axis.bounds.origin, 13.0, top + 2.0),
                                 lane.label,
                                 11.0,
-                                p.muted,
+                                if active {p.accent_text()} else {p.muted},
                                 false,
                             );
                         }
@@ -690,7 +692,7 @@ impl RenderOnce for TimelineCanvas {
                                             window,
                                             point(left, center),
                                             point(right, center),
-                                            if track == property {
+                                            if target == super::graph::Target::Cue(track) {
                                                 p.cue_outline()
                                             } else {
                                                 p.line
@@ -706,7 +708,7 @@ impl RenderOnce for TimelineCanvas {
                                         {
                                             let at_frame =
                                                 current_frame == Some(frames.frame_at(at, fps));
-                                            let focused = (track == property && key == Some(index))
+                                            let focused = (target == super::graph::Target::Cue(track) && key == Some(index))
                                                 || marked_keys.contains(&KeyId {
                                                     property: Some(track),
                                                     index,
@@ -728,13 +730,14 @@ impl RenderOnce for TimelineCanvas {
                                     let center = axis
                                         .y(axis.key_lane_top(super::inline::first_row(cue) + row)
                                             + KEY_LANE / 2.0);
-                                    for local in lane.times {
+                                    let selected_lane = matches!(&target, super::graph::Target::Inline(address) if address == &lane.address);
+                                    for (index,local) in lane.times.into_iter().enumerate() {
                                         let at = cue.start + local;
                                         let x = axis.x(at);
                                         if at <= cue.end
                                             && (axis.start_x()..=axis.end_x()).contains(&x)
                                         {
-                                            let active =
+                                            let active = (selected_lane && key == Some(index)) ||
                                                 current_frame == Some(frames.frame_at(at, fps));
                                             diamond(
                                                 window,

@@ -2,7 +2,8 @@ use std::time::Instant;
 
 use gpui::*;
 
-use crate::model::{Project, Value};
+use super::graph::Target;
+use crate::model::Project;
 use crate::ui::Editor;
 use crate::ui::drawing::contains;
 
@@ -338,12 +339,11 @@ impl Editor {
         }
         if at.y >= axis.y(axis.graph_top()) {
             if let Some(cue) = self.cue() {
+                let target = self.graph_target();
                 let graph = Graph::new(
                     cue,
-                    self.property,
-                    (self.timeline_selection.keys.len() < 2)
-                        .then(|| self.graph_key(self.show_playhead_keys()))
-                        .flatten(),
+                    &target,
+                    self.selected_graph_key(self.show_playhead_keys()),
                     self.timeline_drag,
                     self.graph_range,
                 );
@@ -368,27 +368,64 @@ impl Editor {
                     .find(|(i, _)| near(graph.point(axis, *i)))
                 {
                     let range = graph.range;
-                    let key = KeyId {
-                        property: Some(self.property),
-                        index,
-                    };
-                    self.select_timeline_key(key, toggle, window, cx);
-                    if !toggle {
-                        if self.timeline_selection.keys.len() > 1 {
-                            self.begin_group_drag(DragTarget::Keys(key), axis, at);
-                        } else {
-                            self.timeline_drag = Some(TimelineDrag::Key {
-                                index,
-                                range,
-                                press: Some(at),
-                            });
+                    if let Target::Inline(address) = target {
+                        let time = cue.start + graph.keys[index].at;
+                        self.select_inline_key(address, index);
+                        self.seek(time, window, cx);
+                        self.timeline_drag = Some(TimelineDrag::Key {
+                            index,
+                            range,
+                            press: Some(at),
+                        });
+                    } else {
+                        let key = KeyId {
+                            property: graph.property,
+                            index,
+                        };
+                        self.select_timeline_key(key, toggle, window, cx);
+                        if !toggle {
+                            if self.timeline_selection.keys.len() > 1 {
+                                self.begin_group_drag(DragTarget::Keys(key), axis, at);
+                            } else {
+                                self.timeline_drag = Some(TimelineDrag::Key {
+                                    index,
+                                    range,
+                                    press: Some(at),
+                                });
+                            }
                         }
                     }
                     cx.notify();
                     return;
                 }
                 if event.click_count > 1 {
-                    self.toggle_key_at(self.property, time, cx);
+                    if !(cue.start..=cue.end).contains(&time) {
+                        return;
+                    }
+                    let local = cue.local(time);
+                    if let Target::Cue(property) = target {
+                        self.toggle_key_at(property, time, cx);
+                    } else if let Some(index) = self
+                        .cue_mut()
+                        .and_then(|cue| target.editable(cue))
+                        .and_then(|track| track.insert(local))
+                    {
+                        if let Target::Inline(address) = target {
+                            self.select_inline_key(address, index);
+                        } else {
+                            self.clear_key_selection();
+                            self.timeline_selection.keys.insert(KeyId {
+                                property: None,
+                                index,
+                            });
+                        }
+                        self.note_graph_change(cx);
+                        self.seek(time, window, cx);
+                    }
+                    return;
+                }
+                if graph.inline {
+                    self.seek(time, window, cx);
                     return;
                 }
             }
@@ -482,7 +519,6 @@ impl Editor {
         );
         let at = axis.time(position.x.clamp(axis.start_x(), axis.end_x()));
         let time = self.document.project.snap(at);
-        let property = self.property;
         match drag {
             TimelineDrag::Scrub(_) => {
                 self.scrub_to(if self.has_video_preview() { at } else { time }, window, cx)
@@ -635,54 +671,43 @@ impl Editor {
                 let Some(cue) = self.cue() else {
                     return;
                 };
-                let Some(track) = cue.tracks.get(&property) else {
+                let target = self.graph_target();
+                let graph = Graph::new(cue, &target, Some(index), Some(drag), None);
+                if index >= graph.keys.len() {
                     return;
-                };
-                let previous = index.checked_sub(1).map(|i| track.keys[i].at);
-                let next = track.keys.get(index + 1).map(|key| key.at);
+                }
+                let previous = index.checked_sub(1).map(|i| graph.keys[i].at);
+                let next = graph.keys.get(index + 1).map(|key| key.at);
                 let Some(to) = retime_key(&self.document.project, cue, at, previous, next, 0.00002)
                 else {
                     return;
                 };
-                let to = to - cue.start;
-                let track = self.cue_mut().unwrap().track_mut(property);
-                track.keys[index].at = to;
-                if !property.is_color() {
-                    track.set_key_value(index, Value::Scalar(range.value(axis, position.y)));
-                }
-                self.note_change(cx);
+                let local = to - cue.start;
+                let Some(track) = self.cue_mut().and_then(|cue| target.editable(cue)) else {
+                    return;
+                };
+                track.move_key(index, local, range.value(axis, position.y));
+                self.seek(to, window, cx);
+                self.note_graph_change(cx);
             }
             TimelineDrag::Handle {
                 index,
                 incoming,
                 range,
             } => {
-                let Some(cue) = self.cue_mut() else {
+                let target = self.graph_target();
+                let Some(cue) = self.cue_mut() else { return };
+                let local = at - cue.start;
+                if target
+                    .editable(cue)
+                    .and_then(|track| {
+                        track.move_handle(index, incoming, local, range.value(axis, position.y))
+                    })
+                    .is_none()
+                {
                     return;
-                };
-                let start = cue.start;
-                let track = cue.track_mut(property);
-                let a = &track.keys[index];
-                let b = &track.keys[index + 1];
-                let x = (at - start - a.at) / (b.at - a.at);
-                let value = range.value(axis, position.y);
-                if property.is_color() {
-                    let y = if index % 2 == 0 { value } else { 1.0 - value };
-                    track.keys[index].curve.set_handle(incoming, [x, y]);
-                } else {
-                    let (a, b) = (a.value.scalar(), b.value.scalar());
-                    let curve = &mut track.keys[index].curve;
-                    curve.anchor_handles(a, b);
-                    let index = usize::from(incoming);
-                    curve.tangents.as_mut().unwrap()[index] = value - [a, b][index];
-                    let y = if incoming {
-                        curve.incoming[1]
-                    } else {
-                        curve.out[1]
-                    };
-                    curve.set_handle(incoming, [x, y]);
                 }
-                self.note_change(cx);
+                self.note_graph_change(cx);
                 self.sync_inspector(self.playback.time, false, window, cx);
             }
         }

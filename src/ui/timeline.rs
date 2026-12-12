@@ -716,7 +716,13 @@ impl Editor {
             return;
         }
         let axis = self.timeline_axis();
-        let graph = Graph::new(cue, self.property, self.key, None, self.graph_range);
+        let graph = Graph::new(
+            cue,
+            &graph::Target::Cue(self.property),
+            self.key,
+            None,
+            self.graph_range,
+        );
         let y = animated_tracks(cue)
             .position(|(property, _)| property == self.property)
             .map_or_else(
@@ -970,7 +976,13 @@ impl Editor {
             && event.position.y >= axis.y(axis.graph_top())
             && let Some(cue) = self.cue()
         {
-            let graph = Graph::new(cue, self.property, self.key, None, self.graph_range);
+            let graph = Graph::new(
+                cue,
+                &self.graph_target(),
+                self.selected_graph_key(false),
+                None,
+                self.graph_range,
+            );
             let range = graph.range;
             let center = range.value(axis, event.position.y);
             let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();

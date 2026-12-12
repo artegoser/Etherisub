@@ -136,6 +136,9 @@ pub(super) fn key_hits(
     graph: Option<&Graph<'_>>,
 ) -> BTreeSet<KeyId> {
     if let Some(graph) = graph {
+        if graph.inline {
+            return BTreeSet::new();
+        }
         graph
             .keys
             .iter()
@@ -144,7 +147,7 @@ pub(super) fn key_hits(
                 cue.start + key.at <= cue.end && region.contains(&graph.point(axis, *index))
             })
             .map(|(index, _)| KeyId {
-                property: Some(graph.property),
+                property: graph.property,
                 index,
             })
             .collect()
@@ -377,6 +380,12 @@ impl Editor {
         let Some(time) = self.cue().and_then(|cue| Some(cue.start + key.at(cue)?)) else {
             return;
         };
+        let next = key
+            .property
+            .map_or(super::graph::Target::Shape, super::graph::Target::Cue);
+        if self.graph_target() != next {
+            self.graph_range = None;
+        }
         self.formatting_editor.inline_key = None;
         let keys = &mut self.timeline_selection.keys;
         if toggle {
@@ -507,7 +516,7 @@ impl Editor {
                     .zip(bounds)
                     .map_or_else(BTreeSet::new, |(cue, bounds)| {
                         let graph = (marquee.area == Area::Curve).then(|| {
-                            Graph::new(cue, self.property, self.key, None, self.graph_range)
+                            Graph::new(cue, &self.graph_target(), self.key, None, self.graph_range)
                         });
                         key_hits(cue, axis, bounds, graph.as_ref())
                     });
