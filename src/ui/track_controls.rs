@@ -21,6 +21,7 @@ use super::{
 pub(super) enum TrackWrite {
     Subtitles(Option<SubtitleFormat>),
     Audio(PathBuf),
+    SubtitleFile(PathBuf),
     Metadata(usize),
 }
 
@@ -330,7 +331,15 @@ impl Editor {
         );
     }
 
+    pub(super) fn choose_subtitle_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_track_source(false, window, cx);
+    }
+
     pub(super) fn choose_audio_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_track_source(true, window, cx);
+    }
+
+    fn choose_track_source(&mut self, audio: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.media_job.is_some()
             || self
                 .document
@@ -345,29 +354,41 @@ impl Editor {
         let source = self.document.project.media.clone();
         self.pick_file(
             file_picker::Request {
-                title: "Choose an audio file",
+                title: if audio {
+                    "Choose an audio file"
+                } else {
+                    "Choose a subtitle file"
+                },
                 directory: self.file_directory(true),
-                filter: file_picker::Filter::Any,
+                filter: if audio {
+                    file_picker::Filter::Any
+                } else {
+                    file_picker::Filter::Subtitles
+                },
                 output: None,
             },
             window,
             cx,
-            move |editor, audio, window, cx| {
+            move |editor, path, window, cx| {
                 if editor.document.project.media == source
-                    && let Some(audio) = audio
+                    && let Some(path) = path
                 {
-                    let title = audio
+                    let title = path
                         .file_stem()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     editor.show_track_settings(
-                        TrackWrite::Audio(audio),
+                        if audio {
+                            TrackWrite::Audio(path)
+                        } else {
+                            TrackWrite::SubtitleFile(path)
+                        },
                         None,
                         TrackMetadata {
                             title,
                             ..Default::default()
                         },
-                        true,
+                        audio,
                         window,
                         cx,
                     );
@@ -548,7 +569,7 @@ impl Editor {
             TrackWrite::Subtitles(_) if settings.export.is_some() => {
                 "Export with embedded subtitles"
             }
-            TrackWrite::Subtitles(_) => "Add subtitle track",
+            TrackWrite::Subtitles(_) | TrackWrite::SubtitleFile(_) => "Add subtitle track",
         };
         unsaved::modal_backdrop(corners).child(
             unsaved::modal_panel(390.0, cx)

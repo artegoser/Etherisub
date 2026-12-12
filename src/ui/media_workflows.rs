@@ -396,7 +396,9 @@ impl Editor {
         let description = match (&edit, in_place) {
             (_, false) => "Exporting media tracks…",
             (TrackWrite::Metadata(_), true) => "Saving track settings…",
-            (TrackWrite::Subtitles(_), true) => "Adding subtitle track…",
+            (TrackWrite::Subtitles(_) | TrackWrite::SubtitleFile(_), true) => {
+                "Adding subtitle track…"
+            }
             (TrackWrite::Audio(_), true) => "Adding audio track…",
         };
         self.media_job = Some(MediaJob::new(description));
@@ -424,6 +426,12 @@ impl Editor {
                         subtitle_tracks::export(&input, path, project, format, &options)?
                     }
                 }
+                TrackWrite::SubtitleFile(subtitle) => subtitle_tracks::append_file(
+                    &input,
+                    destination.as_deref(),
+                    &subtitle,
+                    &options,
+                )?,
                 TrackWrite::Audio(audio) => {
                     subtitle_tracks::append_audio(
                         &input,
@@ -474,7 +482,7 @@ impl Editor {
                             (TrackWrite::Metadata(_), true) => {
                                 format!("Saved track settings in {name}")
                             }
-                            (TrackWrite::Subtitles(_), true) => {
+                            (TrackWrite::Subtitles(_) | TrackWrite::SubtitleFile(_), true) => {
                                 format!("Added a subtitle track to {name}")
                             }
                             (TrackWrite::Audio(_), true) => {

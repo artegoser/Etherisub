@@ -406,6 +406,36 @@ pub fn update_metadata(
     remux(path, output, TrackEdit::Metadata { index, metadata }).map(|_| ())
 }
 
+pub fn append_file(
+    source: &Path,
+    output: Option<&Path>,
+    subtitle: &Path,
+    metadata: &TrackMetadata,
+) -> Result<Vec<&'static str>> {
+    let (project, mut warnings) = formats::read(subtitle)?;
+    let container =
+        Container::from_path(output.unwrap_or(source)).context("Unsupported media container")?;
+    let preferred = match Format::from_path(subtitle)? {
+        Format::Srt => SubtitleFormat::Srt,
+        Format::Vtt => SubtitleFormat::Vtt,
+        _ => SubtitleFormat::Ass,
+    };
+    let format = container
+        .formats()
+        .contains(&preferred)
+        .then_some(preferred);
+    warnings.extend(remux(
+        source,
+        output,
+        TrackEdit::Add {
+            format,
+            metadata,
+            project: &project,
+        },
+    )?);
+    Ok(warnings)
+}
+
 pub fn append_audio(
     path: &Path,
     output: Option<&Path>,
@@ -1021,11 +1051,12 @@ mod tests {
                 ..TrackMetadata::default()
             },
         )?;
-        project.cues[0].text = "Second".into();
-        append(
+        let external = dir.path().join("another.srt");
+        fs::write(&external, "1\n00:00:00,250 --> 00:00:01,000\nSecond\n")?;
+        append_file(
             &source,
-            &project,
-            Some(SubtitleFormat::Srt),
+            None,
+            &external,
             &TrackMetadata {
                 title: "Commentary".into(),
                 ..TrackMetadata::default()

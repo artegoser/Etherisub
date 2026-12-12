@@ -613,11 +613,17 @@ impl Editor {
                                 }
                             }
                             if container.is_some() {
-                                menu = menu.item(menu_item(
-                                    &project,
-                                    "Add audio track…",
-                                    Editor::choose_audio_source,
-                                ));
+                                menu = menu
+                                    .item(menu_item(
+                                        &project,
+                                        "Add subtitle track from file…",
+                                        Editor::choose_subtitle_source,
+                                    ))
+                                    .item(menu_item(
+                                        &project,
+                                        "Add audio track…",
+                                        Editor::choose_audio_source,
+                                    ));
                             }
                             menu
                         },

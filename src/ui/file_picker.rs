@@ -316,6 +316,9 @@ async fn portal_pick(
                     "*.[sS][rR][tT]",
                     "*.[vV][tT][tT]",
                     "*.[eE][tT][hH][sS]",
+                    "*.[lL][rR][cC]",
+                    "*.[tT][tT][mM][lL]",
+                    "*.[dD][fF][xX][pP]",
                 ][..],
             )),
         };
