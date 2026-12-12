@@ -48,20 +48,12 @@ done
 iconutil -c icns "$iconset" -o "$resources/Etherisub.icns"
 
 if [[ -n "${MACPORTS_PREFIX:-}" ]]; then
-    ports=$(port -q rdeps --no-build --no-test libass)
-    for package in libass $ports; do
-        files=$(port -q contents "$package")
-        while IFS= read -r notice; do
-            notice="${notice#"${notice%%[![:space:]]*}"}"
-            case "${notice##*/}" in
-                COPYING*|LICENSE*|COPYRIGHT*)
-                    if [[ -f "$notice" ]]; then
-                        install -m 644 "$notice" "$resources/LICENSE-$package-${notice##*/}"
-                    fi
-                    ;;
-            esac
-        done <<< "$files"
-    done
+    if [[ -n "${MACPORTS_NOTICES:-}" ]]; then
+        cp -R "$MACPORTS_NOTICES/." "$resources/"
+    else
+        source scripts/macos-ports.sh
+        collect_macports_notices "$resources"
+    fi
 else
     for formula in libass $(brew deps --installed libass); do
         for notice in "$(brew --prefix "$formula")"/{COPYING,LICENSE,LICENSE.txt}; do
