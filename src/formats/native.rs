@@ -319,7 +319,10 @@ fn convert_cues(
                     other => Some(other),
                 }));
             }
-            if let Some(mask) = block.mask {
+            if let Some(mut mask) = block.mask {
+                if cue.masks().next().is_none() {
+                    cue.layout.inverse_clip = std::mem::take(&mut mask.inverse);
+                }
                 changes.push(Change::Mask(mask));
             }
             if !changes.is_empty() {

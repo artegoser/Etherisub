@@ -278,7 +278,14 @@ impl Editor {
             ("Typography", Property::TYPE),
             ("Appearance", Property::EFFECTS),
             ("Color", &Property::COLORS),
-            ("Clipping", Property::CLIP),
+            (
+                "Clipping",
+                if cue.masks().next().is_some() {
+                    &[Property::Feather][..]
+                } else {
+                    Property::CLIP
+                },
+            ),
         ] {
             if properties == Property::TYPE && crate::formats::ass::drawing::is_drawing(cue) {
                 continue;

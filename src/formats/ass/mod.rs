@@ -1299,9 +1299,14 @@ fn encode_cue(
         |(name, _)| name,
     );
     let compound = mask::compound(cue);
-    let feathered = cue.masks().next().is_some_and(|mask| mask.feather > 0.);
-    let fixed_layers =
-        (compound && cue.masks().all(|mask| mask.keys.len() <= 1)).then(|| mask::layers(cue, 0.));
+    let feathered = cue.feathered();
+    let fixed_layers = (compound
+        && cue
+            .tracks
+            .get(&Property::Feather)
+            .is_none_or(|t| t.keys.len() <= 1)
+        && cue.masks().all(|mask| mask.keys.len() <= 1))
+    .then(|| mask::layers(cue, 0.));
     let inherited = linked
         .filter(|_| !feathered)
         .map(|(_, s)| s)
@@ -1635,7 +1640,10 @@ fn ass_body(
             } else {
                 if let Change::Mask(mask) = change {
                     if !compound {
-                        code.push_str(&drawing::mask_code_at(mask, sample.unwrap_or_default()));
+                        code.push_str(&drawing::clip_code(
+                            &mask.path_at(sample.unwrap_or_default()),
+                            cue.layout.inverse_clip != mask.inverse,
+                        ));
                     }
                     continue;
                 }
@@ -1657,7 +1665,7 @@ fn ass_body(
                         && let Some(style) = current_style
                     {
                         write_style_effects(&mut code, style);
-                        if compound && cue.masks().next().is_some_and(|m| m.feather > 0.) {
+                        if compound && cue.feathered() {
                             use Property::*;
                             let opacity = |p: Property| {
                                 style.value(p).unwrap_or_else(|| p.default_value()).scalar()

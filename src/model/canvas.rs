@@ -154,7 +154,7 @@ impl CanvasScale {
             1.0
         };
         match property {
-            Size => self.pixels[1],
+            Size | Feather => self.pixels[1],
             Spacing => self.pixels[0] / aspect,
             Outline | OutlineY | ShadowY => self.border[1],
             OutlineX | ShadowX => self.border[0],
@@ -267,7 +267,6 @@ impl CanvasScale {
                 }
                 Change::Mask(mask) => {
                     self.animated_path(&mut mask.geometry, 1.0);
-                    mask.feather = self.scaled(mask.feather, self.pixels[1]);
                 }
                 Change::Graphic(shape) => {
                     self.shape(shape, 1.0 / self.factor(Property::ScaleX, text))

@@ -4,7 +4,7 @@ use super::drawing::{fill_rect, line, offset};
 use super::theme::mix;
 use super::{Editor, Property};
 use crate::formats::ass::drawing::{
-    Drawing, clip_drawings_at, clip_inverse, drawings_at, point_bounds, set_mask,
+    Drawing, clip_drawings_at, clip_inverse, drawings_at, point_bounds,
 };
 use crate::model::vector::{
     Command, Geometry, Kind, Mask, MaskOperation, PolygonEdit, Shape as VectorShape,
@@ -995,7 +995,7 @@ impl Editor {
                 self.formatting_editor.selected =
                     Some(super::formatting::Address::root(id, block, changes.len()));
                 changes.push(crate::model::formatting::Change::Mask(mask));
-            } else if !set_mask(cue, self.formatting_editor.mask_index(cue), path, at) {
+            } else if !cue.set_mask(self.formatting_editor.mask_index(cue), path, at) {
                 self.vector_gesture = None;
                 self.preview_tool = Tool::EditMask;
                 self.status("Use the same vertex count to redraw an animated mask", cx);

@@ -399,17 +399,19 @@ impl Editor {
             return;
         }
         let removed = list.remove(index);
-        if removing_base
-            && let Change::Mask(base) = removed
-            && let Some(next) = cue.masks_mut().next()
-        {
-            next.operation = Default::default();
-            next.inverse ^= base.inverse;
-            next.feather = base.feather;
+        if removing_base && matches!(removed, Change::Mask(_)) {
+            if let Some(next) = cue.masks_mut().next() {
+                next.operation = Default::default();
+            }
+            if cue.masks().next().is_none() {
+                cue.tracks.remove(&Property::Feather);
+                cue.layout.inverse_clip = false;
+            }
         }
         if cue.layout.formatting[address.block].changes.is_empty() {
             cue.layout.formatting.remove(address.block);
         }
+        self.clear_key_selection();
         self.formatting_editor.selected = None;
         self.note_change(cx);
     }
@@ -583,6 +585,44 @@ impl Editor {
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(label),
+                    )
+                    .when(
+                        section == Section::Masks && list.len() > 1,
+                        |mut controls| {
+                            let current = list
+                                .iter()
+                                .position(|(a, _, _)| a == address)
+                                .unwrap_or_default();
+                            for (name, icon, step) in [
+                                ("mask-up", "chevron-up", -1),
+                                ("mask-down", "chevron-down", 1),
+                            ] {
+                                if let Some(index) = current.checked_add_signed(step)
+                                    && let Some((next, ..)) = list.get(index)
+                                {
+                                    let next = next.clone();
+                                    controls = controls.child(icon_button(
+                                        name,
+                                        icon,
+                                        IconLabel::None,
+                                        false,
+                                        cx.listener(move |editor, _, _, cx| {
+                                            if let Some(cue) =
+                                                editor.cue_mut().filter(|cue| cue.id == id)
+                                                && cue.swap_masks(current.min(index))
+                                            {
+                                                editor.clear_key_selection();
+                                                editor.formatting_editor.selected =
+                                                    Some(next.clone());
+                                                editor.note_change(cx);
+                                            }
+                                        }),
+                                        cx,
+                                    ));
+                                }
+                            }
+                            controls
+                        },
                     )
                     .child(icon_button(
                         "remove-format-change",

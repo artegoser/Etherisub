@@ -751,8 +751,8 @@ mod tests {
                 false,
             )
         };
-        let mut base = rect(20., 10., 160., 80.);
-        base.feather = 10.;
+        let base = rect(20., 10., 160., 80.);
+        cue.set_value(Property::Feather, 0., 10.);
         let mut hole = rect(80., 30., 40., 40.);
         hole.operation = MaskOperation::Subtract;
         cue.layout.formatting.push(FormatChange {
@@ -760,7 +760,7 @@ mod tests {
             changes: vec![Change::Mask(base), Change::Mask(hole)],
         });
         for inverse in [false, true] {
-            project.cues[0].masks_mut().next().unwrap().inverse = inverse;
+            project.cues[0].layout.inverse_clip = inverse;
             renderer.render(&project, 1., (200, 100))?;
             let ink = renderer.overlay().context("Render composed mask")?;
             let coordinates = if inverse {
@@ -778,6 +778,8 @@ mod tests {
         }
         use MaskOperation::*;
         let cue = &mut project.cues[0];
+        cue.tracks.remove(&Property::Feather);
+        cue.layout.inverse_clip = false;
         *cue.masks_mut().next().unwrap() = rect(10., 10., 100., 80.);
         for (operation, visible) in [
             (Add, [true, true, true]),

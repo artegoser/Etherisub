@@ -93,9 +93,8 @@ impl Field {
             ("%", 100.0, 0.0025)
         } else {
             match property {
-                Size | Outline | OutlineX | OutlineY | ShadowX | ShadowY | Spacing | Blur => {
-                    ("px", 1.0, 0.25)
-                }
+                Size | Outline | OutlineX | OutlineY | ShadowX | ShadowY | Spacing | Blur
+                | Feather => ("px", 1.0, 0.25),
                 RotationX | RotationY | RotationZ => ("°", 1.0, 0.25),
                 ShearX | ShearY => ("", 1.0, 0.01),
                 _ => ("", 1.0, 0.25),
@@ -208,6 +207,7 @@ impl Inspector {
                 .chain(Property::TYPE)
                 .chain(Property::EFFECTS)
                 .chain(Property::CLIP)
+                .chain([&Property::Feather])
                 .copied()
                 .map(Field::Value),
         );
@@ -987,6 +987,7 @@ impl Editor {
             Property::Width => (0.01, 1.),
             Property::ScaleX | Property::ScaleY => (0.0, 2.0),
             Property::RotationZ | Property::RotationX | Property::RotationY => (-180.0, 180.0),
+            Property::Feather => (0., 100.),
             Property::Blur | Property::Outline | Property::EdgeBlur => (0.0, 20.0),
             Property::Spacing | Property::ShadowX | Property::ShadowY => (-30.0, 30.0),
             _ => return div().flex_1(),

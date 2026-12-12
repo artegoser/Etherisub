@@ -56,6 +56,7 @@ pub enum Property {
     ClipTop,
     ClipRight,
     ClipBottom,
+    Feather,
 }
 
 impl Property {
@@ -109,6 +110,7 @@ impl Property {
             Self::Size => "Font size",
             Self::Spacing => "Letter spacing",
             Self::Outline => "Stroke width",
+            Self::Feather => "Feather",
             Self::FillColor => "Fill",
             Self::SecondaryColor => "Secondary fill",
             Self::StrokeColor => "Stroke color",
@@ -183,6 +185,7 @@ impl Property {
             | Self::ShadowOpacity => (0.0, 1.0),
             Self::Width => (0.01, 1.0),
             Self::Size => (1.0, 2000.0),
+            Self::Feather => (0., 2000.),
             Self::ScaleX | Self::ScaleY => (0.0, 20.0),
             Self::RotationX | Self::RotationY | Self::RotationZ => (-36000.0, 36000.0),
             Self::ShearX | Self::ShearY => (-20.0, 20.0),
@@ -225,7 +228,7 @@ impl Property {
     pub(crate) fn inline(self) -> bool {
         !matches!(
             self,
-            Self::X | Self::Y | Self::Width | Self::OriginX | Self::OriginY
+            Self::X | Self::Y | Self::Width | Self::OriginX | Self::OriginY | Self::Feather
         ) && !Self::CLIP.contains(&self)
     }
 

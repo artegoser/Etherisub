@@ -3,10 +3,7 @@ use std::ops::Range;
 
 use super::tags_iter;
 use crate::formats::ass::source::AssOverride;
-use crate::model::{
-    Cue,
-    formatting::{Change, FormatChange},
-};
+use crate::model::{Cue, formatting::Change};
 
 pub use crate::model::vector::point_bounds;
 use crate::model::vector::{Command, Geometry, Mask, Segment, Shape};
@@ -616,79 +613,28 @@ pub fn clip_drawings_at(cue: &Cue, time: f64) -> impl Iterator<Item = Drawing> +
 }
 
 pub fn clip_inverse(cue: &Cue) -> Option<bool> {
-    cue.masks().next().map(|mask| mask.inverse).or_else(|| {
-        cue.layout.ass_overrides.iter().find_map(|tag| {
-            tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
-                tags_iter(&tag.code)
-                    .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
+    cue.masks()
+        .next()
+        .map(|_| cue.layout.inverse_clip)
+        .or_else(|| {
+            cue.layout.ass_overrides.iter().find_map(|tag| {
+                tag.mask.as_ref().map(|mask| mask.inverse).or_else(|| {
+                    tags_iter(&tag.code)
+                        .find_map(|(name, value)| vector_clip(name, value).map(|_| name == "iclip"))
+                })
             })
         })
-    })
-}
-
-pub fn set_mask(cue: &mut Cue, index: usize, path: Geometry, at: f64) -> bool {
-    let mask = if cue.ass_event.is_some() {
-        cue.layout
-            .ass_overrides
-            .iter_mut()
-            .filter_map(|tag| tag.mask.as_mut())
-            .nth(index)
-    } else {
-        cue.masks_mut().nth(index)
-    };
-    if let Some(mask) = mask {
-        if !mask.keys.is_empty() && !mask.path.matches_topology(&path) {
-            return false;
-        }
-        mask.edit_path(at, path);
-        return true;
-    }
-    if index != 0 {
-        return false;
-    }
-    let inverse = clip_inverse(cue).unwrap_or(cue.layout.inverse_clip);
-    change_clip(cue, None);
-    cue.layout.inverse_clip = false;
-    for property in crate::model::Property::CLIP {
-        cue.tracks.remove(property);
-    }
-    let mask = Mask::new(path.into(), inverse);
-    if cue.ass_event.is_some() {
-        cue.layout.ass_overrides.insert(
-            0,
-            AssOverride {
-                character: 0,
-                code: String::new(),
-                mask: Some(mask),
-            },
-        );
-    } else {
-        cue.layout.formatting.insert(
-            0,
-            FormatChange {
-                character: 0,
-                changes: vec![Change::Mask(mask)],
-            },
-        );
-    }
-    true
 }
 
 pub fn change_clip(cue: &mut Cue, inverse: Option<bool>) {
-    if let Some(inverse) = inverse
-        && let Some(mask) = cue.masks_mut().next()
-    {
-        mask.inverse = inverse;
+    if cue.ass_event.is_none() && cue.layout.ass_overrides.is_empty() {
+        if let Some(inverse) = inverse {
+            cue.layout.inverse_clip = inverse;
+        } else {
+            cue.clear_clip();
+        }
         return;
     }
-    for block in &mut cue.layout.formatting {
-        block
-            .changes
-            .retain(|change| !matches!(change, Change::Mask(_)));
-    }
-    cue.layout
-        .formatting
-        .retain(|block| !block.changes.is_empty());
     for tag in &mut cue.layout.ass_overrides {
         if let Some(mask) = &mut tag.mask {
             if let Some(inverse) = inverse {
@@ -817,12 +763,12 @@ mod tests {
     fn redrawing_an_animated_mask_preserves_the_other_keys() {
         let mut cue = Cue::new(1, 0.0, 2.0, "Text");
         let triangle = |x| Geometry::polygon(&[[x, 0.], [10., 0.], [10., 10.]]);
-        assert!(set_mask(&mut cue, 0, triangle(0.), 0.));
+        assert!(cue.set_mask(0, triangle(0.), 0.));
         cue.paths_mut().next().unwrap().add_key(0.);
-        assert!(set_mask(&mut cue, 0, triangle(4.), 1.));
+        assert!(cue.set_mask(0, triangle(4.), 1.));
         let before = cue.clone();
         let quad = Geometry::polygon(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]]);
-        assert!(!set_mask(&mut cue, 0, quad, 1.));
+        assert!(!cue.set_mask(0, quad, 1.));
         assert_eq!(cue, before);
         let change = &mut cue.layout.formatting[0].changes[0];
         assert!(change.remove_key(1));

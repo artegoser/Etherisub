@@ -545,39 +545,15 @@ impl Editor {
                             cx,
                         )),
                 )
-                .when_some(cue.masks().next(), |controls, base| {
-                    let id = cue.id;
+                .when(vector.is_some(), |controls| {
                     let active = match self.preview_tool {
                         vector_preview::Tool::Mask(operation) => operation,
                         _ => None,
                     };
-                    controls.child(
-                        value_field::row()
-                            .items_end()
-                            .child(value_field::ValueField::number(
-                                format!("mask-feather-{id}"),
-                                "Feather",
-                                base.feather,
-                                "px",
-                                1,
-                                cx,
-                                move |n, editor, _, cx| {
-                                    if !n.is_finite() || n < 0. {
-                                        return false;
-                                    }
-                                    let Some(mask) = editor
-                                        .cue_mut()
-                                        .filter(|cue| cue.id == id)
-                                        .and_then(|cue| cue.masks_mut().next())
-                                    else {
-                                        return false;
-                                    };
-                                    mask.feather = n;
-                                    editor.note_change(cx);
-                                    true
-                                },
-                            ))
-                            .child(
+                    controls
+                        .child(self.property_row(cue, Property::Feather, cx))
+                        .child(
+                            value_field::row().child(
                                 Selector::new(
                                     "combine-mask",
                                     "Combine…",
@@ -591,7 +567,7 @@ impl Editor {
                                 .group("Draw a new mask", crate::ui::formatting::mask_operations())
                                 .selected(active),
                             ),
-                    )
+                        )
                 })
                 .child(
                     div()
@@ -619,11 +595,7 @@ impl Editor {
                             false,
                             cx.listener(|this, _, _, cx| {
                                 if let Some(cue) = this.cue_mut() {
-                                    cue.layout.inverse_clip = false;
                                     ass_drawing::change_clip(cue, None);
-                                    for property in Property::CLIP {
-                                        cue.tracks.remove(property);
-                                    }
                                     this.clear_key_selection();
                                     this.choose_property(Property::X, cx);
                                     this.note_change(cx);

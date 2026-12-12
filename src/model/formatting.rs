@@ -117,6 +117,69 @@ impl super::Cue {
             .any(|c| matches!(c, Change::Highlight { .. }))
     }
 
+    pub(crate) fn feathered(&self) -> bool {
+        self.tracks
+            .get(&Property::Feather)
+            .is_some_and(|t| t.keys.len() > 1 || t.sample(0.).scalar() > 0.)
+    }
+
+    pub(crate) fn clear_clip(&mut self) {
+        self.layout.inverse_clip = false;
+        self.tracks.remove(&Property::Feather);
+        for property in Property::CLIP {
+            self.tracks.remove(property);
+        }
+        for block in &mut self.layout.formatting {
+            block
+                .changes
+                .retain(|op| !matches!(op, Change::Mask(_) | Change::RectangleClip { .. }));
+        }
+        self.layout.formatting.retain(|b| !b.changes.is_empty());
+    }
+
+    pub(crate) fn set_mask(
+        &mut self,
+        index: usize,
+        path: super::vector::Geometry,
+        at: f64,
+    ) -> bool {
+        if let Some(mask) = self.masks_mut().nth(index) {
+            if !mask.keys.is_empty() && !mask.path.matches_topology(&path) {
+                return false;
+            }
+            mask.edit_path(at, path);
+            return true;
+        }
+        if index != 0 {
+            return false;
+        }
+        for property in Property::CLIP {
+            self.tracks.remove(property);
+        }
+        self.layout.formatting.insert(
+            0,
+            FormatChange {
+                character: 0,
+                changes: vec![Change::Mask(Mask::new(path.into(), false))],
+            },
+        );
+        true
+    }
+
+    pub(crate) fn swap_masks(&mut self, index: usize) -> bool {
+        let mut masks = self.masks_mut().skip(index);
+        let (Some(a), Some(b)) = (masks.next(), masks.next()) else {
+            return false;
+        };
+        std::mem::swap(a, b);
+        if index == 0 {
+            // The first slot supplies the base. Keep the operation in the second slot.
+            std::mem::swap(&mut a.operation, &mut b.operation);
+            std::mem::swap(&mut a.inverse, &mut b.inverse);
+        }
+        true
+    }
+
     pub(crate) fn masks_mut(&mut self) -> impl Iterator<Item = &mut Mask> {
         self.layout
             .formatting

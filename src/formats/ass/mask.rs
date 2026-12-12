@@ -1,7 +1,7 @@
 //! ASS accepts a single vector clip. Resolve the editable operands at the
 //! requested time, keeping all curve flattening and opacity bands local to ASS.
 use crate::model::{
-    Cue,
+    Cue, Property,
     vector::{Command, Geometry, MaskOperation},
 };
 use geo::{BooleanOps, Buffer, LineString, MultiPolygon, Polygon};
@@ -84,7 +84,7 @@ pub(super) fn compound(cue: &Cue) -> bool {
     let mut masks = cue.masks();
     masks
         .next()
-        .is_some_and(|first| first.feather > 0. || masks.next().is_some())
+        .is_some_and(|_| cue.feathered() || masks.next().is_some())
 }
 
 pub(super) struct Layer {
@@ -141,7 +141,7 @@ pub(super) fn layers(cue: &Cue, local: f64) -> Vec<Layer> {
     };
     let mut area = polygons(&base.path_at(local));
     // Keep complements symbolic so off-canvas paths and holes survive inversion.
-    let mut complement = false;
+    let mut complement = base.inverse;
     for mask in masks {
         let rhs = polygons(&mask.path_at(local));
         let mut inverted = mask.inverse;
@@ -161,14 +161,15 @@ pub(super) fn layers(cue: &Cue, local: f64) -> Vec<Layer> {
             (Subtract, _, _) => unreachable!(),
         };
     }
-    let inverse = base.inverse != complement;
+    let inverse = cue.layout.inverse_clip != complement;
+    let feather = cue.sample(Property::Feather, cue.start + local);
     let mut layers = Vec::new();
-    if base.feather > 0. && !area.0.is_empty() {
+    if feather > 0. && !area.0.is_empty() {
         // Disjoint bands preserve the cue's own opacity and fades. Feather
         // towards the visible side of the edge, including around holes.
-        let steps = base.feather.ceil().clamp(2., 16.) as u32;
+        let steps = feather.ceil().clamp(2., 16.) as u32;
         let original = area.clone();
-        let radius = if inverse { base.feather } else { -base.feather };
+        let radius = if inverse { feather } else { -feather };
         for i in 1..=steps {
             let next = original.buffer(radius * f64::from(i) / f64::from(steps));
             let band = if inverse {
@@ -261,6 +262,47 @@ mod tests {
         assert!(events.iter().all(|l| l.matches(r"\clip(").count() == 1));
         assert!(events[0].contains("00:00:00.00,00:00:01.00"));
         assert!(events[1].contains("00:00:01.00,00:00:02.00"));
+        Ok(())
+    }
+
+    #[test]
+    fn animated_feather_and_inversion_belong_to_the_whole_stack() -> anyhow::Result<()> {
+        let mut project = Project {
+            fps: 4.,
+            ..Default::default()
+        };
+        project.add(0., 2., "A");
+        let cue = &mut project.cues[0];
+        let mut second = rectangle(20.);
+        second.operation = MaskOperation::Subtract;
+        cue.layout.formatting.push(FormatChange {
+            character: 0,
+            changes: vec![Change::Mask(rectangle(0.)), Change::Mask(second)],
+        });
+        cue.layout.inverse_clip = true;
+        let t = cue.track_mut(Property::Feather);
+        t.set_key(0., crate::model::Value::Scalar(0.));
+        t.set_key(1., crate::model::Value::Scalar(6.));
+        assert!(cue.swap_masks(0));
+        assert_eq!(
+            cue.masks().next().unwrap().path.points().next(),
+            Some([20., 0.])
+        );
+        assert_eq!(
+            cue.masks().nth(1).unwrap().operation,
+            MaskOperation::Subtract
+        );
+        assert!(cue.layout.inverse_clip);
+        assert_eq!(layers(cue, 0.).len(), 1);
+        assert!(layers(cue, 1.).len() > 1);
+        let mut bytes = Vec::new();
+        crate::formats::encode(&project, crate::formats::Format::Eths, &mut bytes)?;
+        let mut restored = crate::formats::eths::read(&bytes)?;
+        let text = crate::formats::ass_source(&restored)?.text;
+        assert!(text.contains(r"\iclip("));
+        assert!(text.matches("Dialogue:").count() > 6);
+        restored.cues[0].clear_clip();
+        assert!(!restored.cues[0].tracks.contains_key(&Property::Feather));
         Ok(())
     }
 

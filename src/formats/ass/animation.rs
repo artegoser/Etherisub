@@ -265,6 +265,10 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     use Property::*;
     if cue.ass_event.is_some()
         || !cue.layout.ass_overrides.is_empty()
+        || cue
+            .tracks
+            .get(&Property::Feather)
+            .is_some_and(|t| t.keys.len() > 1)
         || cue.paths().any(|shape| shape.keys.len() > 1)
         || cue
             .layout
@@ -412,6 +416,10 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
 pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
     if cue.ass_event.is_some()
         || !cue.layout.ass_overrides.is_empty()
+        || cue
+            .tracks
+            .get(&Property::Feather)
+            .is_some_and(|t| t.keys.len() > 1)
         || cue.paths().any(|path| path.keys.len() > 1)
         || cue
             .layout

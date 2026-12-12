@@ -242,9 +242,6 @@ pub struct Mask {
     /// Subsequent paths combine with the result of all preceding paths.
     #[serde(default, skip_serializing_if = "MaskOperation::is_add")]
     pub operation: MaskOperation,
-    /// On the first path, softens the combined edge in canvas pixels.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub feather: f64,
 }
 
 impl Mask {
@@ -253,12 +250,11 @@ impl Mask {
             geometry,
             inverse,
             operation: MaskOperation::Add,
-            feather: 0.0,
         }
     }
 
     pub fn valid(&self) -> bool {
-        self.geometry.valid() && self.feather.is_finite() && self.feather >= 0.0
+        self.geometry.valid()
     }
 }
 
