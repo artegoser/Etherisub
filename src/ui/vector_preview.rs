@@ -992,9 +992,10 @@ impl Editor {
                 let mut mask = Mask::new(path.into(), false);
                 mask.operation = operation;
                 let changes = &mut cue.layout.formatting[block].changes;
-                self.formatting_editor.selected =
-                    Some(super::formatting::Address::root(id, block, changes.len()));
+                let operation = changes.len();
                 changes.push(crate::model::formatting::Change::Mask(mask));
+                self.formatting_editor.selected =
+                    Some(super::formatting::Address::root(cue, block, operation));
             } else if !cue.set_mask(self.formatting_editor.mask_index(cue), path, at) {
                 self.vector_gesture = None;
                 self.preview_tool = Tool::EditMask;

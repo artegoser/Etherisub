@@ -5,11 +5,68 @@ use crate::model::{FrameGrid, Project};
 
 const LIMIT: usize = 100;
 
+/// A cue patch only carries the canvas and media context required to resize it
+/// when video metadata arrives late. Structural edits keep a full snapshot.
+struct Entry {
+    state: Project,
+    slots: Option<Vec<usize>>,
+}
+
+impl Entry {
+    fn full(project: Project) -> Self {
+        Self {
+            state: project,
+            slots: None,
+        }
+    }
+
+    fn patch(present: &mut Project, project: &Project, slots: Vec<usize>) -> Self {
+        let cues = slots
+            .iter()
+            .map(|&i| std::mem::replace(&mut present.cues[i], project.cues[i].clone()))
+            .collect();
+        Self {
+            state: Project {
+                width: present.width,
+                height: present.height,
+                media: present.media.clone(),
+                rendering: present.rendering.clone(),
+                canvas_from_video: present.canvas_from_video,
+                cues,
+                ..Project::default()
+            },
+            slots: Some(slots),
+        }
+    }
+
+    fn swap(mut self, present: &mut Project) -> Self {
+        if let Some(slots) = &self.slots {
+            for (&index, cue) in slots.iter().zip(&mut self.state.cues) {
+                debug_assert_eq!(cue.id, present.cues[index].id);
+                std::mem::swap(&mut present.cues[index], cue);
+            }
+        } else {
+            std::mem::swap(present, &mut self.state);
+        }
+        self
+    }
+
+    fn matches(&self, present: &Project) -> bool {
+        match &self.slots {
+            None => self.state == *present,
+            Some(slots) => slots
+                .iter()
+                .zip(&self.state.cues)
+                .all(|(&index, cue)| present.cues.get(index) == Some(cue)),
+        }
+    }
+}
+
 pub struct History {
     present: Project,
     saved: Option<Project>,
-    undo: VecDeque<Project>,
-    redo: Vec<Project>,
+    undo: VecDeque<Entry>,
+    redo: Vec<Entry>,
     caption_edit: Option<u64>,
 }
 
@@ -37,26 +94,53 @@ impl History {
 
     pub fn record(&mut self, project: &Project) {
         self.finish_caption_edit();
-        if self.present == *project {
-            return;
-        }
-        self.undo
-            .push_back(std::mem::replace(&mut self.present, project.clone()));
+        let p = &mut self.present;
+        let same_context = p.version == project.version
+            && p.width == project.width
+            && p.height == project.height
+            && p.canvas_from_video == project.canvas_from_video
+            && p.fps == project.fps
+            && p.media == project.media
+            && p.playhead == project.playhead
+            && p.markers == project.markers
+            && p.layers == project.layers
+            && p.speakers == project.speakers
+            && p.styles == project.styles
+            && p.ass == project.ass
+            && p.rendering == project.rendering;
+        let slots: Option<Vec<_>> = if same_context && p.cues.len() == project.cues.len() {
+            p.cues
+                .iter()
+                .zip(&project.cues)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, (a, b))| (a.id == b.id).then_some(i))
+                .collect()
+        } else {
+            None
+        };
+        let entry = match slots {
+            Some(slots) if slots.is_empty() => return,
+            Some(slots) => Entry::patch(p, project, slots),
+            None => Entry::full(std::mem::replace(p, project.clone())),
+        };
+        self.undo.push_back(entry);
         self.commit_edit();
     }
 
     pub fn record_caption_edit(&mut self, project: &Project, index: usize) {
         let cue = &project.cues[index];
-        // A typing burst changes only this cue after its first checkpoint.
-        if self.caption_edit == Some(cue.id)
-            && let Some(previous) = self.present.cues.get_mut(index).filter(|c| c.id == cue.id)
-        {
-            previous.clone_from(cue);
+        if self.present.cues.len() != project.cues.len() || self.present.cues[index].id != cue.id {
+            self.record(project);
+            return;
+        }
+        if self.caption_edit == Some(cue.id) {
+            self.present.cues[index].clone_from(cue);
         } else {
             self.finish_caption_edit();
-            if self.present != *project {
+            if self.present.cues[index] != *cue {
                 self.undo
-                    .push_back(std::mem::replace(&mut self.present, project.clone()));
+                    .push_back(Entry::patch(&mut self.present, project, vec![index]));
                 self.caption_edit = Some(cue.id);
             }
         }
@@ -66,7 +150,11 @@ impl History {
         if self.caption_edit.take().is_none() {
             return;
         }
-        if self.undo.back() == Some(&self.present) {
+        if self
+            .undo
+            .back()
+            .is_some_and(|entry| entry.matches(&self.present))
+        {
             self.undo.pop_back();
         } else {
             self.commit_edit();
@@ -82,8 +170,12 @@ impl History {
 
     pub fn update_frame_grid(&mut self, project: &mut Project, frames: FrameGrid) {
         for state in std::iter::once(&mut self.present)
-            .chain(&mut self.undo)
-            .chain(&mut self.redo)
+            .chain(
+                self.undo
+                    .iter_mut()
+                    .chain(&mut self.redo)
+                    .map(|entry| &mut entry.state),
+            )
             .chain(&mut self.saved)
             .filter(|state| state.media == project.media)
         {
@@ -94,8 +186,12 @@ impl History {
 
     pub fn update_media_info(&mut self, project: &Project, update_fps: bool) {
         for state in std::iter::once(&mut self.present)
-            .chain(&mut self.undo)
-            .chain(&mut self.redo)
+            .chain(
+                self.undo
+                    .iter_mut()
+                    .chain(&mut self.redo)
+                    .map(|entry| &mut entry.state),
+            )
             .chain(&mut self.saved)
             .filter(|state| state.media == project.media)
         {
@@ -111,8 +207,12 @@ impl History {
     pub fn relink_media(&mut self, source: &Path, destination: &Path, saved: bool) {
         let checkpoint = self.saved.as_mut().filter(|_| saved);
         for project in std::iter::once(&mut self.present)
-            .chain(&mut self.undo)
-            .chain(&mut self.redo)
+            .chain(
+                self.undo
+                    .iter_mut()
+                    .chain(&mut self.redo)
+                    .map(|entry| &mut entry.state),
+            )
             .chain(checkpoint)
         {
             if project.media.as_deref() == Some(source) {
@@ -170,12 +270,10 @@ impl History {
         self.record(current);
         if forward {
             let next = self.redo.pop()?;
-            self.undo
-                .push_back(std::mem::replace(&mut self.present, next));
+            self.undo.push_back(next.swap(&mut self.present));
         } else {
             let previous = self.undo.pop_back()?;
-            self.redo
-                .push(std::mem::replace(&mut self.present, previous));
+            self.redo.push(previous.swap(&mut self.present));
         }
         Some(self.present.clone())
     }
@@ -264,6 +362,27 @@ mod tests {
             project = history.restore(&project, true).unwrap();
         }
         assert_eq!(project, typed_again);
+    }
+
+    #[test]
+    fn local_undo_keeps_only_changed_cues_and_follows_canvas_changes() {
+        let mut p = Project::default();
+        for i in 0..50 {
+            p.add(i as f64, i as f64 + 1., "Caption");
+        }
+        let mut history = History::default();
+        history.reset(&p, true);
+        p.cues[27].set_value(crate::model::Property::Size, 27., 72.);
+        history.record(&p);
+        assert_eq!(history.undo.back().unwrap().state.cues.len(), 1);
+        p.fit_video_canvas([1280, 720]);
+        history.update_media_info(&p, false);
+        let before = history.restore(&p, false).unwrap();
+        assert_eq!(
+            before.cues[27].sample(crate::model::Property::Size, 27.),
+            36.
+        );
+        assert_eq!(history.restore(&before, true), Some(p));
     }
 
     #[test]

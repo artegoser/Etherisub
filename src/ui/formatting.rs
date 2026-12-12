@@ -22,8 +22,10 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Address {
     cue: u64,
-    block: usize,
-    operation: usize,
+    character: usize,
+    kind: std::mem::Discriminant<Change>,
+    attribute: Option<crate::model::document::Attribute>,
+    ordinal: usize,
 }
 
 impl Address {
@@ -55,33 +57,54 @@ impl Address {
         });
     }
 
-    pub(super) fn root(cue: u64, block: usize, operation: usize) -> Self {
-        Self {
-            cue,
-            block,
-            operation,
+    pub(super) fn root(cue: &Cue, block: usize, operation: usize) -> Self {
+        let markup = &cue.layout.formatting[block];
+        let change = &markup.changes[operation];
+        let mut address = Self {
+            cue: cue.id,
+            character: markup.character,
+            kind: std::mem::discriminant(change),
+            attribute: crate::model::document::Attribute::of(change),
+            ordinal: 0,
+        };
+        address.ordinal = address
+            .positions(cue)
+            .take_while(|&pos| pos != (block, operation))
+            .count();
+        address
+    }
+
+    fn positions<'a>(&'a self, cue: &'a Cue) -> impl Iterator<Item = (usize, usize)> + 'a {
+        let blocks = &cue.layout.formatting;
+        let first = blocks.partition_point(|b| b.character < self.character);
+        blocks[first..]
+            .iter()
+            .take_while(move |b| b.character == self.character)
+            .enumerate()
+            .flat_map(move |(i, b)| {
+                b.changes.iter().enumerate().filter_map(move |(j, change)| {
+                    (std::mem::discriminant(change) == self.kind
+                        && crate::model::document::Attribute::of(change) == self.attribute)
+                        .then_some((first + i, j))
+                })
+            })
+    }
+
+    fn locate(&self, cue: &Cue) -> Option<(usize, usize)> {
+        if cue.id != self.cue {
+            return None;
         }
+        self.positions(cue).nth(self.ordinal)
     }
 
     pub(super) fn get<'a>(&self, cue: &'a Cue) -> Option<&'a Change> {
-        if cue.id != self.cue {
-            return None;
-        }
-        cue.layout
-            .formatting
-            .get(self.block)?
-            .changes
-            .get(self.operation)
+        let (block, operation) = self.locate(cue)?;
+        Some(&cue.layout.formatting[block].changes[operation])
     }
 
     pub(super) fn list<'a>(&self, cue: &'a mut Cue) -> Option<(&'a mut Vec<Change>, usize)> {
-        if cue.id != self.cue {
-            return None;
-        }
-        Some((
-            &mut cue.layout.formatting.get_mut(self.block)?.changes,
-            self.operation,
-        ))
+        let (block, operation) = self.locate(cue)?;
+        Some((&mut cue.layout.formatting[block].changes, operation))
     }
 
     fn edit(
@@ -104,11 +127,7 @@ impl Address {
     }
 
     fn key(&self, field: &str) -> SharedString {
-        format!(
-            "format-{}-{}-{:?}-{field}",
-            self.cue, self.block, self.operation
-        )
-        .into()
+        format!("format-{self:?}-{field}").into()
     }
 }
 
@@ -339,7 +358,7 @@ fn insert(cue: &mut Cue, character: usize, change: Change) -> Address {
             changes: vec![change],
         },
     );
-    Address::root(cue.id, block, 0)
+    Address::root(cue, block, 0)
 }
 
 fn animate_range(
@@ -355,7 +374,7 @@ fn animate_range(
     let at = cue.local(time);
     let index = track.insert_sample(at);
     let block = crate::model::inline::apply(cue, bytes, Change::Animated { property, track })?;
-    Some((Address::root(cue.id, block, 0), index))
+    Some((Address::root(cue, block, 0), index))
 }
 
 impl Editor {
@@ -434,6 +453,9 @@ impl Editor {
 
     fn remove_format_change(&mut self, address: &Address, cx: &mut Context<Self>) {
         let Some(cue) = self.cue_mut() else { return };
+        let Some((block, _)) = address.locate(cue) else {
+            return;
+        };
         let removing_base = address.mask_index(cue) == Some(0);
         let Some((list, index)) = address.list(cue) else {
             return;
@@ -451,8 +473,8 @@ impl Editor {
                 cue.layout.inverse_clip = false;
             }
         }
-        if cue.layout.formatting[address.block].changes.is_empty() {
-            cue.layout.formatting.remove(address.block);
+        if cue.layout.formatting[block].changes.is_empty() {
+            cue.layout.formatting.remove(block);
         }
         self.clear_key_selection();
         self.formatting_editor.selected = None;
@@ -477,16 +499,16 @@ impl Editor {
         {
             return false;
         }
-        if address.get(cue).is_none() {
+        let Some((block, operation)) = address.locate(cue) else {
             return false;
-        }
-        let original = &mut cue.layout.formatting[address.block];
+        };
+        let original = &mut cue.layout.formatting[block];
         if original.character == character {
             return true;
         }
-        let change = original.changes.remove(address.operation);
+        let change = original.changes.remove(operation);
         if original.changes.is_empty() {
-            cue.layout.formatting.remove(address.block);
+            cue.layout.formatting.remove(block);
         }
         self.formatting_editor.selected = Some(insert(cue, character, change));
         self.note_change(cx);
@@ -513,7 +535,7 @@ impl Editor {
                     .enumerate()
                     .map(move |(operation, change)| {
                         (
-                            Address::root(id, block, operation),
+                            Address::root(cue, block, operation),
                             markup.character,
                             change,
                         )
@@ -862,5 +884,22 @@ mod tests {
                 crate::model::document::Attribute::Property(p)
             )]
         );
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::{Change, Cue, insert};
+    #[test]
+    fn unrelated_formatting_does_not_redirect_a_selection() {
+        let mut cue = Cue::new(1, 0., 1., "abc");
+        let address = insert(&mut cue, 1, Change::Italic(true));
+        insert(&mut cue, 0, Change::Underline(true));
+        cue.layout.formatting[1]
+            .changes
+            .insert(0, Change::Strikethrough(true));
+        assert!(matches!(address.get(&cue), Some(Change::Italic(true))));
+        cue.layout.formatting[1].changes.pop();
+        assert!(address.get(&cue).is_none());
     }
 }

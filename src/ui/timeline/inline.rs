@@ -52,7 +52,7 @@ pub(super) fn lanes(cue: &Cue) -> impl Iterator<Item = Lane> + '_ {
                 _ => return None,
             };
             Some(Lane {
-                address: Address::root(cue.id, i, j),
+                address: Address::root(cue, i, j),
                 label: {
                     let end = cue
                         .layout

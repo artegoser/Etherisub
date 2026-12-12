@@ -642,7 +642,7 @@ mod tests {
             character: 0,
             changes: vec![Change::Mask(Mask::new(path, false))],
         });
-        let target = Target::Inline(Address::root(1, 0, 0));
+        let target = Target::Inline(Address::root(&cue, 0, 0));
         target
             .editable(&mut cue)
             .unwrap()
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(graph.keys[1].curve.out, [0.25, 0.75]);
         assert_eq!(graph.keys[1].value, Value::Scalar(0.5));
         assert_eq!(graph.keys[0].curve, Default::default());
-        let Some(Change::Mask(mask)) = Address::root(1, 0, 0).get(&cue) else {
+        let Some(Change::Mask(mask)) = Address::root(&cue, 0, 0).get(&cue) else {
             panic!()
         };
         assert_eq!(mask.keys[2].path.points().next(), Some([20., 0.]));
@@ -682,7 +682,7 @@ mod tests {
                 track: inline,
             }],
         });
-        let target = Target::Inline(Address::root(1, 0, 0));
+        let target = Target::Inline(Address::root(&cue, 0, 0));
         assert_eq!(target.editable(&mut cue).unwrap().insert(1.), Some(1));
         target
             .editable(&mut cue)

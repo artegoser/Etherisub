@@ -49,7 +49,7 @@ fn words(cue: &Cue) -> Vec<Word<'_>> {
             let Change::Highlight { mode, start, end } = *change else {
                 continue;
             };
-            let address = Address::root(cue.id, block, index);
+            let address = Address::root(cue, block, index);
             previous_byte = Some(byte);
             result.push(Word {
                 address,
@@ -278,7 +278,7 @@ fn split_word(cue: &mut Cue, index: usize, byte: usize) -> bool {
     if part == 0 || word.start >= word.end {
         return false;
     }
-    let start = cue.layout.formatting[word.address.block].character;
+    let start = word.address.character;
     let leading = cue
         .text
         .chars()
@@ -323,12 +323,13 @@ fn join_next(cue: &mut Cue, index: usize) -> bool {
         return false;
     };
     *end = finish;
-    let Some((changes, i)) = right.list(cue) else {
+    let Some((block, i)) = right.locate(cue) else {
         return false;
     };
+    let changes = &mut cue.layout.formatting[block].changes;
     changes.remove(i);
     if changes.is_empty() {
-        cue.layout.formatting.remove(right.block);
+        cue.layout.formatting.remove(block);
     }
     true
 }
