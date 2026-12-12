@@ -444,11 +444,10 @@ impl<'a> Graph<'a> {
                     at,
                     6.0,
                     if self.selected == Some(index)
-                        || !self.inline
-                            && selected.contains(&KeyId {
-                                property: self.property,
-                                index,
-                            })
+                        || selected.contains(&KeyId {
+                            property: self.property,
+                            index,
+                        })
                     {
                         p.playhead
                     } else {

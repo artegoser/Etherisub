@@ -172,6 +172,7 @@ pub(super) struct FormattingEditor {
     pub(super) selected: Option<Address>,
     point: Option<(Address, (usize, usize))>,
     pub(super) inline_key: Option<(Address, usize)>,
+    pub(super) inline_keys: std::collections::BTreeSet<usize>,
     karaoke: Option<(u64, usize)>,
     karaoke_zoom: bool,
 }

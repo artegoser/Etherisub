@@ -199,6 +199,7 @@ impl Editor {
                 graph_range,
                 visible,
                 key_selection,
+                inline_keys: self.formatting_editor.inline_keys.clone(),
                 clip_selection,
                 blocked,
                 sliding_clip,
@@ -244,6 +245,7 @@ struct TimelineCanvas {
     graph_range: Option<Range>,
     visible: Vec<Clip>,
     key_selection: BTreeSet<KeyId>,
+    inline_keys: BTreeSet<usize>,
     clip_selection: BTreeSet<u64>,
     blocked: bool,
     sliding_clip: Option<(u64, f32)>,
@@ -287,6 +289,7 @@ impl RenderOnce for TimelineCanvas {
             graph_range,
             visible,
             key_selection,
+            inline_keys,
             clip_selection,
             blocked,
             sliding_clip,
@@ -737,7 +740,7 @@ impl RenderOnce for TimelineCanvas {
                                         if at <= cue.end
                                             && (axis.start_x()..=axis.end_x()).contains(&x)
                                         {
-                                            let active = (selected_lane && key == Some(index)) ||
+                                            let active = (selected_lane && inline_keys.contains(&index)) ||
                                                 current_frame == Some(frames.frame_at(at, fps));
                                             diamond(
                                                 window,
@@ -806,6 +809,9 @@ impl RenderOnce for TimelineCanvas {
                                     size(px(axis.width() as f32), axis.bounds.bottom() - curve_top),
                                 );
                                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                    if graph.inline {
+                                        marked_keys=inline_keys.iter().map(|&index| KeyId{property:graph.property,index}).collect();
+                                    }
                                     graph.paint(axis, time, &marked_keys, window, p)
                                 });
                             }

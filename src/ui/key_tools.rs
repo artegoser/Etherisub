@@ -146,17 +146,21 @@ impl Editor {
                 .get(&p)
                 .and_then(|track| CopiedKey::value(p, track, i))
         };
-        let keys: Vec<_> = if let Some((address, i)) = &self.formatting_editor.inline_key {
-            match address.get(cue) {
-                Some(Change::Animated { property, track }) => {
-                    CopiedKey::value(*property, track, *i)
-                }
-                Some(Change::Graphic(shape)) => shape.keys.get(*i).cloned().map(CopiedKey::Path),
-                Some(Change::Mask(mask)) => mask.keys.get(*i).cloned().map(CopiedKey::Path),
-                _ => None,
-            }
-            .into_iter()
-            .collect()
+        let keys: Vec<_> = if let Some((address, _)) = &self.formatting_editor.inline_key {
+            self.formatting_editor
+                .inline_keys
+                .iter()
+                .filter_map(|i| match address.get(cue) {
+                    Some(Change::Animated { property, track }) => {
+                        CopiedKey::value(*property, track, *i)
+                    }
+                    Some(Change::Graphic(shape)) => {
+                        shape.keys.get(*i).cloned().map(CopiedKey::Path)
+                    }
+                    Some(Change::Mask(mask)) => mask.keys.get(*i).cloned().map(CopiedKey::Path),
+                    _ => None,
+                })
+                .collect()
         } else if !self.timeline_selection.keys.is_empty() {
             self.timeline_selection
                 .keys

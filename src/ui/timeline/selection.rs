@@ -387,6 +387,7 @@ impl Editor {
             self.graph_range = None;
         }
         self.formatting_editor.inline_key = None;
+        self.formatting_editor.inline_keys.clear();
         let keys = &mut self.timeline_selection.keys;
         if toggle {
             if !keys.remove(&key) {
@@ -524,6 +525,7 @@ impl Editor {
                     self.timeline_selection.keys.clear();
                 }
                 self.formatting_editor.inline_key = None;
+                self.formatting_editor.inline_keys.clear();
                 self.timeline_selection.keys.extend(hits);
                 self.key = None;
             }

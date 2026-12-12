@@ -18,6 +18,7 @@ impl Editor {
         }
         self.key = None;
         self.formatting_editor.inline_key = None;
+        self.formatting_editor.inline_keys.clear();
         self.timeline_selection.keys.clear();
     }
 
@@ -31,15 +32,19 @@ impl Editor {
             self.clear_key_selection();
             self.graph_range = None;
         }
+        self.formatting_editor.inline_keys = [index].into();
         self.formatting_editor.inline_key = Some((address, index));
     }
 
     pub(super) fn delete_key_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some((address, index)) = self.formatting_editor.inline_key.take() {
+        if let Some((address, _)) = self.formatting_editor.inline_key.take() {
+            let keys = std::mem::take(&mut self.formatting_editor.inline_keys);
             if let Some((list, i)) = self.cue_mut().and_then(|cue| address.list(cue))
                 && let Some(change) = list.get_mut(i)
-                && change.remove_key(index)
             {
+                for index in keys.into_iter().rev() {
+                    change.remove_key(index);
+                }
                 self.note_change(cx);
             }
             return true;
@@ -83,6 +88,7 @@ impl Editor {
             self.graph_range = None;
         }
         self.formatting_editor.inline_key = None;
+        self.formatting_editor.inline_keys.clear();
         self.property = property;
         self.key = None;
         cx.notify();

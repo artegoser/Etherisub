@@ -60,6 +60,23 @@ pub(super) fn lanes(cue: &Cue) -> impl Iterator<Item = Lane> + '_ {
         })
 }
 
+fn can_shift(
+    times: &[f64],
+    keys: &std::collections::BTreeSet<usize>,
+    delta: f64,
+    duration: f64,
+) -> bool {
+    keys.iter().all(|&i| {
+        let Some(t) = times.get(i) else {
+            return false;
+        };
+        let at = t + delta;
+        (0.0..=duration).contains(&at)
+            && (i == 0 || keys.contains(&(i - 1)) || times[i - 1] + 1e-5 < at)
+            && (keys.contains(&(i + 1)) || times.get(i + 1).is_none_or(|next| at + 1e-5 < *next))
+    })
+}
+
 impl Editor {
     pub(super) fn inline_key_press(
         &mut self,
@@ -93,6 +110,25 @@ impl Editor {
             })
             .min_by_key(|(d, _)| *d)
             .map(|(_, i)| i);
+        let toggle = event.modifiers.control || event.modifiers.platform;
+        let mut keys = std::collections::BTreeSet::new();
+        if let Some((previous, anchor)) = &self.formatting_editor.inline_key
+            && previous == &address
+            && let Some(i) = nearest
+        {
+            if event.modifiers.shift {
+                keys.extend(i.min(*anchor)..=i.max(*anchor));
+            } else if toggle || self.formatting_editor.inline_keys.contains(&i) {
+                keys = self.formatting_editor.inline_keys.clone();
+                if toggle && keys.remove(&i) {
+                    self.formatting_editor.inline_key = keys.last().map(|&j| (address, j));
+                    self.formatting_editor.inline_keys = keys;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return true;
+                }
+            }
+        }
         self.focus.focus(window);
         self.clear_key_selection();
         self.graph_range = None;
@@ -107,6 +143,8 @@ impl Editor {
         let target = self.document.project.snap(axis.time(x)).clamp(start, end);
         if let Some(index) = nearest {
             let t = lane.times[index];
+            keys.insert(index);
+            self.formatting_editor.inline_keys = keys.clone();
             self.formatting_editor.inline_key = Some((address.clone(), index));
             self.seek(start + t, window, cx);
             self.begin_adjustment(
@@ -121,13 +159,8 @@ impl Editor {
                         .project
                         .snap(time.clamp(start, end))
                         .clamp(start, end);
-                    let local = time - start;
-                    if index > 0 && local <= lane.times[index - 1] + 1e-5
-                        || lane
-                            .times
-                            .get(index + 1)
-                            .is_some_and(|&next| local >= next - 1e-5)
-                    {
+                    let delta = time - start - t;
+                    if !can_shift(&lane.times, &keys, delta, end - start) {
                         return;
                     }
                     let Some((list, j)) = editor.cue_mut().and_then(|cue| address.list(cue)) else {
@@ -136,16 +169,16 @@ impl Editor {
                     let Some(change) = list.get_mut(j) else {
                         return;
                     };
-                    match change {
-                        Change::Animated { track, .. } if index < track.keys.len() => {
-                            track.keys[index].at = local
-                        }
-                        _ => {
-                            let Some(path) = change.path_mut().filter(|p| index < p.keys.len())
-                            else {
-                                return;
-                            };
-                            path.retime_key(index, local);
+                    for &key in &keys {
+                        let at = lane.times[key] + delta;
+                        match change {
+                            Change::Animated { track, .. } => track.keys[key].at = at,
+                            _ => {
+                                let Some(path) = change.path_mut() else {
+                                    return;
+                                };
+                                path.retime_key(key, at);
+                            }
                         }
                     }
                     editor.note_change(cx);
@@ -164,12 +197,27 @@ impl Editor {
                         path.key_at(at)
                     }),
                 };
-                self.formatting_editor.inline_key = index.map(|i| (address, i));
+                if let Some(i) = index {
+                    self.select_inline_key(address, i);
+                }
                 self.note_change(cx);
             }
             self.seek(target, window, cx);
         }
         cx.stop_propagation();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inline_groups_stop_at_unselected_neighbors_and_cue_edges() {
+        let times = [0., 0.4, 0.5, 0.9];
+        let keys = [1, 2].into();
+        assert!(super::can_shift(&times, &keys, 0.3, 1.));
+        assert!(!super::can_shift(&times, &keys, 0.4, 1.));
+        assert!(!super::can_shift(&times, &keys, -0.4, 1.));
+        assert!(!super::can_shift(&times, &[1, 3].into(), 0.11, 1.));
     }
 }
