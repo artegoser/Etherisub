@@ -3,6 +3,7 @@ pub(crate) use ass::automatic_placement;
 mod ether;
 mod eths;
 mod native;
+mod timed_text;
 
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -11,7 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::formats::ass::source::AssLine;
-use crate::model::{Project, parse_time, timecode};
+use crate::model::Project;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -275,7 +276,7 @@ fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
     let (project, warnings) = match format {
         Format::Project | Format::Eths => bail!("Use the native file reader"),
         Format::Ass => ass::decode(&text.replace('\r', ""))?,
-        Format::Srt | Format::Vtt => read_timed_text(format, text)?,
+        Format::Srt | Format::Vtt => timed_text::read(format, text)?,
     };
     project.validate()?;
     Ok((project, warnings))
@@ -291,263 +292,8 @@ pub(crate) fn encode(
         Format::Project => ether::write(project, out),
         Format::Eths => eths::write(project, out),
         Format::Ass => ass::encode(project, out, false),
-        Format::Srt | Format::Vtt => write_timed_text(project, format, out),
+        Format::Srt | Format::Vtt => timed_text::write(project, format, out),
     }
-}
-
-fn read_timed_text(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
-    let web = format == Format::Vtt;
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut project = Project::default();
-    let mut lines = text.lines().peekable();
-    let mut warnings = Vec::new();
-    if web {
-        let header = lines.next().unwrap_or_default();
-        ensure!(
-            header == "WEBVTT" || header.starts_with("WEBVTT ") || header.starts_with("WEBVTT\t"),
-            "Missing WEBVTT header"
-        );
-        while lines.peek().is_some_and(|line| !line.trim().is_empty()) {
-            lines.next();
-        }
-    }
-    while let Some(first) = lines.find(|line| !line.trim().is_empty()) {
-        let block: Vec<_> = std::iter::once(first)
-            .chain(lines.by_ref().take_while(|line| !line.trim().is_empty()))
-            .collect();
-        if web
-            && (first == "STYLE"
-                || first == "REGION"
-                || first == "NOTE"
-                || first.starts_with("NOTE "))
-        {
-            if matches!(first, "STYLE" | "REGION") {
-                note(
-                    &mut warnings,
-                    "WebVTT stylesheet or region definitions were omitted",
-                );
-            }
-            continue;
-        }
-        let Some((timing_index, (left, right))) = block
-            .iter()
-            .enumerate()
-            .take(2)
-            .find_map(|(index, line)| line.split_once("-->").map(|pair| (index, pair)))
-        else {
-            bail!("Missing cue timing near {first:?}");
-        };
-        let mut fields = right.split_whitespace();
-        let start = parse_time(left).with_context(|| format!("Invalid cue start in {first:?}"))?;
-        let end = fields
-            .next()
-            .and_then(parse_time)
-            .with_context(|| format!("Invalid cue end in {first:?}"))?;
-        ensure!(end > start, "Cue ends before or at its start in {first:?}");
-        let (text, bold, italic, reduced) =
-            parse_markup(&block[timing_index + 1..].join("\n"), web);
-        let id = project.add(start, end, text);
-        let cue = project.cues.last_mut().expect("inserted cue");
-        debug_assert_eq!(cue.id, id);
-        cue.bold = bold;
-        cue.italic = italic;
-        if reduced {
-            note(
-                &mut warnings,
-                "Inline formatting was reduced to whole-cue bold and italic",
-            );
-        }
-        if web {
-            for field in fields {
-                let (name, value) = field.split_once(':').unwrap_or_default();
-                let (value, alignment) = value.split_once(',').unwrap_or((value, ""));
-                let percent = value
-                    .strip_suffix('%')
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|value| value.is_finite())
-                    .map(|value| value / 100.0);
-                use crate::model::Property;
-                match (name, percent, alignment) {
-                    ("position", Some(value), "" | "center") => {
-                        cue.set_value(Property::X, start, value)
-                    }
-                    ("line", Some(value), "" | "center") => {
-                        cue.set_value(Property::Y, start, value)
-                    }
-                    ("size", Some(value), "") => cue.set_value(Property::Width, start, value),
-                    ("align", _, _) if value == "center" => {}
-                    _ => note(
-                        &mut warnings,
-                        "Some WebVTT cue placement settings were omitted",
-                    ),
-                }
-            }
-        }
-    }
-    Ok((project, warnings))
-}
-
-fn parse_markup(text: &str, web: bool) -> (String, bool, bool, bool) {
-    let mut remaining = text.trim();
-    let mut bold = false;
-    let mut italic = false;
-    loop {
-        if let Some(inner) = remaining
-            .strip_prefix("<b>")
-            .and_then(|s| s.strip_suffix("</b>"))
-        {
-            bold = true;
-            remaining = inner;
-        } else if let Some(inner) = remaining
-            .strip_prefix("<i>")
-            .and_then(|s| s.strip_suffix("</i>"))
-        {
-            italic = true;
-            remaining = inner;
-        } else {
-            break;
-        }
-    }
-    let mut clean = String::new();
-    let mut reduced = false;
-    while let Some(index) = remaining.find('<') {
-        clean.push_str(&remaining[..index]);
-        remaining = &remaining[index..];
-        if let Some(end) = remaining.find('>') {
-            let token = remaining[1..end].trim_start_matches('/');
-            if web
-                || token.starts_with("font ")
-                || matches!(token, "b" | "i" | "u" | "s" | "font" | "br" | "br/")
-            {
-                if matches!(token, "br" | "br/") {
-                    clean.push('\n');
-                } else {
-                    reduced = true;
-                }
-                remaining = &remaining[end + 1..];
-                continue;
-            }
-        }
-        clean.push('<');
-        remaining = &remaining[1..];
-    }
-    clean.push_str(remaining);
-    (
-        clean
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&nbsp;", "\u{a0}")
-            .replace("&lrm;", "\u{200e}")
-            .replace("&rlm;", "\u{200f}")
-            .replace("&amp;", "&"),
-        bold,
-        italic,
-        reduced,
-    )
-}
-
-fn write_timed_text(
-    project: &Project,
-    format: Format,
-    out: &mut impl Write,
-) -> Result<Vec<&'static str>> {
-    use crate::model::Property;
-    let web = format == Format::Vtt;
-    if web {
-        writeln!(out, "WEBVTT\n")?;
-    }
-    let mut warnings = Vec::new();
-    if project.media.is_some() {
-        note(
-            &mut warnings,
-            "The media reference is only stored in the project format",
-        );
-    }
-    let mut index = 0;
-    for cue in project.sorted() {
-        let plain = ass::drawing::without_drawings(cue);
-        if cue.shape.is_some() || plain != cue.text {
-            note(&mut warnings, "The target format omits vector drawings");
-            if plain.trim().is_empty() {
-                continue;
-            }
-        }
-        if !cue.layout.ass_overrides.is_empty()
-            || !cue.layout.formatting.is_empty()
-            || !cue.layout.effect.is_empty()
-        {
-            note(
-                &mut warnings,
-                "The target format omits ASS inline overrides",
-            );
-        }
-        if cue.layer != 0
-            || !cue.font.is_empty()
-            || cue.tracks.iter().any(|(&property, track)| {
-                !track.keys.is_empty()
-                    || ((!web || !matches!(property, Property::X | Property::Y | Property::Width))
-                        && track.value != property.default_value())
-            })
-        {
-            note(
-                &mut warnings,
-                "The target format omits some styling, placement or animation",
-            );
-        }
-        let sep = if web { '.' } else { ',' };
-        let end = cue.end.max(((cue.start * 1000.0).round() + 1.0) / 1000.0);
-        if !web {
-            index += 1;
-            writeln!(out, "{index}")?;
-        }
-        write!(
-            out,
-            "{} --> {}",
-            timecode(cue.start, sep, 3),
-            timecode(end, sep, 3)
-        )?;
-        if web
-            && [Property::X, Property::Y, Property::Width]
-                .into_iter()
-                .any(|p| cue.tracks.contains_key(&p))
-        {
-            let at = cue.start;
-            write!(
-                out,
-                " line:{:.3}%,center position:{:.3}%,center size:{:.3}%",
-                cue.sample(Property::Y, at) * 100.0,
-                cue.sample(Property::X, at) * 100.0,
-                cue.sample(Property::Width, at) * 100.0
-            )?;
-        }
-        let escaped = plain
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let text = escaped
-            .split('\n')
-            .map(|line| {
-                if line.trim().is_empty() {
-                    "\u{a0}"
-                } else {
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let text = if cue.italic {
-            format!("<i>{text}</i>")
-        } else {
-            text
-        };
-        let text = if cue.bold {
-            format!("<b>{text}</b>")
-        } else {
-            text
-        };
-        writeln!(out, "\n{text}\n")?;
-    }
-    Ok(warnings)
 }
 
 pub(crate) fn note(warnings: &mut Vec<&'static str>, warning: &'static str) {
