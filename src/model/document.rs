@@ -183,17 +183,22 @@ impl StoredLayout {
         *self == Self::default()
     }
 
-    fn store(layout: Layout, style: Option<&CueStyle>) -> Self {
+    fn store(
+        layout: Layout,
+        style: Option<&CueStyle>,
+        local: &track_tools::StyleOverrides,
+    ) -> Self {
         let defaults = Layout::default();
         Self {
-            alignment: (layout.alignment != style.map_or(defaults.alignment, |s| s.alignment))
-                .then_some(layout.alignment),
-            border_style: (layout.border_style
-                != style.map_or(defaults.border_style, |s| s.border_style))
+            alignment: (local.alignment
+                || layout.alignment != style.map_or(defaults.alignment, |s| s.alignment))
+            .then_some(layout.alignment),
+            border_style: (local.border
+                || layout.border_style != style.map_or(defaults.border_style, |s| s.border_style))
             .then_some(layout.border_style),
             automatic_placement: layout.automatic_placement,
             wrap: (!layout.wrap_from_project).then_some(layout.wrap),
-            margins: (layout.margins != style.and_then(|s| s.margins))
+            margins: (local.margins || layout.margins != style.and_then(|s| s.margins))
                 .then(|| layout.margins.map_or(Margins::Automatic, Margins::Fixed)),
             actor: layout.actor,
             inverse_clip: layout.inverse_clip,
@@ -236,18 +241,19 @@ impl StoredCue {
         });
         if let Some(style) = style {
             cue.tracks
-                .retain(|p, t| cue.style_overrides.contains(p) || !style.inherited(*p, t));
+                .retain(|p, t| cue.style_overrides.values.contains(p) || !style.inherited(*p, t));
         }
         let base = style.map_or([false; 4], |s| s.emphasis);
         let [bold, italic, underline, strike] = std::array::from_fn(|i| {
             let value = [cue.bold, cue.italic, cue.underline, cue.strike][i];
-            (value != base[i]).then_some(value)
+            (cue.style_overrides.emphasis[i] || value != base[i]).then_some(value)
         });
         let spans = spans::store(
             std::mem::take(&mut cue.layout.formatting),
             cue.text.chars().count(),
         );
-        let font = (cue.font != style.map_or("", |s| s.font.as_str())).then_some(cue.font);
+        let font = (cue.style_overrides.font || cue.font != style.map_or("", |s| s.font.as_str()))
+            .then_some(cue.font);
         Self {
             id: cue.id,
             start: cue.start,
@@ -263,7 +269,7 @@ impl StoredCue {
             underline,
             strike,
             reset_placement,
-            layout: StoredLayout::store(cue.layout, style),
+            layout: StoredLayout::store(cue.layout, style, &cue.style_overrides),
             spans,
             tracks: cue.tracks,
         }
@@ -281,6 +287,15 @@ impl StoredCue {
         cue.layer = self.layer;
         cue.compositing_order = self.compositing_order;
         cue.shape = self.shape;
+        if cue.style.is_some() {
+            let local = &mut cue.style_overrides;
+            local.font = self.font.is_some();
+            local.emphasis =
+                [self.bold, self.italic, self.underline, self.strike].map(|v| v.is_some());
+            local.alignment = self.layout.alignment.is_some();
+            local.margins = self.layout.margins.is_some();
+            local.border = self.layout.border_style.is_some();
+        }
         self.layout.apply(&mut cue.layout);
         if let Some(font) = self.font {
             cue.font = font;
@@ -291,6 +306,7 @@ impl StoredCue {
         cue.strike = self.strike.unwrap_or(cue.strike);
         if cue.style.is_some() {
             cue.style_overrides
+                .values
                 .extend(self.tracks.keys().copied().filter(|p| p.inline()));
         }
         cue.tracks.extend(self.tracks);

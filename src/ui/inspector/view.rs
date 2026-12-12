@@ -32,8 +32,34 @@ impl Editor {
         let fields = if project_settings {
             Some(
                 form()
-                    .child(self.subtitle_settings_panel(cx))
-                    .child(section("Shared styles", p).child(self.style_library(None, cx))),
+                    .child(
+                        value_field::row().children(
+                            ["Project", "Shared styles"].into_iter().enumerate().map(
+                                |(i, name)| {
+                                    button(
+                                        if i == 0 {
+                                            "settings-project"
+                                        } else {
+                                            "settings-styles"
+                                        },
+                                        name,
+                                        self.cue_tools.managing_styles == (i == 1),
+                                        cx.listener(move |editor, _, window, cx| {
+                                            editor.cue_tools.managing_styles = i == 1;
+                                            editor.set_font_picker_open(false, window, cx);
+                                            cx.notify();
+                                        }),
+                                        cx,
+                                    )
+                                },
+                            ),
+                        ),
+                    )
+                    .child(if self.cue_tools.managing_styles {
+                        self.style_library(None, cx)
+                    } else {
+                        self.subtitle_settings_panel(cx)
+                    }),
             )
         } else {
             selected.map(|cue| match tab {
@@ -541,6 +567,7 @@ impl Editor {
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     if let Some(cue) = this.cue_mut() {
+                                        cue.style_overrides.border = cue.style.is_some();
                                         cue.layout.border_style =
                                             if cue.layout.border_style == 3 { 1 } else { 3 };
                                         this.note_change(cx);

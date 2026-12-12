@@ -24,7 +24,9 @@ fn toolbar_choice_button(glyph: &'static str, active: bool, cx: &App) -> Button 
 
 impl Editor {
     pub(in crate::ui) fn text_toolbar(&self, cx: &mut Context<Self>) -> Div {
-        let cue = self.cue().filter(|cue| !ass_drawing::is_drawing(cue));
+        let cue = self
+            .cue()
+            .filter(|cue| !ass_drawing::is_drawing(cue) && !self.subtitle_settings_open);
         let enabled = cue.is_some();
         let p = palette(cx);
         let emphasis =
@@ -57,6 +59,8 @@ impl Editor {
                             for cue in &mut this.document.project.cues {
                                 if ids.contains(&cue.id) && cue.shape.is_none() {
                                     *field(cue) = enabled;
+                                    cue.style_overrides.emphasis[style as usize] =
+                                        cue.style.is_some();
                                 }
                             }
                             this.note_change(cx);

@@ -4,7 +4,6 @@ use crate::formats::ass::drawing as ass_drawing;
 use crate::model::{Cue, Property, Track};
 use crate::ui::Editor;
 use crate::ui::drawing::contains;
-use crate::ui::formatting::ColorSample;
 use crate::ui::settings::Settings;
 use crate::ui::theme::palette;
 use crate::ui::vector_preview::{self, Tool};
@@ -334,14 +333,10 @@ impl Editor {
                     self.document.project.rendering.color_matrix,
                 );
                 let color = u32::from_be_bytes([0, r, g, b]);
-                match self.color_sample.take().unwrap() {
-                    ColorSample::Property(property) => {
-                        self.inspector.use_color_sample(property, color, window, cx)
-                    }
-                    ColorSample::Inline(address, index) => {
-                        address.set_color(index, color, self, cx)
-                    }
-                }
+                self.color_sample
+                    .take()
+                    .unwrap()
+                    .set(color, self, window, cx);
                 cx.notify();
             }
             cx.stop_propagation();

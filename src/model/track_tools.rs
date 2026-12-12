@@ -29,6 +29,17 @@ const STYLE_PROPERTIES: &[Property] = &[
     Property::EdgeBlur,
 ];
 
+/// An explicitly chosen value stays local even if it matches the current style.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StyleOverrides {
+    pub values: BTreeSet<Property>,
+    pub font: bool,
+    pub emphasis: [bool; 4],
+    pub border: bool,
+    pub alignment: bool,
+    pub margins: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CueStyle {
@@ -44,6 +55,10 @@ pub struct CueStyle {
 }
 
 impl CueStyle {
+    pub(crate) fn set_value(&mut self, property: Property, value: Value) {
+        self.values.insert(property, value);
+    }
+
     pub(crate) fn value(&self, property: Property) -> Option<Value> {
         self.values
             .get(&property)
@@ -52,6 +67,26 @@ impl CueStyle {
                 _ => None,
             })
             .copied()
+    }
+
+    pub(crate) fn has_local_changes(&self, cue: &Cue, time: f64) -> bool {
+        if cue.style_overrides != StyleOverrides::default()
+            || self.font != cue.font
+            || self.emphasis != [cue.bold, cue.italic, cue.underline, cue.strike]
+            || self.alignment != cue.layout.alignment
+            || self.border_style != cue.layout.border_style
+            || self.margins != cue.layout.margins
+        {
+            return true;
+        }
+        STYLE_PROPERTIES.iter().any(|&p| {
+            let value = if p.is_color() {
+                cue.value(p, time)
+            } else {
+                Value::Scalar(cue.sample(p, time))
+            };
+            value != self.value(p).unwrap_or_else(|| p.default_value())
+        })
     }
 
     pub(crate) fn matches_appearance(&self, cue: &Cue) -> bool {
@@ -108,7 +143,7 @@ impl CueStyle {
     }
 
     fn update_linked(&self, previous: &Self, cue: &mut Cue) {
-        if cue.font == previous.font {
+        if !cue.style_overrides.font && cue.font == previous.font {
             cue.font.clone_from(&self.font);
         }
         for (index, field) in [
@@ -120,21 +155,21 @@ impl CueStyle {
         .into_iter()
         .enumerate()
         {
-            if *field == previous.emphasis[index] {
+            if !cue.style_overrides.emphasis[index] && *field == previous.emphasis[index] {
                 *field = self.emphasis[index];
             }
         }
-        if cue.layout.border_style == previous.border_style {
+        if !cue.style_overrides.border && cue.layout.border_style == previous.border_style {
             cue.layout.border_style = self.border_style;
         }
-        if cue.layout.alignment == previous.alignment {
+        if !cue.style_overrides.alignment && cue.layout.alignment == previous.alignment {
             cue.layout.alignment = self.alignment;
         }
-        if cue.layout.margins == previous.margins {
+        if !cue.style_overrides.margins && cue.layout.margins == previous.margins {
             cue.layout.margins = self.margins;
         }
         for axis in [Property::OutlineX, Property::OutlineY] {
-            if !cue.style_overrides.contains(&axis)
+            if !cue.style_overrides.values.contains(&axis)
                 && !self.values.contains_key(&axis)
                 && cue
                     .tracks
@@ -145,7 +180,7 @@ impl CueStyle {
             }
         }
         for (&p, &value) in &self.values {
-            if !cue.style_overrides.contains(&p)
+            if !cue.style_overrides.values.contains(&p)
                 && cue.tracks.get(&p).is_none_or(|t| previous.inherited(p, t))
             {
                 cue.track_mut(p).value = value;
@@ -154,7 +189,7 @@ impl CueStyle {
     }
 
     pub(crate) fn apply(&self, cue: &mut Cue) {
-        cue.style_overrides.clear();
+        cue.style_overrides = Default::default();
         cue.font.clone_from(&self.font);
         [cue.bold, cue.italic, cue.underline, cue.strike] = self.emphasis;
         cue.layout.border_style = self.border_style;
@@ -232,6 +267,28 @@ impl Project {
         counts
     }
 
+    pub(crate) fn edit_style(&mut self, name: &str, edit: impl FnOnce(&mut CueStyle)) -> bool {
+        let Some(style) = self.styles.get_mut(name) else {
+            return false;
+        };
+        let previous = style.clone();
+        edit(style);
+        if !style.valid() {
+            *style = previous;
+            return false;
+        }
+        if *style != previous {
+            for cue in self
+                .cues
+                .iter_mut()
+                .filter(|cue| cue.style.as_deref() == Some(name))
+            {
+                style.update_linked(&previous, cue);
+            }
+        }
+        true
+    }
+
     pub fn save_style(&mut self, id: u64, name: &str, time: f64) -> bool {
         let name = name.trim();
         let Some(cue) = self
@@ -246,7 +303,7 @@ impl Project {
         }
         let style = CueStyle::from_cue(cue, time);
         cue.style = Some(name.to_owned());
-        cue.style_overrides.clear();
+        cue.style_overrides = Default::default();
         let previous = self.styles.get(name);
         for cue in self
             .cues
@@ -283,7 +340,7 @@ impl Project {
                 style.apply(cue);
             }
             cue.style = name.map(str::to_owned);
-            cue.style_overrides.clear();
+            cue.style_overrides = Default::default();
             changed = true;
         }
         changed
@@ -306,7 +363,7 @@ impl Project {
             if !STYLE_PROPERTIES.contains(&property) {
                 continue;
             }
-            changed |= cue.style_overrides.remove(&property);
+            changed |= cue.style_overrides.values.remove(&property);
             if let Some(&value) = style.values.get(&property) {
                 let t = cue.track_mut(property);
                 changed |= t.value != value;
@@ -367,7 +424,7 @@ impl Project {
             if cue.style.as_deref() == Some(old) {
                 cue.style = new.map(str::to_owned);
                 if new.is_none() {
-                    cue.style_overrides.clear();
+                    cue.style_overrides = Default::default();
                 }
             }
             for block in &mut cue.layout.formatting {
@@ -515,6 +572,37 @@ mod tests {
         assert!(restored.remove_style("Heading"));
         assert!(restored.cues[1].style.is_none());
         assert_eq!(restored.cues[1].font, "Other");
+        Ok(())
+    }
+
+    #[test]
+    fn direct_style_edits_respect_explicit_equal_fields_after_reopening() -> Result<()> {
+        let mut p = Project::default();
+        let a = p.add(0., 2., "First");
+        let b = p.add(2., 4., "Second");
+        p.save_style(a, "Body", 0.);
+        p.assign_style(&[b].into(), Some("Body"));
+        let overrides = &mut p.cues[1].style_overrides;
+        overrides.font = true;
+        overrides.emphasis[1] = true;
+        overrides.margins = true;
+        overrides.alignment = true;
+        let mut p: Project = serde_json::from_value(serde_json::to_value(p)?)?;
+        let original = p.cues[1].clone();
+        assert!(p.edit_style("Body", |s| {
+            s.font = "Sans".into();
+            s.emphasis[1] = true;
+            s.margins = Some([10., 10., 20.]);
+            s.alignment = 9;
+            s.set_value(Property::Size, Value::Scalar(30.));
+        }));
+        assert_eq!(p.cues[0].font, "Sans");
+        assert!(p.cues[0].italic);
+        assert_eq!(p.cues[0].layout.alignment, 9);
+        assert_eq!(p.cues[1].font, original.font);
+        assert_eq!(p.cues[1].italic, original.italic);
+        assert_eq!(p.cues[1].layout, original.layout);
+        assert_eq!(p.cues[1].sample(Property::Size, 2.), 30.);
         Ok(())
     }
 

@@ -1,3 +1,4 @@
+mod styles;
 use std::collections::BTreeSet;
 
 use gpui::{prelude::*, *};
@@ -43,6 +44,7 @@ pub(super) struct CueTools {
     offset: Entity<InputState>,
     style_name: Entity<InputState>,
     managed_style: Option<String>,
+    pub(super) managing_styles: bool,
 }
 
 impl CueTools {
@@ -59,6 +61,7 @@ impl CueTools {
             scope: TimingScope::default(),
             offset: cx.new(|cx| InputState::new(window, cx).placeholder("Offset in ms")),
             managed_style: None,
+            managing_styles: false,
             style_name: cx.new(|cx| InputState::new(window, cx).placeholder("Style name")),
         }
     }
@@ -79,6 +82,7 @@ impl CueTools {
         self.clear_selection();
         self.visible.clear();
         self.managed_style = None;
+        self.managing_styles = false;
         self.speaker = None;
         self.layer = None;
         self.issues_only = false;
@@ -254,12 +258,7 @@ impl Editor {
         let counts = project.style_usage();
         let managing = cue.is_none();
         let current = if managing {
-            self.cue_tools
-                .managed_style
-                .as_ref()
-                .filter(|n| project.styles.contains_key(*n))
-                .or_else(|| project.styles.keys().next())
-                .cloned()
+            self.managed_style_name().map(str::to_owned)
         } else {
             cue.and_then(|c| c.style.clone())
         };
@@ -348,14 +347,56 @@ impl Editor {
                     }))
             }));
         let mut panel = div().flex().flex_col().gap(px(6.0));
+        if managing {
+            panel = panel.child(
+                super::value_field::row()
+                    .child(button(
+                        "new-empty-style",
+                        "New style",
+                        false,
+                        cx.listener(|editor, _, _, cx| {
+                            let mut defaults = crate::model::Project::default();
+                            defaults.add(0., 1., "");
+                            defaults.fit_video_canvas(editor.document.project.canvas_size());
+                            let style = CueStyle::from_cue(&defaults.cues[0], 0.);
+                            if let Some(name) =
+                                editor.document.project.insert_style_copy("Style", style)
+                            {
+                                editor.cue_tools.managed_style = Some(name);
+                                editor.note_change(cx);
+                            }
+                        }),
+                        cx,
+                    ))
+                    .child(button(
+                        "paste-style",
+                        "Paste style",
+                        false,
+                        cx.listener(|editor, _, _, cx| {
+                            let item = cx.read_from_clipboard().and_then(|item| item.text());
+                            if let Some((name, style)) = item.and_then(|text| {
+                                serde_json::from_str::<(String, CueStyle)>(&text).ok()
+                            }) && let Some(new) =
+                                editor.document.project.insert_style_copy(&name, style)
+                            {
+                                editor.cue_tools.managed_style = Some(new);
+                                editor.note_change(cx);
+                            } else {
+                                editor.report("Copy a shared style first", cx);
+                            }
+                        }),
+                        cx,
+                    )),
+            );
+        }
         if !project.styles.is_empty() {
             panel = panel.child(list);
         }
         if let Some(name) = current
             && let Some(style) = project.styles.get(&name)
         {
-            let changed =
-                cue.is_some_and(|cue| &CueStyle::from_cue(cue, self.playback.time) != style);
+            let changed = cue.is_some_and(|cue| style.has_local_changes(cue, self.playback.time));
+            let edit = name.clone();
             let duplicate = name.clone();
             let copy = name.clone();
             let rename = name.clone();
@@ -389,7 +430,18 @@ impl Editor {
                     .gap(px(4.0))
                     .flex_wrap()
                     .when(!managing, |row| {
-                        row.child(
+                        row.child(button(
+                            "edit-shared",
+                            "Edit style",
+                            false,
+                            cx.listener(move |editor, _, window, cx| {
+                                editor.cue_tools.managed_style = Some(edit.clone());
+                                editor.open_subtitle_settings(window, cx);
+                                editor.cue_tools.managing_styles = true;
+                            }),
+                            cx,
+                        ))
+                        .child(
                             button(
                                 "update-shared",
                                 format!("Update style ({n})"),
@@ -471,29 +523,12 @@ impl Editor {
                         cx,
                     )),
             );
-            panel = panel.child(self.style_name_row(Some(rename), managing, cx));
+            panel = panel.child(self.style_name_row(Some(rename.clone()), managing, cx));
+            if managing {
+                panel = panel.child(self.style_editor(&rename, style, cx));
+            }
         } else if !managing {
             panel = panel.child(self.style_name_row(None, false, cx));
-        }
-        if managing {
-            panel = panel.child(button(
-                "paste-style",
-                "Paste style",
-                false,
-                cx.listener(|editor, _, _, cx| {
-                    let item = cx.read_from_clipboard().and_then(|item| item.text());
-                    if let Some((name, style)) =
-                        item.and_then(|text| serde_json::from_str::<(String, CueStyle)>(&text).ok())
-                        && let Some(new) = editor.document.project.insert_style_copy(&name, style)
-                    {
-                        editor.cue_tools.managed_style = Some(new);
-                        editor.note_change(cx);
-                    } else {
-                        editor.report("Copy a shared style first", cx);
-                    }
-                }),
-                cx,
-            ));
         }
         panel
     }

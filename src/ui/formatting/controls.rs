@@ -557,8 +557,8 @@ impl Controls {
         if property.is_color() {
             let [r, g, b] = value.rgb();
             form.child(EffectColor {
-                address: self.address.clone(),
-                index,
+                id: self.address.key(&format!("inline-color-{index}")),
+                source: super::ColorSample::Inline(self.address.clone(), index),
                 color: u32::from_be_bytes([0, r, g, b]),
                 target: cx.entity().downgrade(),
             })
@@ -587,11 +587,11 @@ impl Controls {
 }
 
 #[derive(IntoElement)]
-struct EffectColor {
-    index: usize,
-    address: Address,
-    color: u32,
-    target: WeakEntity<Editor>,
+pub(super) struct EffectColor {
+    pub(super) id: SharedString,
+    pub(super) source: super::ColorSample,
+    pub(super) color: u32,
+    pub(super) target: WeakEntity<Editor>,
 }
 
 struct ColorState {
@@ -602,55 +602,49 @@ struct ColorState {
 impl RenderOnce for EffectColor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use crate::ui::color_input::{ColorEvent, ColorInput};
-        let index = self.index;
-        let state = window.use_keyed_state(
-            self.address.key(&format!("inline-color-{index}")),
-            cx,
-            |window, cx| {
-                let picker = cx.new(|cx| ColorInput::new(window, cx));
-                let target = self.target.clone();
-                let address = self.address.clone();
-                let events = cx.subscribe_in(
-                    &picker,
-                    window,
-                    move |_: &mut ColorState, picker, event, window, cx| {
-                        let Some(editor) = target.upgrade() else {
-                            return;
-                        };
-                        let dragging = picker.read(cx).dragging();
-                        editor.update(cx, |editor, cx| match *event {
-                            ColorEvent::Opened if editor.playback.clock.is_some() => {
-                                editor.toggle_play(window, cx)
+        let state = window.use_keyed_state(self.id, cx, |window, cx| {
+            let picker = cx.new(|cx| ColorInput::new(window, cx));
+            let target = self.target.clone();
+            let source = self.source;
+            let events = cx.subscribe_in(
+                &picker,
+                window,
+                move |_: &mut ColorState, picker, event, window, cx| {
+                    let Some(editor) = target.upgrade() else {
+                        return;
+                    };
+                    let dragging = picker.read(cx).dragging();
+                    editor.update(cx, |editor, cx| match *event {
+                        ColorEvent::Opened if editor.playback.clock.is_some() => {
+                            editor.toggle_play(window, cx)
+                        }
+                        ColorEvent::Opened => {}
+                        ColorEvent::Changed(color) => {
+                            editor.formatting_editor.dragging_color = dragging;
+                            source.set(color, editor, window, cx);
+                        }
+                        ColorEvent::Released => {
+                            editor.formatting_editor.dragging_color = false;
+                            editor.finish_history();
+                        }
+                        ColorEvent::SampleRequested => {
+                            if editor.playback.picture.is_some() {
+                                editor.color_sample = Some(source.clone());
+                                picker.update(cx, |picker, cx| picker.close(window, cx));
+                                editor.focus.focus(window);
+                                cx.notify();
+                            } else {
+                                editor.status("Open a video to sample a color", cx);
                             }
-                            ColorEvent::Opened => {}
-                            ColorEvent::Changed(color) => {
-                                editor.formatting_editor.dragging_color = dragging;
-                                address.set_color(index, color, editor, cx);
-                            }
-                            ColorEvent::Released => {
-                                editor.formatting_editor.dragging_color = false;
-                                editor.finish_history();
-                            }
-                            ColorEvent::SampleRequested => {
-                                if editor.playback.picture.is_some() {
-                                    editor.color_sample =
-                                        Some(super::ColorSample::Inline(address.clone(), index));
-                                    picker.update(cx, |picker, cx| picker.close(window, cx));
-                                    editor.focus.focus(window);
-                                    cx.notify();
-                                } else {
-                                    editor.status("Open a video to sample a color", cx);
-                                }
-                            }
-                        });
-                    },
-                );
-                ColorState {
-                    picker,
-                    _events: events,
-                }
-            },
-        );
+                        }
+                    });
+                },
+            );
+            ColorState {
+                picker,
+                _events: events,
+            }
+        });
         let picker = state.read(cx).picker.clone();
         if picker.read(cx).value() != self.color {
             picker.update(cx, |picker, cx| picker.sync(self.color, window, cx));

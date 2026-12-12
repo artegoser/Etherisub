@@ -186,9 +186,50 @@ impl FormattingEditor {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum ColorSample {
     Property(Property),
     Inline(Address, usize),
+    Style(String, Property),
+}
+
+impl ColorSample {
+    pub(super) fn set(
+        &self,
+        color: u32,
+        editor: &mut Editor,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) {
+        match self {
+            Self::Inline(address, index) => address.set_color(*index, color, editor, cx),
+            Self::Style(name, property) => {
+                let [_, r, g, b] = color.to_be_bytes();
+                editor.edit_shared_style(
+                    name,
+                    |s| s.set_value(*property, Value::Rgb([r, g, b].map(f64::from))),
+                    cx,
+                );
+            }
+            Self::Property(property) => editor
+                .inspector
+                .use_color_sample(*property, color, window, cx),
+        }
+    }
+}
+
+pub(super) fn style_color(
+    name: &str,
+    property: Property,
+    color: [u8; 3],
+    cx: &Context<Editor>,
+) -> impl IntoElement + use<> {
+    controls::EffectColor {
+        source: ColorSample::Style(name.into(), property),
+        id: format!("style-{name}-{property:?}").into(),
+        color: u32::from_be_bytes([0, color[0], color[1], color[2]]),
+        target: cx.entity().downgrade(),
+    }
 }
 
 pub(super) fn mask_operations() -> Vec<Choice<crate::model::vector::MaskOperation>> {

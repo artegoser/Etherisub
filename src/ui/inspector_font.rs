@@ -30,7 +30,7 @@ struct FontConfirmation {
     focus: FocusHandle,
     font: FontResource,
     faces: Vec<String>,
-    cue: u64,
+    cue: Option<u64>,
     project: Project,
     family: SharedString,
     apply: ApplyFont,
@@ -83,8 +83,13 @@ impl FontPicker {
             if let ListEvent::Confirm(index) = event
                 && let Some(family) = list.read(cx).delegate().matching.get(index.row).cloned()
             {
-                editor.choose_font(family, window, cx, |editor, family, cx| {
-                    editor.set_inspector_font(family, cx);
+                let managed = editor.managed_style_name().map(str::to_owned);
+                editor.choose_font(family, window, cx, move |editor, family, cx| {
+                    if let Some(name) = managed {
+                        editor.edit_shared_style(&name, |style| style.font = family.to_owned(), cx);
+                    } else {
+                        editor.set_inspector_font(family, cx);
+                    }
                 });
             }
             if matches!(event, ListEvent::Confirm(_) | ListEvent::Cancel) {
@@ -156,8 +161,10 @@ impl Editor {
         self.inspector.font.open = open;
         if open {
             let selected = self
-                .cue()
-                .map(|cue| self.font_family(cue).to_owned())
+                .managed_style_name()
+                .and_then(|name| self.document.project.styles.get(name))
+                .map(|style| style.font.clone())
+                .or_else(|| self.cue().map(|cue| self.font_family(cue).to_owned()))
                 .unwrap_or_default();
             let workflow = cx.global::<Settings>().embedded_fonts_workflow();
             self.inspector.font.list.update(cx, |list, cx| {
@@ -211,14 +218,20 @@ impl Editor {
             apply(self, &row.family, cx);
             return;
         }
-        let Some(cue) = self.cue() else { return };
-        let at = self
-            .inspector
-            .selected_text(cue)
-            .map_or(0, |range| range.start);
-        let weight = self.text_run(cue, at).font_weight();
-        let italic = Emphasis::Italic.active(self.text_run(cue, at));
-        let id = cue.id;
+        let (weight, italic) = if let Some(style) = self
+            .managed_style_name()
+            .and_then(|n| self.document.project.styles.get(n))
+        {
+            (if style.emphasis[0] { 700 } else { 400 }, style.emphasis[1])
+        } else {
+            let Some(cue) = self.cue() else {
+                return;
+            };
+            let at = self.inspector.selected_text(cue).map_or(0, |r| r.start);
+            let run = self.text_run(cue, at);
+            (run.font_weight(), Emphasis::Italic.active(run))
+        };
+        let id = self.selected;
         let original = self.document.project.clone();
         let family = row.family;
         let lookup = family.clone();
@@ -235,7 +248,7 @@ impl Editor {
                     return;
                 }
                 editor.status(String::new(), cx);
-                if editor.selected != Some(id) || editor.document.project != original {
+                if editor.selected != id || editor.document.project != original {
                     return;
                 }
                 let (font, faces) = match result {
@@ -281,10 +294,7 @@ impl Editor {
             return;
         };
         self.inspector.font.focus.focus(window);
-        if confirmed
-            && self.selected == Some(pending.cue)
-            && self.document.project == pending.project
-        {
+        if confirmed && self.selected == pending.cue && self.document.project == pending.project {
             let embedded = self.document.project.embed_font(pending.font);
             (pending.apply)(self, &pending.family, cx);
             if embedded {

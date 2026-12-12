@@ -569,8 +569,23 @@ impl Editor {
             {
                 continue;
             }
-            let range = selection.clone().unwrap_or(0..cue.text.len());
-            inline::set_font_weight(cue, range, weight);
+            if selection.is_none() && matches!(weight, 400 | 700) {
+                cue.bold = weight == 700;
+                cue.style_overrides.emphasis[0] = cue.style.is_some();
+                for block in &mut cue.layout.formatting {
+                    block.changes.retain(|op| {
+                        !matches!(
+                            op,
+                            Change::FontWeight(_)
+                                | Change::Inherit(crate::model::document::Attribute::Weight)
+                        )
+                    });
+                }
+                cue.layout.formatting.retain(|b| !b.changes.is_empty());
+            } else {
+                let range = selection.clone().unwrap_or(0..cue.text.len());
+                inline::set_font_weight(cue, range, weight);
+            }
         }
         self.note_change(cx);
     }
@@ -632,6 +647,7 @@ impl Editor {
             if ids.len() > 1 {
                 for cue in &mut self.document.project.cues {
                     if ids.contains(&cue.id) && cue.shape.is_none() {
+                        cue.style_overrides.font = cue.style.is_some();
                         cue.font = family.to_owned();
                     }
                 }
@@ -644,7 +660,8 @@ impl Editor {
         };
         if let Some(selection) = selection {
             inline::set_font(cue, selection, family);
-        } else if cue.font != family {
+        } else if cue.font != family || cue.style.is_some() {
+            cue.style_overrides.font = cue.style.is_some();
             cue.font = family.to_owned();
         } else {
             return;
@@ -1208,7 +1225,7 @@ impl Editor {
                             style.value(property).is_some()
                                 && cue.tracks.get(&property).is_some_and(|t| {
                                     t.keys.is_empty()
-                                        && (cue.style_overrides.contains(&property)
+                                        && (cue.style_overrides.values.contains(&property)
                                             || !style.inherited(property, t))
                                 })
                         }),

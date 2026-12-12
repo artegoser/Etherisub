@@ -79,6 +79,7 @@ impl Editor {
                             if margins[0] + margins[1] >= canvas {
                                 return false;
                             }
+                            cue.style_overrides.margins = cue.style.is_some();
                             cue.layout.margins = Some(margins);
                             if index < 2 {
                                 cue.set_value(
@@ -627,6 +628,7 @@ impl Editor {
                     .when(alignment.is_none(), |button| button.opacity(0.55))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(cue) = this.cue_mut() {
+                            cue.style_overrides.alignment = cue.style.is_some();
                             cue.layout.alignment = value + 1;
                             for change in cue
                                 .layout
