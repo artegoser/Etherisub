@@ -1856,6 +1856,7 @@ dependencies = [
  "libloading",
  "raw-window-handle",
  "regex",
+ "roxmltree",
  "serde",
  "serde_bytes",
  "serde_json",

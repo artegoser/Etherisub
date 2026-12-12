@@ -16,7 +16,7 @@
 
 - Time captions frame by frame on a timeline with an audio waveform.
 - Style and animate text, vector shapes, and masks with keyframes.
-- Import and export ASS, SRT, and WebVTT. Save editable projects as `.ether`.
+- Import and export ETHS, ASS, SSA, SRT, WebVTT, Enhanced LRC and TTML. Save editable projects as `.ether`.
 - Manage embedded audio and subtitle tracks, or render subtitles into the video.
 
 ## Portable subtitles
@@ -24,6 +24,13 @@
 An `.ether` project wraps an editable `.eths` track with the media path, playhead, frame rate and optional editor canvas. The standalone track includes styles, embedded fonts, timings, animation and vector artwork. To use it in a player without ETHS support, export ASS.
 
 ETHS uses seconds for time and fractions of the displayed video frame for distances. Multiply horizontal coordinates by frame width and vertical coordinates by frame height. Font size, uniform outlines, blur and mask feather use frame height. A size of `0.05` renders at 36 px on a 720p video and 108 px on a 2160p video. The same rules apply to key values and their value tangents. The optional fixed-pixel outline and shadow setting preserves that choice for imported subtitles.
+
+### Export choices
+
+- ASS supports animation, masks and drawings. The exporter uses native ASS tags where possible and samples more complex animation. The export dialog shows the event count and affected cues before saving.
+- SRT and WebVTT preserve text, timing and basic emphasis. WebVTT also carries speaker names, positioning and word timestamps.
+- Enhanced LRC stores line and word timestamps. It flattens line breaks and approximates overlapping lyrics. Import gives a final line without an end marker three seconds.
+- TTML supports paragraphs with clock or offset times, line breaks, alignment and basic text styles. Export samples styles at the start of each caption. Import merges timed spans into their paragraph and requires a finite end or duration.
 
 ## Build from source
 

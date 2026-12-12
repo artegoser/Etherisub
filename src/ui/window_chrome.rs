@@ -695,6 +695,8 @@ fn export_menu(
         ("Etherisub subtitles (.eths)", Format::Eths),
         ("SubRip (.srt)", Format::Srt),
         ("WebVTT (.vtt)", Format::Vtt),
+        ("Enhanced LRC (.lrc)", Format::Lrc),
+        ("Timed Text (.ttml)", Format::Ttml),
         ("Advanced SubStation Alpha (.ass)", Format::Ass),
         ("SubStation Alpha (.ssa)", Format::Ssa),
     ] {

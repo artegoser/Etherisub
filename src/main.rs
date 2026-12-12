@@ -23,7 +23,7 @@ struct Cli {
 enum Command {
     /// Open a project, subtitle file or media file in the editor
     Open { path: Option<PathBuf> },
-    /// Convert between Etherisub, SRT, WebVTT and ASS
+    /// Convert between Etherisub projects, ETHS, SRT, WebVTT, ASS, SSA, LRC and TTML
     Convert { input: PathBuf, output: PathBuf },
     /// List editable subtitle streams in a media container
     Tracks { input: PathBuf },

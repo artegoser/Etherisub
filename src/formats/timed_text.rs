@@ -147,9 +147,10 @@ const FLAGS: [Emphasis; 4] = [
 ];
 
 pub(super) fn apply_words(cue: &mut Cue, starts: &[(usize, f64)]) {
+    let length = cue.text.chars().count();
     for (i, &(character, start)) in starts.iter().enumerate() {
         let end = starts.get(i + 1).map_or(cue.end - cue.start, |x| x.1);
-        if character < cue.text.chars().count() && end > start {
+        if character < length && end > start {
             cue.layout.formatting.push(FormatChange {
                 character,
                 changes: vec![Change::Highlight {
@@ -355,12 +356,7 @@ fn placement(cue: &Cue, out: &mut String, warnings: &mut Vec<&'static str>) {
     );
 }
 
-fn render_row(
-    project: &Project,
-    cue: &Cue,
-    web: bool,
-    warnings: &mut Vec<&'static str>,
-) -> Option<String> {
+pub(super) fn has_text(cue: &Cue, warnings: &mut Vec<&'static str>) -> bool {
     if cue.shape.is_some()
         || cue
             .layout
@@ -371,9 +367,28 @@ fn render_row(
     {
         note(warnings, "The target format omits vector drawings");
     }
-    if cue.text.is_empty() {
-        return None;
+    !cue.text.is_empty()
+}
+
+pub(super) fn record(
+    report: &mut Option<&mut super::Report>,
+    warnings: &mut Vec<&'static str>,
+    cue: &Cue,
+    written: bool,
+    issues: &mut Vec<&'static str>,
+) {
+    if let Some(r) = report {
+        r.groups.push((cue.id, usize::from(written)));
     }
+    for issue in issues.drain(..) {
+        if let Some(r) = report {
+            r.issue(cue.id, issue);
+        }
+        note(warnings, issue);
+    }
+}
+
+fn render_row(project: &Project, cue: &Cue, web: bool, warnings: &mut Vec<&'static str>) -> String {
     if cue.has_karaoke() {
         note(
             warnings,
@@ -432,7 +447,7 @@ fn render_row(
     row.push('\n');
     row.push_str(&markup(project, cue, web, warnings));
 
-    Some(row)
+    row
 }
 
 pub(super) fn write(
@@ -456,7 +471,8 @@ pub(super) fn write(
     let mut issues = Vec::new();
     for cue in project.sorted() {
         let mut row_written = false;
-        if let Some(row) = render_row(&project, cue, web, &mut issues) {
+        if has_text(cue, &mut issues) {
+            let row = render_row(&project, cue, web, &mut issues);
             if seen.contains(&row) {
                 note(
                     &mut issues,
@@ -471,15 +487,7 @@ pub(super) fn write(
                 row_written = true;
             }
         }
-        if let Some(report) = &mut report {
-            report.groups.push((cue.id, usize::from(row_written)));
-        }
-        for issue in issues.drain(..) {
-            if let Some(report) = &mut report {
-                report.issue(cue.id, issue);
-            }
-            note(&mut warnings, issue);
-        }
+        record(&mut report, &mut warnings, cue, row_written, &mut issues);
     }
     Ok(warnings)
 }

@@ -182,7 +182,7 @@ impl Editor {
                                         "Choose an Etherisub project (.ether or .json)."
                                     }
                                     _ => {
-                                        "Choose a subtitle file (.ass, .ssa, .srt, .vtt, or .eths)."
+                                        "Choose a subtitle file (.ass, .ssa, .srt, .vtt, .lrc, .ttml, or .eths)."
                                     }
                                 };
                                 editor.report(message, cx);
@@ -351,6 +351,8 @@ impl Editor {
             Format::Eths => "eths",
             Format::Srt => "srt",
             Format::Vtt => "vtt",
+            Format::Lrc => "lrc",
+            Format::Ttml => "ttml",
             Format::Ass => "ass",
             Format::Ssa => "ssa",
         };

@@ -1,4 +1,4 @@
-use super::{Format, Project, ass, encode, is_project_json, native, timed_text};
+use super::{Format, Project, encode_report, is_project_json, native};
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -47,28 +47,8 @@ impl PreparedExport {
                 serde_json::to_writer_pretty(&mut out, project.with_storage_canvas().as_ref())?;
                 writeln!(out)?;
                 warnings
-            } else if review
-                && matches!(
-                    format,
-                    Format::Ass | Format::Ssa | Format::Srt | Format::Vtt
-                )
-            {
-                project.validate()?;
-                match format {
-                    Format::Ass | Format::Ssa => ass::encode_mapped(
-                        project,
-                        &mut out,
-                        if format == Format::Ssa {
-                            ass::Mode::Ssa
-                        } else {
-                            ass::Mode::Ass
-                        },
-                        Some(&mut report),
-                    )?,
-                    _ => timed_text::write(project, format, &mut out, Some(&mut report))?,
-                }
             } else {
-                encode(project, format, &mut out)?
+                encode_report(project, format, &mut out, review.then_some(&mut report))?
             };
             out.flush()?;
         }

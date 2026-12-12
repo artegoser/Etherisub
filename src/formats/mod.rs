@@ -5,8 +5,10 @@ mod eths;
 mod export;
 pub(crate) use export::PreparedExport;
 use export::Report;
+mod lrc;
 mod native;
 mod timed_text;
+mod ttml;
 
 use std::fs;
 use std::io::Write;
@@ -23,6 +25,8 @@ pub enum Format {
     Eths,
     Srt,
     Vtt,
+    Lrc,
+    Ttml,
     Ass,
     Ssa,
 }
@@ -39,9 +43,11 @@ impl Format {
             Some("eths") => Ok(Self::Eths),
             Some("srt") => Ok(Self::Srt),
             Some("vtt") => Ok(Self::Vtt),
+            Some("lrc") => Ok(Self::Lrc),
+            Some("ttml" | "dfxp") => Ok(Self::Ttml),
             Some("ass") => Ok(Self::Ass),
             Some("ssa") => Ok(Self::Ssa),
-            _ => bail!("Use .ether, .eths, .srt, .vtt, .ass or .ssa"),
+            _ => bail!("Use .ether, .eths, .srt, .vtt, .lrc, .ttml, .ass or .ssa"),
         }
     }
 }
@@ -261,6 +267,8 @@ fn decode(format: Format, text: &str) -> Result<(Project, Vec<&'static str>)> {
             for_editing(source, warnings)
         }
         Format::Ass => ass::decode(&text.replace('\r', ""))?,
+        Format::Lrc => lrc::read(text)?,
+        Format::Ttml => ttml::read(text)?,
         Format::Srt | Format::Vtt => timed_text::read(format, text)?,
     };
     project.validate()?;
@@ -272,13 +280,24 @@ pub(crate) fn encode(
     format: Format,
     out: &mut impl Write,
 ) -> Result<Vec<&'static str>> {
+    encode_report(project, format, out, None)
+}
+
+fn encode_report(
+    project: &Project,
+    format: Format,
+    out: &mut impl Write,
+    report: Option<&mut Report>,
+) -> Result<Vec<&'static str>> {
     project.validate()?;
     match format {
         Format::Project => ether::write(project, out),
         Format::Eths => eths::write(project, out),
-        Format::Ass => ass::encode(project, out, false),
-        Format::Ssa => ass::encode_mapped(project, out, ass::Mode::Ssa, None),
-        Format::Srt | Format::Vtt => timed_text::write(project, format, out, None),
+        Format::Ass => ass::encode_mapped(project, out, ass::Mode::Ass, report),
+        Format::Ssa => ass::encode_mapped(project, out, ass::Mode::Ssa, report),
+        Format::Srt | Format::Vtt => timed_text::write(project, format, out, report),
+        Format::Lrc => lrc::write(project, out, report),
+        Format::Ttml => ttml::write(project, out, report),
     }
 }
 
