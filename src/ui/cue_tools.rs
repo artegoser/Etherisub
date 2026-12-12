@@ -56,6 +56,7 @@ pub(super) struct CueTools {
     creating_for: Option<u64>,
     pub(super) style_scroll: ScrollHandle,
     style_thumb: ScrollThumb,
+    show_unused_styles: bool,
     revealed_style: std::cell::Cell<Option<(bool, usize)>>,
     pub(super) managing_styles: bool,
 }
@@ -78,6 +79,7 @@ impl CueTools {
             creating_for: None,
             style_scroll: ScrollHandle::new(),
             style_thumb: ScrollThumb::default(),
+            show_unused_styles: false,
             revealed_style: Default::default(),
             managing_styles: false,
             style_name: cx.new(|cx| InputState::new(window, cx).placeholder("Style name")),
@@ -103,6 +105,7 @@ impl CueTools {
         self.editing_from = None;
         self.creating_for = None;
         self.style_scroll.set_offset(Point::default());
+        self.show_unused_styles = false;
         self.revealed_style.set(None);
         self.managing_styles = false;
         self.speaker = None;
@@ -371,6 +374,19 @@ impl Editor {
         let counts = project.style_usage();
         let font_size = self.frame_units().property(Property::Size);
         let managing = cue.is_none();
+        let visible_rows = if managing { 6 } else { 3 };
+        let mut styles: Vec<_> = project.styles.iter().collect();
+        let mut unused = 0;
+        if !managing && styles.len() > visible_rows && !counts.is_empty() {
+            styles.sort_by_key(|(name, _)| !counts.contains_key(*name));
+            let used = styles.partition_point(|(name, _)| counts.contains_key(*name));
+            if used > 0 {
+                unused = styles.len() - used;
+                if !self.cue_tools.show_unused_styles {
+                    styles.truncate(used);
+                }
+            }
+        }
         let current = if managing {
             self.cue_tools
                 .managed_style
@@ -386,7 +402,7 @@ impl Editor {
         // scrolls through other styles must leave the list alone.
         let active_row = current
             .as_ref()
-            .and_then(|current| project.styles.keys().position(|name| name == current))
+            .and_then(|current| styles.iter().position(|(name, _)| *name == current))
             .map(|index| (managing, index));
         if self.cue_tools.revealed_style.replace(active_row) != active_row
             && let Some((_, index)) = active_row
@@ -396,9 +412,7 @@ impl Editor {
         let list = div()
             .relative()
             .flex_none()
-            .h(px(project.styles.len().min(if managing { 6 } else { 3 })
-                as f32
-                * 48.))
+            .h(px(styles.len().min(visible_rows) as f32 * 48.))
             .child(
                 self.wheel_scroll
                     .scrollable(scroll.clone(), cx.entity_id(), |_| {}),
@@ -409,10 +423,8 @@ impl Editor {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(scroll)
-                    .when(project.styles.len() > if managing { 6 } else { 3 }, |d| {
-                        d.pr(px(12.))
-                    })
-                    .children(project.styles.iter().enumerate().map(|(i, (name, style))| {
+                    .when(styles.len() > visible_rows, |d| d.pr(px(12.)))
+                    .children(styles.into_iter().enumerate().map(|(i, (name, style))| {
                         let active = Some(name) == current.as_ref();
                         let count = counts.get(name).copied().unwrap_or_default();
                         let name = name.clone();
@@ -544,6 +556,29 @@ impl Editor {
         }
         if !project.styles.is_empty() {
             panel = panel.child(list);
+        }
+        if unused > 0 {
+            let expanded = self.cue_tools.show_unused_styles;
+            panel = panel.child(button(
+                "unused-styles",
+                if expanded {
+                    "Hide unused styles".into()
+                } else {
+                    format!("Show unused styles ({unused})")
+                },
+                false,
+                cx.listener(move |editor, _, _, cx| {
+                    editor.cue_tools.show_unused_styles = !expanded;
+                    if expanded {
+                        editor.cue_tools.revealed_style.set(None);
+                    } else {
+                        let used = editor.document.project.styles.len().saturating_sub(unused);
+                        editor.cue_tools.style_scroll.scroll_to_item(used);
+                    }
+                    cx.notify();
+                }),
+                cx,
+            ));
         }
         let mut actions = super::value_field::row().flex_wrap();
         if let Some(name) = current.as_ref()

@@ -33,6 +33,27 @@ pub(super) struct Document {
 }
 
 impl Document {
+    pub(super) fn switch_track(&mut self, mut project: Project, embedded: Option<Embedded>) {
+        project.apply_frame_grid(self.project.frames.clone());
+        *self.project = project;
+        self.path = None;
+        self.embedded = embedded;
+        self.reset_history(true);
+    }
+
+    pub(super) fn new_track(&mut self) {
+        let project = Project {
+            media: self.project.media.clone(),
+            width: self.project.width,
+            height: self.project.height,
+            canvas_from_video: self.project.canvas_from_video,
+            fps: self.project.fps,
+            markers: std::mem::take(&mut self.project.markers),
+            ..Project::default()
+        };
+        self.switch_track(project, None);
+    }
+
     pub(super) fn commit_edit(&mut self) {
         if let Some(slots) = self.project.take_edits() {
             self.history.record_slots(&self.project, slots);
@@ -246,5 +267,50 @@ impl Editor {
         self.graph_range = None;
         self.sync_inspector(self.playback.time, true, window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_subtitle_tracks_keeps_style_and_speaker_names_local() {
+        let mut document = Document::default();
+        let track = |font: &str, extra: &str| {
+            let mut project = Project {
+                media: Some("video.mkv".into()),
+                fps: 25.,
+                ..Project::default()
+            };
+            let id = project.add(0., 1., "Caption");
+            project.cues[0].font = font.to_owned();
+            project.speakers.insert(extra.to_owned());
+            assert!(project.save_style(id, extra, 0.));
+            assert!(project.save_style(id, "Subtitle", 0.));
+            project
+        };
+        let first = track("One", "English");
+        let second = track("Two", "Russian");
+        for (index, expected) in [(3, &first), (5, &second), (3, &first)] {
+            document.switch_track(
+                expected.clone(),
+                Some(Embedded {
+                    path: expected.media.clone().unwrap(),
+                    index,
+                    format: SubtitleFormat::Ass,
+                }),
+            );
+            assert_eq!(document.project.styles, expected.styles);
+            assert_eq!(document.project.speakers, expected.speakers);
+            assert!(!document.subtitles_dirty());
+        }
+        document.new_track();
+        assert!(document.project.styles.is_empty());
+        assert!(document.project.speakers.is_empty());
+        assert!(document.project.cues.is_empty());
+        assert_eq!(document.project.media, first.media);
+        assert_eq!(document.project.fps, first.fps);
+        assert_eq!(document.restore(false), None);
     }
 }

@@ -98,36 +98,17 @@ impl Editor {
                                 project.fit_video_canvas([info.width, info.height]);
                             }
                         }
-                        project.apply_frame_grid(editor.document.project.frames.clone());
-                        project.speakers.extend(
-                            editor
-                                .document
-                                .project
-                                .speaker_names()
-                                .into_iter()
-                                .map(str::to_owned),
-                        );
-                        for (name, style) in &editor.document.project.styles {
-                            project
-                                .styles
-                                .entry(name.clone())
-                                .or_insert_with(|| style.clone());
-                        }
                         editor.discard_current_recovery(cx);
-                        editor.cue_tools.reset(window, cx);
-                        editor.document.path = None;
-                        editor.timeline_y = px(0.0);
-                        *editor.document.project = project;
-                        editor.ass_preview.borrow_mut().reset(window);
-                        editor.cue_list_rows.clear();
-                        editor.document.embedded = Some(Embedded {
-                            path: source,
-                            index: track.index,
-                            format: track.format,
-                        });
-                        editor.document.reset_history(true);
+                        editor.document.switch_track(
+                            project,
+                            Some(Embedded {
+                                path: source,
+                                index: track.index,
+                                format: track.format,
+                            }),
+                        );
+                        editor.reset_track_view(window, cx);
                         editor.playback.clock = None;
-                        editor.deselect(cx);
                         if let Some(id) = editor.document.project.sorted().first().map(|cue| cue.id)
                         {
                             editor.select(id, true, window, cx);
@@ -233,24 +214,21 @@ impl Editor {
     pub(super) fn new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_layer_edit(false, window, cx);
         self.discard_current_recovery(cx);
-        self.document.project.speakers = self
-            .document
-            .project
-            .speaker_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        self.document.project.cues.clear();
-        self.document.project.layers.clear();
-        self.document.project.rendering = Default::default();
-        self.document.path = None;
-        self.document.embedded = None;
+        self.document.new_track();
+        self.reset_track_view(window, cx);
+        self.status("New subtitle track. Add cues, then choose Add current as new track from the Project menu.", cx);
+    }
+
+    fn reset_track_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ass_preview.borrow_mut().reset(window);
+        self.timeline_drag = None;
+        self.timeline_motion = Default::default();
+        self.cue_range = None;
+        self.audio_timeline.cancel_drag();
         self.deselect(cx);
         self.cue_tools.reset(window, cx);
         self.cue_list_rows.clear();
         self.timeline_y = px(0.0);
-        self.document.reset_history(true);
-        self.status("New subtitle track. Add cues, then choose Add current as new track from the Project menu.", cx);
     }
 
     pub(super) fn show_mux_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
