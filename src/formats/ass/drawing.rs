@@ -46,13 +46,8 @@ pub(in crate::formats) fn compile(path: &Geometry, multiplier: f64) -> String {
         text.push(command_token(segment.command));
         for [x, y] in &segment.points {
             let [x, y] = [*x, *y].map(|coordinate| {
-                let scaled = coordinate * multiplier;
-                let whole = scaled.round();
-                if (scaled - whole).abs() < 1e-8 {
-                    whole
-                } else {
-                    scaled
-                }
+                // Keep subpixel precision without emitting floating-point noise.
+                (coordinate * multiplier * 1_000_000.).round() / 1_000_000.
             });
             let _ = write!(text, " {x} {y}");
         }

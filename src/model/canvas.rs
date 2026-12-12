@@ -55,36 +55,77 @@ impl Project {
         let layout = reference.map_or([1.0; 2], ratio);
         let scale = CanvasScale {
             pixels,
+            units: Units::Resize,
             border: if self.rendering.scale_outline_and_shadow.unwrap_or(true) {
                 pixels
             } else {
                 layout
             },
             layout,
-            blur: if reference.is_none() && self.rendering.scale_blur_with_canvas {
+            blur: if reference.is_none() {
                 pixels[1]
             } else {
                 (layout[0] * layout[1]).sqrt()
             },
         };
+        self.apply_scale(scale);
+        [self.width, self.height] = canvas;
+    }
+
+    /// ETHS distances are fractions of the frame. Converting units must never
+    /// turn a uniform stroke into two independent properties or create keys.
+    pub(crate) fn normalize_track(&mut self) {
+        self.convert_track_units(Units::Normalize);
+    }
+
+    pub(crate) fn expand_track(&mut self) {
+        self.convert_track_units(Units::Expand);
+    }
+
+    fn convert_track_units(&mut self, units: Units) {
+        let pixels = self.canvas_size().map(f64::from);
+        let border = if self.rendering.scale_outline_and_shadow == Some(false) {
+            [1.; 2]
+        } else {
+            pixels
+        };
+        self.apply_scale(CanvasScale {
+            pixels,
+            border,
+            layout: [1.; 2],
+            blur: pixels[1],
+            units,
+        });
+    }
+
+    fn apply_scale(&mut self, scale: CanvasScale) {
+        let pixels = scale.pixels;
+        let canvas = self.canvas_size();
         for cue in &mut self.cues {
-            scale.cue(cue);
+            scale.cue(cue, canvas);
         }
         for style in self.styles.values_mut() {
             if let Some([l, r, v]) = &mut style.margins {
-                *l *= pixels[0];
-                *r *= pixels[0];
-                *v *= pixels[1];
+                *l = scale.scaled(*l, pixels[0]);
+                *r = scale.scaled(*r, pixels[0]);
+                *v = scale.scaled(*v, pixels[1]);
             }
             for (&property, value) in &mut style.values {
                 scale.property(property, value, true);
             }
         }
-        [self.width, self.height] = canvas;
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Units {
+    Resize,
+    Normalize,
+    Expand,
+}
+
 struct CanvasScale {
+    units: Units,
     pixels: [f64; 2],
     border: [f64; 2],
     layout: [f64; 2],
@@ -92,6 +133,19 @@ struct CanvasScale {
 }
 
 impl CanvasScale {
+    fn scaled(&self, n: f64, factor: f64) -> f64 {
+        if self.units == Units::Normalize {
+            n / factor
+        } else {
+            n * factor
+        }
+    }
+
+    fn track(&self, track: &mut Track, property: Property, text: bool) {
+        let factor = self.factor(property, text);
+        track.map_scalar(|n| self.scaled(n, factor));
+    }
+
     fn factor(&self, property: Property, text: bool) -> f64 {
         use Property::*;
         let aspect = if text {
@@ -112,22 +166,33 @@ impl CanvasScale {
 
     fn property(&self, property: Property, value: &mut Value, text: bool) {
         if let Value::Scalar(value) = value {
-            *value *= self.factor(property, text);
+            *value = self.scaled(*value, self.factor(property, text));
         }
     }
 
     fn point(&self, [x, y]: [f64; 2]) -> [f64; 2] {
-        [x * self.pixels[0], y * self.pixels[1]]
+        [
+            self.scaled(x, self.pixels[0]),
+            self.scaled(y, self.pixels[1]),
+        ]
     }
 
-    fn cue(&self, cue: &mut Cue) {
+    fn cue(&self, cue: &mut Cue, canvas: [u32; 2]) {
+        let materialize_defaults = match self.units {
+            Units::Resize => true,
+            Units::Normalize => canvas != DEFAULT_CANVAS,
+            Units::Expand => false,
+        };
         let text = cue.shape.is_none();
-        if self.border[0] != self.border[1] && !cue.tracks.contains_key(&Property::OutlineX) {
+        if self.units == Units::Resize
+            && self.border[0] != self.border[1]
+            && !cue.tracks.contains_key(&Property::OutlineX)
+        {
             let outline = cue.track_mut(Property::Outline).clone();
             cue.tracks.insert(Property::OutlineX, outline);
         }
         for property in [Property::Size, Property::Outline] {
-            if self.factor(property, text) != 1.0 {
+            if materialize_defaults && self.factor(property, text) != 1.0 {
                 cue.track_mut(property);
             }
         }
@@ -135,12 +200,12 @@ impl CanvasScale {
             cue.track_mut(Property::ScaleX);
         }
         for (&property, track) in &mut cue.tracks {
-            track.scale(self.factor(property, text));
+            self.track(track, property, text);
         }
         if let Some([left, right, vertical]) = &mut cue.layout.margins {
-            *left *= self.pixels[0];
-            *right *= self.pixels[0];
-            *vertical *= self.pixels[1];
+            *left = self.scaled(*left, self.pixels[0]);
+            *right = self.scaled(*right, self.pixels[0]);
+            *vertical = self.scaled(*vertical, self.pixels[1]);
         }
         if let Some(shape) = &mut cue.shape {
             self.shape(shape, 1.0);
@@ -158,7 +223,7 @@ impl CanvasScale {
     }
 
     fn shape(&self, shape: &mut Shape, horizontal: f64) {
-        shape.baseline *= self.pixels[1];
+        shape.baseline = self.scaled(shape.baseline, self.pixels[1]);
         self.animated_path(&mut shape.geometry, horizontal);
     }
 
@@ -174,7 +239,9 @@ impl CanvasScale {
         for index in (0..changes.len()).rev() {
             match &mut changes[index] {
                 Change::Property { property, value }
-                    if *property == Property::Outline && self.border[0] != self.border[1] =>
+                    if *property == Property::Outline
+                        && self.units == Units::Resize
+                        && self.border[0] != self.border[1] =>
                 {
                     let mut horizontal = *value;
                     self.property(Property::OutlineX, &mut horizontal, text);
@@ -190,7 +257,7 @@ impl CanvasScale {
                 }
                 Change::Property { property, value } => self.property(*property, value, text),
                 Change::Origin(point) => *point = self.point(*point),
-                Change::Animated { property, track } => track.scale(self.factor(*property, text)),
+                Change::Animated { property, track } => self.track(track, *property, text),
                 Change::RectangleClip {
                     bounds: [left, top, right, bottom],
                     ..
@@ -200,7 +267,7 @@ impl CanvasScale {
                 }
                 Change::Mask(mask) => {
                     self.animated_path(&mut mask.geometry, 1.0);
-                    mask.feather *= self.pixels[1];
+                    mask.feather = self.scaled(mask.feather, self.pixels[1]);
                 }
                 Change::Graphic(shape) => {
                     self.shape(shape, 1.0 / self.factor(Property::ScaleX, text))
@@ -213,19 +280,20 @@ impl CanvasScale {
 
 impl Track {
     pub(super) fn scale(&mut self, factor: f64) {
-        if factor == 1.0 {
-            return;
-        }
+        self.map_scalar(|n| n * factor);
+    }
+
+    fn map_scalar(&mut self, map: impl Fn(f64) -> f64) {
         let scale = |value: &mut Value| {
             if let Value::Scalar(value) = value {
-                *value *= factor;
+                *value = map(*value);
             }
         };
         scale(&mut self.value);
         for key in &mut self.keys {
             scale(&mut key.value);
             if let Some(tangents) = &mut key.curve.tangents {
-                *tangents = tangents.map(|value| value * factor);
+                *tangents = tangents.map(&map);
             }
         }
     }

@@ -17,7 +17,6 @@ const VERSION: u16 = 1;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Subtitles {
-    canvas: [u32; 2],
     cues: Vec<StoredCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layers: BTreeMap<i32, String>,
@@ -33,12 +32,8 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
     let (project, warnings) = super::native::project(project);
     project.validate()?;
     let mut project = project.into_owned();
-    if project.canvas_from_video {
-        project.resize_canvas(crate::model::DEFAULT_CANVAS);
-    }
-    let canvas = project.canvas_size();
+    project.normalize_track();
     let subtitles = Subtitles {
-        canvas,
         cues: project
             .cues
             .into_iter()
@@ -56,6 +51,10 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
+    read_at(bytes, crate::model::DEFAULT_CANVAS)
+}
+
+pub(super) fn read_at(bytes: &[u8], [width, height]: [u32; 2]) -> Result<Project> {
     let payload = bytes
         .strip_prefix(MAGIC)
         .context("Invalid ETHS signature")?;
@@ -67,9 +66,9 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
     let subtitles: Subtitles =
         ciborium::from_reader(&mut payload).context("Decode Etherisub subtitles")?;
     ensure!(payload.is_empty(), "Trailing data in ETHS file");
-    let project = Project {
-        width: subtitles.canvas[0],
-        height: subtitles.canvas[1],
+    let mut project = Project {
+        width,
+        height,
         cues: subtitles
             .cues
             .into_iter()
@@ -81,6 +80,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         rendering: subtitles.rendering,
         ..Project::default()
     };
+    project.expand_track();
     project.validate()?;
     Ok(project)
 }
@@ -121,11 +121,11 @@ mod tests {
             payload.cues[0].tracks[&Property::X].keys[0].value,
             Value::Scalar(0.2)
         );
-        close(payload.cues[0].tracks[&Property::Size].value.scalar(), 24.0);
-        close(payload.cues[0].tracks[&Property::Blur].value.scalar(), 4.8);
+        close(payload.cues[0].tracks[&Property::Size].value.scalar(), 0.05);
+        close(payload.cues[0].tracks[&Property::Blur].value.scalar(), 0.01);
         let mut reopened = read(&bytes).unwrap();
         assert!(reopened.media.is_none());
-        assert_eq!(reopened.canvas_size(), project.canvas_size());
+        assert_eq!(reopened.canvas_size(), crate::model::DEFAULT_CANVAS);
         assert_eq!(reopened.rendering, project.rendering);
         assert_eq!(reopened.fps, Project::default().fps);
         reopened.fit_video_canvas([1440, 960]);
@@ -139,7 +139,7 @@ mod tests {
             )
         );
         close(cue.sample(Property::Size, cue.start), 48.0);
-        close(cue.sample(Property::Blur, cue.start), 4.8);
+        close(cue.sample(Property::Blur, cue.start), 9.6);
         let track = &cue.tracks[&Property::X];
         assert_eq!(track.keys[1].at, 2.0);
         close(track.keys[1].value.scalar(), 0.9);
@@ -255,6 +255,61 @@ mod tests {
                 "visual change at {time}"
             );
         }
+    }
+
+    #[test]
+    fn one_track_scales_motion_typography_and_geometry_to_each_frame() -> Result<()> {
+        use crate::model::{
+            formatting::{Change, FormatChange},
+            vector::{Geometry, Mask},
+        };
+        let mut project = Project::default();
+        project.add(0., 2., "Title");
+        let cue = &mut project.cues[0];
+        cue.layout.margins = Some([48., 96., 54.]);
+        cue.set_value(Property::Outline, 0., 3.);
+        cue.set_value(Property::Blur, 0., 6.);
+        cue.set_value(Property::ShadowX, 0., 12.);
+        let track = cue.track_mut(Property::Size);
+        track.set_key(0., Value::Scalar(54.));
+        track.set_key(2., Value::Scalar(108.));
+        track.keys[0].curve.tangents = Some([27., -27.]);
+        let path = |x| Geometry::polygon(&[[x, 270.], [1440., 270.], [1440., 810.]]);
+        let mut mask = Mask::new(path(480.).into(), false);
+        mask.add_key(0.);
+        mask.edit_path(1., path(960.));
+        cue.layout.formatting.push(FormatChange {
+            character: 0,
+            changes: vec![Change::Mask(mask)],
+        });
+        let mut bytes = Vec::new();
+        write(&project, &mut bytes)?;
+        assert!(!bytes.windows(6).any(|s| s == b"canvas"));
+        for [width, height] in [[1280, 720], [1920, 1080], [3840, 2160], [1080, 1920]] {
+            let mut playback = read(&bytes)?;
+            playback.fit_video_canvas([width, height]);
+            let (w, h) = (f64::from(width), f64::from(height));
+            let cue = &playback.cues[0];
+            close(cue.sample(Property::Size, 0.), h * 0.05);
+            close(cue.sample(Property::Outline, 0.), h / 360.);
+            close(cue.sample(Property::ShadowX, 0.), w / 160.);
+            close(cue.sample(Property::Blur, 0.), h / 180.);
+            close(
+                cue.tracks[&Property::Size].keys[0].curve.tangents.unwrap()[0],
+                h * 0.025,
+            );
+            let [l, r, v] = cue.layout.margins.unwrap();
+            close(l, w * 0.025);
+            close(r, w * 0.05);
+            close(v, h * 0.05);
+            let mask = cue.masks().next().unwrap();
+            for (i, x) in [0.25, 0.5].into_iter().enumerate() {
+                let [left, top] = mask.keys[i].path.points().next().unwrap();
+                close(left, w * x);
+                close(top, h * 0.25);
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -329,8 +329,6 @@ pub struct RenderSettings {
     pub wrapping: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale_outline_and_shadow: Option<bool>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub scale_blur_with_canvas: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fonts: Arc<Vec<FontResource>>,
 }

@@ -19,6 +19,8 @@ struct ProjectFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     playhead: Option<f64>,
     fps: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canvas: Option<[u32; 2]>,
 }
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
@@ -29,6 +31,9 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
         media: project.media.clone(),
         playhead: project.playhead,
         fps: project.fps,
+        canvas: (!project.canvas_from_video
+            && project.canvas_size() != crate::model::DEFAULT_CANVAS)
+            .then(|| project.canvas_size()),
     };
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
@@ -51,7 +56,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
     let file: ProjectFile =
         ciborium::from_reader(&mut payload).context("Decode Etherisub project")?;
     ensure!(payload.is_empty(), "Trailing data in Etherisub project");
-    let mut project = super::eths::read(&file.subtitles).context("Decode project subtitles")?;
+    let mut project = super::eths::read_at(
+        &file.subtitles,
+        file.canvas.unwrap_or(crate::model::DEFAULT_CANVAS),
+    )
+    .context("Decode project subtitles")?;
     project.media = file.media;
     project.playhead = file.playhead;
     project.fps = file.fps;
@@ -91,7 +100,7 @@ mod tests {
         assert_eq!(&file.subtitles[..], standalone);
         let mut track = super::super::eths::read(&file.subtitles)?;
         assert_eq!(track.rendering, project.rendering);
-        assert_eq!(track.canvas_size(), project.canvas_size());
+        assert_eq!(track.canvas_size(), crate::model::DEFAULT_CANVAS);
         assert!(track.media.is_none() && track.playhead.is_none());
         assert_eq!(track.fps, Project::default().fps);
         track.fit_video_canvas([1280, 720]);

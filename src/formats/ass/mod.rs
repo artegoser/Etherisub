@@ -734,7 +734,7 @@ pub(super) fn encode_mapped(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}",
         project.width, project.height,
     )?;
-    write_render_settings(out, project)?;
+    write_render_settings(out, project, preview)?;
     let fallback_styles = ["Default", "Box"].map(|name| {
         if !project.styles.contains_key(name) {
             return name.to_owned();
@@ -772,15 +772,15 @@ pub(super) fn encode_mapped(
     Ok(warnings)
 }
 
-fn write_render_settings(out: &mut impl Write, project: &Project) -> Result<()> {
+fn write_render_settings(out: &mut impl Write, project: &Project, preview: bool) -> Result<()> {
     use ColorMatrix::*;
     let render = &project.rendering;
     if !render.title.is_empty() {
         writeln!(out, "Title: {}", render.title.replace(['\n', '\r'], ""))?;
     }
-    let reference = render.reference_size.or_else(|| {
-        (project.canvas_from_video || render.scale_blur_with_canvas).then(|| project.canvas_size())
-    });
+    let reference = render
+        .reference_size
+        .or_else(|| (!preview || project.canvas_from_video).then(|| project.canvas_size()));
     if let Some([width, height]) = reference {
         writeln!(out, "LayoutResX: {width}\nLayoutResY: {height}")?;
     }
