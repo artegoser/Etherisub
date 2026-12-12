@@ -551,7 +551,12 @@ impl<'a> Controls<'a> {
                     {
                         return false;
                     }
-                    track.keys[index].at = time;
+                    let old = track.keys[index].clone();
+                    track.keys[index].retime(time);
+                    if !crate::model::channels::valid(&track.keys, 3) {
+                        track.keys[index] = old;
+                        return false;
+                    }
                     true
                 },
             ));

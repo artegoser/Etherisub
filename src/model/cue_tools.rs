@@ -1,3 +1,4 @@
+use super::channels::Composite;
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
@@ -324,6 +325,7 @@ pub(super) fn line_appearance(cue: &Cue, offset: f64) -> Vec<Change> {
             {
                 let mut track = track.clone();
                 for key in &mut track.keys {
+                    key.shift_components(offset);
                     key.at += offset;
                 }
                 if matches!(
@@ -359,6 +361,7 @@ pub(super) fn line_appearance(cue: &Cue, offset: f64) -> Vec<Change> {
                 let mut track = track.clone();
                 track.scale(value.scalar());
                 for key in &mut track.keys {
+                    key.shift_components(offset);
                     key.at += offset;
                 }
                 *change = Change::Animated {
@@ -397,7 +400,7 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
         Animated { property, track } if is_line_property(*property) => {
             let mut track = track.clone();
             for key in &mut track.keys {
-                key.at += offset;
+                key.shift_components(offset); key.at += offset;
             }
             vec![Animated {
                 property: *property,
@@ -406,7 +409,7 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
         }
         Graphic(shape) => {
             let mut shape = shape.clone();
-            for key in std::sync::Arc::make_mut(&mut shape.keys) { key.at += offset; }
+            for key in std::sync::Arc::make_mut(&mut shape.keys) { key.shift_components(offset); key.at += offset; }
             vec![Graphic(shape)]
         }
         Highlight { mode, start, end } => vec![Highlight {
@@ -422,6 +425,14 @@ fn merge_text_change(change: &Change, appearance: &[Change], offset: f64) -> Vec
 }
 
 pub(crate) fn split_track(track: &Track, at: f64, property: Property) -> Result<(Track, Track)> {
+    let mut common;
+    let track = if track.has_channels() {
+        common = track.clone();
+        common.synchronize_channels(at);
+        &common
+    } else {
+        track
+    };
     let index = track.keys.partition_point(|key| key.at < at);
     let mut left = track.clone();
     let mut right = track.clone();
@@ -438,6 +449,7 @@ pub(crate) fn split_track(track: &Track, at: f64, property: Property) -> Result<
             );
             a.curve = before;
             left.keys.push(Keyframe {
+                channels: vec![],
                 at,
                 value,
                 curve: Bezier::default(),
@@ -445,6 +457,7 @@ pub(crate) fn split_track(track: &Track, at: f64, property: Property) -> Result<
             right.keys.insert(
                 0,
                 Keyframe {
+                    channels: vec![],
                     at,
                     value,
                     curve: after,
@@ -456,6 +469,7 @@ pub(crate) fn split_track(track: &Track, at: f64, property: Property) -> Result<
         (None, None) => {}
     }
     for key in &mut right.keys {
+        key.shift_components(-at);
         key.at -= at;
     }
     Ok((left, right))
@@ -466,6 +480,10 @@ impl Track {
     pub(crate) fn insert_sample(&mut self, time: f64) -> usize {
         if let Some(i) = self.key_at(time) {
             return i;
+        }
+        if self.has_channels() {
+            self.synchronize_channels(time);
+            return self.key_at(time).unwrap();
         }
         let index = self.keys.partition_point(|k| k.at < time);
         if index == 0 || index == self.keys.len() {
@@ -479,6 +497,7 @@ impl Track {
         self.keys.insert(
             index,
             Keyframe {
+                channels: vec![],
                 at: time,
                 value,
                 curve: after,

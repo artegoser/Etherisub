@@ -343,6 +343,38 @@ mod tests {
     }
 
     #[test]
+    fn separate_color_timings_survive_storage_split_and_export() -> Result<()> {
+        use crate::model::{Value, channels::Composite};
+        let mut p = Project::default();
+        p.add(0., 2., "RGB");
+        let colour = Property::FillColor;
+        let t = p.cues[0].track_mut(colour);
+        t.set_key(0., Value::Rgb([0.; 3]));
+        t.set_key(2., Value::Rgb([200.; 3]));
+        t.keys[1].set_channel(1, 1., Default::default());
+        let mut bytes = Vec::new();
+        write(&p, &mut bytes)?;
+        let q = read(&bytes)?;
+        let t = &q.cues[0].tracks[&colour];
+        assert_eq!(t.sample(1.).rgb(), [100, 200, 100]);
+        let (left, right) = crate::model::cue_tools::split_track(t, 0.5, colour)?;
+        for i in 0..=20 {
+            let at = i as f64 / 10.;
+            let actual = if at < 0.5 {
+                left.sample(at)
+            } else {
+                right.sample(at - 0.5)
+            };
+            assert_eq!(t.sample(at).rgb(), actual.rgb());
+        }
+        let mut ass = Vec::new();
+        let warnings = crate::formats::encode(&q, crate::formats::Format::Ass, &mut ass)?;
+        assert!(!warnings.iter().any(|w| w.contains("sampled")));
+        assert_eq!(std::str::from_utf8(&ass)?.matches("Dialogue:").count(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn valid_pixel_values_can_exceed_editor_ranges_after_conversion() -> Result<()> {
         for (size, property, value) in [
             ([1280, 720], Property::Blur, 150.),

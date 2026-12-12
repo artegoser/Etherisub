@@ -5,6 +5,7 @@ use super::{
     selector::{Choice, Selector},
     timeline::Channel,
 };
+use crate::model::channels::Composite;
 use crate::model::{
     Bezier, Cue, Keyframe, Property, Track,
     formatting::Change,
@@ -73,6 +74,8 @@ impl CopiedKey {
                 };
                 let i = track.set_key(at, key.value);
                 track.keys[i].curve = key.curve;
+                track.keys[i].channels.clone_from(&key.channels);
+                track.keys[i].shift_components(at - key.at);
             }
             Self::Path(key) => {
                 let path = match target {
@@ -89,6 +92,8 @@ impl CopiedKey {
                 let dest = &mut Arc::make_mut(&mut path.keys)[index];
                 dest.path = key.path.clone();
                 dest.curve = key.curve;
+                dest.channels.clone_from(&key.channels);
+                dest.shift_components(at - key.at);
             }
         }
         true
@@ -117,7 +122,30 @@ fn reverse_curve(c: Bezier) -> Bezier {
     }
 }
 
-fn retime<T>(
+fn retime<T: Composite>(
+    keys: &mut [T],
+    action: Action,
+    duration: f64,
+    at: f64,
+    fields: impl Fn(&mut T) -> (&mut f64, &mut Bezier),
+) -> bool {
+    let mut sequences = crate::model::channels::sequences(keys);
+    if !sequences
+        .iter_mut()
+        .all(|(_, keys)| retime_sequence(keys, action, duration, at, |k| (&mut k.0, &mut k.1)))
+        || !retime_sequence(keys, action, duration, at, fields)
+    {
+        return false;
+    }
+    for (id, seq) in sequences {
+        for (k, (at, curve)) in keys.iter_mut().zip(seq) {
+            k.set_channel(id, at, curve);
+        }
+    }
+    true
+}
+
+fn retime_sequence<T>(
     keys: &mut [T],
     action: Action,
     duration: f64,
@@ -420,13 +448,18 @@ impl Editor {
                             return;
                         }
                         Action::Interpolate(i) => {
+                            let channel = editor.graph_channel.color();
                             if let Some(key) = editor
                                 .cue_mut()
                                 .filter(|cue| cue.id == id)
                                 .and_then(|cue| cue.tracks.get_mut(&property))
                                 .and_then(|track| track.keys.get_mut(segment?))
                             {
-                                key.curve = presets[i].1;
+                                if property.is_color() {
+                                    key.set_channel(channel, key.channel(channel).0, presets[i].1);
+                                } else {
+                                    key.curve = presets[i].1;
+                                }
                                 editor.note_change(cx);
                                 editor.sync_inspector(editor.playback.time, false, window, cx);
                             }
@@ -503,7 +536,12 @@ impl Editor {
                 "Interpolation",
                 segment
                     .map(|index| {
-                        let current = cue.tracks[&property].keys[index].curve;
+                        let key = &cue.tracks[&property].keys[index];
+                        let current = if property.is_color() {
+                            key.channel(self.graph_channel.color()).1
+                        } else {
+                            key.curve
+                        };
                         presets
                             .iter()
                             .enumerate()

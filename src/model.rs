@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod canvas;
+pub(crate) mod channels;
 pub(crate) mod cue_search;
 pub(crate) mod cue_tools;
 pub(crate) mod document;
@@ -460,6 +461,8 @@ impl Bezier {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<channels::Component>,
     pub at: f64,
     pub value: Value,
     #[serde(default, skip_serializing_if = "Bezier::is_linear_default")]
@@ -473,8 +476,19 @@ pub struct Track {
     pub keys: Vec<Keyframe>,
 }
 
+impl Keyframe {
+    pub(crate) fn retime(&mut self, at: f64) {
+        let delta = at - self.at;
+        channels::Composite::shift_components(self, delta);
+        self.at = at;
+    }
+}
+
 impl Track {
     pub fn sample(&self, at: f64) -> Value {
+        if matches!(self.value, Value::Rgb(_)) && self.has_channels() {
+            return channels::rgb(&self.keys, at);
+        }
         let after = self.keys.partition_point(|key| key.at <= at);
         match (
             after.checked_sub(1).and_then(|i| self.keys.get(i)),
@@ -533,7 +547,24 @@ impl Track {
         }
     }
 
+    pub(crate) fn has_channels(&self) -> bool {
+        self.keys.iter().any(|k| !k.channels.is_empty())
+    }
+
+    pub(crate) fn synchronize_channels(&mut self, at: f64) {
+        self.keys = channels::common_keys(&self.keys, at, |at, curve| Keyframe {
+            at,
+            value: self.sample(at),
+            curve,
+            channels: vec![],
+        });
+        self.value = self.keys[0].value;
+    }
+
     pub fn set_key(&mut self, at: f64, value: Value) -> usize {
+        if matches!(value, Value::Rgb(_)) && self.key_at(at).is_none() && self.has_channels() {
+            self.synchronize_channels(at);
+        }
         if let Some(index) = self.key_at(at) {
             self.set_key_value(index, value);
             return index;
@@ -545,6 +576,7 @@ impl Track {
         self.keys.insert(
             index,
             Keyframe {
+                channels: vec![],
                 at,
                 value,
                 curve: Bezier::default(),
@@ -1218,6 +1250,11 @@ impl Project {
                 property.valid(track.value)
                     && (!track.keys.is_empty() || property.in_bounds(track.value)),
                 "Invalid track value for cue {}",
+                cue.id
+            );
+            ensure!(
+                channels::valid(&track.keys, if property.is_color() { 3 } else { 0 }),
+                "Invalid component timing for cue {}",
                 cue.id
             );
             let mut previous = -1.0;

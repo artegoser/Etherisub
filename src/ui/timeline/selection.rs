@@ -221,7 +221,7 @@ fn shift_keys(project: &Project, cue: &Cue, keys: &BTreeSet<KeyId>, delta: f64) 
         }
         let at = at.clamp(0., cue.end - cue.start);
         if let Some(property) = id.property {
-            edited.tracks.get_mut(&property)?.keys[id.index].at = at;
+            edited.tracks.get_mut(&property)?.keys[id.index].retime(at);
         } else {
             edited.shape.as_mut()?.retime_key(id.index, at);
         }
@@ -290,7 +290,7 @@ fn key_move(
     for &id in keys {
         let moved = timing.seconds(timing.units(cue.start + id.at(cue)?) + delta) - cue.start;
         if let Some(property) = id.property {
-            edited.tracks.get_mut(&property)?.keys[id.index].at = moved;
+            edited.tracks.get_mut(&property)?.keys[id.index].retime(moved);
         } else {
             edited.shape.as_mut()?.retime_key(id.index, moved);
         }

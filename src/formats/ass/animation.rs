@@ -177,10 +177,10 @@ fn millis(time: f64) -> u64 {
 }
 
 pub(super) fn inline_supported(track: &Track) -> bool {
-    track
-        .keys
-        .windows(2)
-        .all(|pair| power(&pair[0], &pair[1]).is_some() && interval(&pair[0], &pair[1]).is_some())
+    !track.has_channels()
+        && track.keys.windows(2).all(|pair| {
+            power(&pair[0], &pair[1]).is_some() && interval(&pair[0], &pair[1]).is_some()
+        })
 }
 
 pub(super) fn write_inline(property: Property, track: &Track, out: &mut String) {
@@ -213,6 +213,19 @@ fn redundant(a: &Keyframe, b: &Keyframe, c: &Keyframe) -> bool {
 }
 
 fn simplify(track: &mut Track) {
+    if track.has_channels() {
+        // Linear channel ramps share the union of their authored times.
+        // Complex per-channel easing still needs frame sampling.
+        if !track.keys.iter().all(|k| {
+            k.curve.is_linear_default() && k.channels.iter().all(|c| c.curve.is_linear_default())
+        }) {
+            return;
+        }
+        track.synchronize_channels(track.keys[0].at);
+        if track.has_channels() {
+            return;
+        }
+    }
     let mut keys: Vec<Keyframe> = Vec::with_capacity(track.keys.len());
     for key in track.keys.drain(..) {
         while let [.., a, b] = keys.as_slice()
@@ -228,10 +241,11 @@ fn simplify(track: &mut Track) {
 
 pub(super) fn simplified(cue: &Cue) -> Option<Cue> {
     let reducible = |track: &Track| {
-        track
-            .keys
-            .windows(3)
-            .any(|k| redundant(&k[0], &k[1], &k[2]))
+        track.has_channels()
+            || track
+                .keys
+                .windows(3)
+                .any(|k| redundant(&k[0], &k[1], &k[2]))
     };
     if cue.ass_event.is_some()
         || !(cue.tracks.values().any(reducible)
@@ -245,7 +259,11 @@ pub(super) fn simplified(cue: &Cue) -> Option<Cue> {
         return None;
     }
     let mut result = cue.clone();
-    for track in result.tracks.values_mut().filter(|t| t.keys.len() > 2) {
+    for track in result
+        .tracks
+        .values_mut()
+        .filter(|t| t.keys.len() > 2 || t.has_channels())
+    {
         simplify(track);
     }
     for change in result
@@ -263,7 +281,8 @@ pub(super) fn simplified(cue: &Cue) -> Option<Cue> {
 
 pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     use Property::*;
-    if cue.ass_event.is_some()
+    if cue.tracks.values().any(Track::has_channels)
+        || cue.ass_event.is_some()
         || !cue.layout.ass_overrides.is_empty()
         || cue
             .tracks
@@ -414,7 +433,8 @@ pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
 /// Cut only at changes of motion or rectangular clipping. Other linear
 /// tracks keep their own interior keys, rebased to the new event clock.
 pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
-    if cue.ass_event.is_some()
+    if cue.tracks.values().any(Track::has_channels)
+        || cue.ass_event.is_some()
         || !cue.layout.ass_overrides.is_empty()
         || cue
             .tracks
@@ -427,10 +447,13 @@ pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
             .iter()
             .flat_map(|b| &b.changes)
             .any(|c| match c {
-                Change::Animated { track, .. } => track
-                    .keys
-                    .windows(2)
-                    .any(|p| power(&p[0], &p[1]) != Some(1)),
+                Change::Animated { track, .. } => {
+                    track.has_channels()
+                        || track
+                            .keys
+                            .windows(2)
+                            .any(|p| power(&p[0], &p[1]) != Some(1))
+                }
                 Change::Highlight { .. } | Change::ResetStyle(_) => true,
                 _ => false,
             })

@@ -134,7 +134,35 @@ impl FrameGrid {
     }
 }
 
-fn align_keys<K>(
+fn align_keys<K: super::channels::Composite>(
+    keys: &mut [K],
+    time: impl Fn(&mut K) -> &mut f64,
+    old_duration: f64,
+    first: u64,
+    last: u64,
+    frame: impl Fn(f64) -> u64,
+    offset: impl Fn(u64) -> f64,
+) -> Option<bool> {
+    let mut sequences = super::channels::sequences(keys);
+    let mut changed = align_sequence(keys, time, old_duration, first, last, &frame, &offset)?;
+    for (id, seq) in &mut sequences {
+        changed |= align_sequence(
+            seq,
+            |k| &mut k.0,
+            old_duration,
+            first,
+            last,
+            &frame,
+            &offset,
+        )?;
+        for (k, &(at, curve)) in keys.iter_mut().zip(seq.iter()) {
+            k.set_channel(*id, at, curve);
+        }
+    }
+    Some(changed)
+}
+
+fn align_sequence<K>(
     keys: &mut [K],
     time: impl Fn(&mut K) -> &mut f64,
     old_duration: f64,

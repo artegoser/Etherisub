@@ -211,6 +211,8 @@ impl From<Geometry> for AnimatedPath {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathKeyframe {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<super::channels::Component>,
     pub at: f64,
     pub path: Geometry,
     #[serde(default, skip_serializing_if = "super::Bezier::is_linear_default")]
@@ -359,6 +361,19 @@ impl AnimatedPath {
             }
             _ => {}
         }
+        for key in Arc::make_mut(&mut self.keys) {
+            key.channels.retain_mut(|c| {
+                let point = c.index / 2;
+                match edit {
+                    PolygonEdit::Remove(i) if point == i => return false,
+                    PolygonEdit::Remove(i) if point > i => c.index -= 2,
+                    PolygonEdit::Insert { edge, .. } if point > edge => c.index += 2,
+                    PolygonEdit::Curves => c.index = point * 6 + c.index % 2,
+                    _ => {}
+                }
+                true
+            });
+        }
         for path in std::iter::once(&mut self.path).chain(
             Arc::make_mut(&mut self.keys)
                 .iter_mut()
@@ -400,6 +415,7 @@ impl AnimatedPath {
 
     pub fn valid(&self) -> bool {
         self.path.valid()
+            && super::channels::valid(&self.keys, self.path.points().count() * 2)
             && self.keys.windows(2).all(|keys| keys[0].at < keys[1].at)
             && self.keys.iter().all(|key| {
                 key.at.is_finite()
@@ -412,6 +428,21 @@ impl AnimatedPath {
     }
 
     pub fn path_at(&self, time: f64) -> Cow<'_, Geometry> {
+        if self.keys.iter().any(|k| !k.channels.is_empty()) {
+            let mut path = self.path.clone();
+            let mut index = 0;
+            for (segment, s) in path.0.iter_mut().enumerate() {
+                for (vertex, p) in s.points.iter_mut().enumerate() {
+                    for (axis, value) in p.iter_mut().enumerate() {
+                        *value = super::channels::sample(&self.keys, index, time, |k| {
+                            k.path.0[segment].points[vertex][axis]
+                        });
+                        index += 1;
+                    }
+                }
+            }
+            return Cow::Owned(path);
+        }
         let next = self.keys.partition_point(|key| key.at <= time);
         match (
             next.checked_sub(1).map(|i| &self.keys[i]),
@@ -440,6 +471,19 @@ impl AnimatedPath {
 
     pub fn add_key(&mut self, time: f64) {
         if self.key_at(time).is_none() {
+            if self.keys.iter().any(|k| !k.channels.is_empty()) {
+                self.keys = Arc::new(super::channels::common_keys(
+                    &self.keys,
+                    time,
+                    |at, curve| PathKeyframe {
+                        at,
+                        curve,
+                        path: self.path_at(at).into_owned(),
+                        channels: vec![],
+                    },
+                ));
+                return;
+            }
             let path = self.path_at(time).into_owned();
             let index = self.keys.partition_point(|k| k.at < time);
             let curves = index.checked_sub(1).and_then(|i| {
@@ -469,6 +513,9 @@ impl AnimatedPath {
         if right {
             keys.drain(..index);
             for key in keys.iter_mut() {
+                for c in &mut key.channels {
+                    c.at = (c.at - time).max(0.);
+                }
                 key.at = (key.at - time).max(0.);
             }
             keys[0].at = 0.;
@@ -487,6 +534,7 @@ impl AnimatedPath {
         Arc::make_mut(&mut self.keys).insert(
             index,
             PathKeyframe {
+                channels: vec![],
                 at: time,
                 path,
                 curve: Default::default(),
@@ -502,7 +550,9 @@ impl AnimatedPath {
     }
 
     pub fn retime_key(&mut self, index: usize, time: f64) {
-        Arc::make_mut(&mut self.keys)[index].at = time;
+        let key = &mut Arc::make_mut(&mut self.keys)[index];
+        super::channels::Composite::shift_components(key, time - key.at);
+        key.at = time;
     }
 
     pub fn edit_path(&mut self, time: f64, path: Geometry) {

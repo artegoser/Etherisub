@@ -1359,7 +1359,9 @@ pub(super) fn sampling_reason(cue: &Cue) -> String {
         if track.keys.len() < 2 {
             continue;
         }
-        let why = if property == Property::Feather {
+        let why = if track.has_channels() {
+            "independent channel timing"
+        } else if property == Property::Feather {
             "animated feather"
         } else if track.keys.iter().any(|k| k.curve.hold) {
             "hold interpolation"

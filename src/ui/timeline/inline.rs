@@ -215,10 +215,11 @@ impl Editor {
                     let Some(change) = list.get_mut(j) else {
                         return;
                     };
+                    let original = change.clone();
                     for &key in &keys {
                         let at = lane.times[key] + delta;
                         match change {
-                            Change::Animated { track, .. } => track.keys[key].at = at,
+                            Change::Animated { track, .. } => track.keys[key].retime(at),
                             _ => {
                                 let Some(path) = change.path_mut() else {
                                     return;
@@ -226,6 +227,16 @@ impl Editor {
                                 path.retime_key(key, at);
                             }
                         }
+                    }
+                    let valid = match change {
+                        Change::Animated { track, .. } => {
+                            crate::model::channels::valid(&track.keys, 3)
+                        }
+                        _ => change.path_mut().is_some_and(|p| p.valid()),
+                    };
+                    if !valid {
+                        *change = original;
+                        return;
                     }
                     editor.note_change(cx);
                     editor.seek(time, window, cx);

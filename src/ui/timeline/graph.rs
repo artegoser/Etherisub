@@ -1,3 +1,4 @@
+use crate::model::channels::Composite;
 use std::{borrow::Cow, collections::BTreeSet, sync::Arc};
 
 use gpui::*;
@@ -22,7 +23,14 @@ pub(in crate::ui) enum Channel {
 }
 
 impl Channel {
-    fn color(self) -> usize {
+    fn axis(self) -> Option<usize> {
+        if let Self::Point(i, a) = self {
+            Some(i * 2 + a)
+        } else {
+            None
+        }
+    }
+    pub(in crate::ui) fn color(self) -> usize {
         if let Self::Color(i) = self { i } else { 0 }
     }
     fn value(self, value: Value) -> f64 {
@@ -204,16 +212,29 @@ impl Editable<'_> {
     pub(super) fn move_key(self, index: usize, time: f64, value: f64, channel: Channel) {
         match self {
             Self::Values(p, track) => {
-                track.keys[index].at = time;
                 if let Value::Rgb(mut rgb) = track.keys[index].value {
+                    let key = &mut track.keys[index];
+                    let (_, curve) = key.channel(channel.color());
+                    key.set_channel(channel.color(), time, curve);
                     rgb[channel.color()] = value.clamp(0., 255.);
                     track.set_key_value(index, Value::Rgb(rgb));
                 } else {
+                    track.keys[index].at = time;
                     track.set_key_value(index, Value::Scalar(p.clamp(value)));
                 }
             }
             Self::Geometry(path) => {
-                path.retime_key(index, time);
+                if let Some(axis) = channel.axis() {
+                    let key = &mut Arc::make_mut(&mut path.keys)[index];
+                    let (_, curve) = key.channel(axis);
+                    key.set_channel(axis, time, curve);
+                } else {
+                    let old = path.keys[index].clone();
+                    path.retime_key(index, time);
+                    if !path.valid() {
+                        Arc::make_mut(&mut path.keys)[index] = old;
+                    }
+                }
                 if let Channel::Point(i, axis) = channel
                     && let Some(point) = Arc::make_mut(&mut path.keys)[index]
                         .path
@@ -241,14 +262,23 @@ impl Editable<'_> {
                 let count = path.keys.len().checked_sub(1)?;
                 let b = path.keys.get(index + 1)?;
                 let a = path.keys.get(index)?;
-                let x = (at - a.at) / (b.at - a.at);
-                let y = match (channel.coordinate(&a.path), channel.coordinate(&b.path)) {
-                    (Some(a), Some(b)) => progress(a, b, value)?,
-                    _ => value * count as f64 - index as f64,
-                };
-                Arc::make_mut(&mut path.keys)[index]
-                    .curve
-                    .set_handle(incoming, [x, y]);
+                if let Some(axis) = channel.axis() {
+                    let (start, mut curve) = a.channel(axis);
+                    let end = b.channel(axis).0;
+                    let y = progress(
+                        channel.coordinate(&a.path)?,
+                        channel.coordinate(&b.path)?,
+                        value,
+                    )?;
+                    curve.set_handle(incoming, [(at - start) / (end - start), y]);
+                    Arc::make_mut(&mut path.keys)[index].set_channel(axis, start, curve);
+                } else {
+                    let x = (at - a.at) / (b.at - a.at);
+                    let y = value * count as f64 - index as f64;
+                    Arc::make_mut(&mut path.keys)[index]
+                        .curve
+                        .set_handle(incoming, [x, y]);
+                }
             }
             Self::Values(property, track) => {
                 let [a, b] = track.keys.get(index..=index + 1)? else {
@@ -257,7 +287,10 @@ impl Editable<'_> {
                 let x = (at - a.at) / (b.at - a.at);
                 if property.is_color() {
                     let y = progress(channel.value(a.value), channel.value(b.value), value)?;
-                    track.keys[index].curve.set_handle(incoming, [x, y]);
+                    let (start, mut curve) = a.channel(channel.color());
+                    let end = b.channel(channel.color()).0;
+                    curve.set_handle(incoming, [(at - start) / (end - start), y]);
+                    track.keys[index].set_channel(channel.color(), start, curve);
                 } else {
                     let (a, b) = (a.value.scalar(), b.value.scalar());
                     let curve = &mut track.keys[index].curve;
@@ -283,9 +316,10 @@ fn path_keys(path: &AnimatedPath, channel: Channel) -> Vec<Keyframe> {
         .iter()
         .enumerate()
         .map(|(i, k)| Keyframe {
-            at: k.at,
+            at: channel.axis().map_or(k.at, |i| k.channel(i).0),
+            channels: vec![],
             value: Value::Scalar(channel.coordinate(&k.path).unwrap_or(i as f64 / count)),
-            curve: k.curve,
+            curve: channel.axis().map_or(k.curve, |i| k.channel(i).1),
         })
         .collect()
 }
@@ -296,6 +330,7 @@ pub(super) struct Graph<'a> {
     pub(super) inline: bool,
     label: SharedString,
     channel: Channel,
+    color_track: Option<&'a Track>,
     pub(super) keys: Cow<'a, [Keyframe]>,
     pub(super) range: Range,
     selected: Option<usize>,
@@ -347,6 +382,31 @@ impl<'a> Graph<'a> {
                 ),
             ),
         };
+        let color_track = if property.is_some_and(Property::is_color) {
+            match target {
+                Target::Cue(p) => cue.tracks.get(p),
+                Target::Inline(a) => match a.get(cue) {
+                    Some(Change::Animated { track, .. }) => Some(track),
+                    _ => None,
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let keys = if color_track.is_some_and(Track::has_channels) {
+            Cow::Owned(
+                keys.iter()
+                    .map(|k| {
+                        let mut key = k.clone();
+                        (key.at, key.curve) = k.channel(channel.color());
+                        key
+                    })
+                    .collect(),
+            )
+        } else {
+            keys
+        };
         let label = match (property, channel) {
             (Some(p), _) if p.is_color() => {
                 format!("{} · {}", label, ["R", "G", "B"][channel.color()]).into()
@@ -364,6 +424,7 @@ impl<'a> Graph<'a> {
             cue,
             property,
             inline,
+            color_track,
             channel,
             label,
             keys,
@@ -464,14 +525,7 @@ impl<'a> Graph<'a> {
             let mut x = from;
             while x < to {
                 let t = axis.time(x) - self.cue.start;
-                let i = self.keys.partition_point(|k| k.at <= t).saturating_sub(1);
-                let a = &self.keys[i];
-                let color = match self.keys.get(i + 1) {
-                    Some(b) if t > a.at => a
-                        .value
-                        .interpolate(b.value, a.curve.sample((t - a.at) / (b.at - a.at))),
-                    _ => a.value,
-                };
+                let color = self.color_track.expect("color track with keys").sample(t);
                 let [r, g, b] = color.rgb();
                 let width = px(2.).min(to - x);
                 fill_rect(
@@ -626,6 +680,23 @@ mod tests {
             .unwrap()
             .move_key(0, 0., 64., green);
         assert_eq!(cue.color(p, 0.), [11, 64, 30]);
+        target
+            .editable(&mut cue)
+            .unwrap()
+            .move_key(1, 1., 80., green);
+        assert_eq!(cue.tracks[&p].keys[1].at, 2.);
+        let red = Graph::new(&cue, &target, None, None, None, Channel::Color(0));
+        assert_eq!(red.keys[1].at, 2.);
+        assert_eq!(red.keys[0].curve, Default::default());
+        assert_eq!(cue.color(p, 1.), [11, 80, 30]);
+        let mut p = crate::model::Project {
+            cues: vec![cue],
+            ..Default::default()
+        };
+        p.validate().unwrap();
+        let bytes = serde_json::to_vec(&p).unwrap();
+        p = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(p.cues[0].color(Property::FillColor, 1.), [11, 80, 30]);
     }
 
     #[test]
@@ -664,6 +735,13 @@ mod tests {
         let y = Channel::Point(0, 1);
         let graph = Graph::new(&cue, &target, None, None, None, y);
         assert_eq!(graph.value(2), 0.);
+        target.editable(&mut cue).unwrap().move_key(2, 1.5, 18., x);
+        let Some(Change::Mask(mask)) = Address::root(&cue, 0, 0).get(&cue) else {
+            panic!()
+        };
+        assert_eq!(mask.path_at(1.5).points().next().unwrap()[0], 18.);
+        assert_eq!(mask.keys[2].at, 2.);
+        assert!(mask.valid());
     }
 
     #[test]
