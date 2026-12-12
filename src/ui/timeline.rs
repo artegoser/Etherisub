@@ -135,24 +135,27 @@ pub(super) struct Axis {
     key_lanes: usize,
 }
 
-#[derive(Clone, Copy)]
-enum WheelShortcut {
-    Zoom,
-    Time,
-    Tracks,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelAction {
+    Pan,
+    PanTime,
+    ZoomTime,
+    ZoomTracks,
+    ZoomGraph,
 }
 
-impl WheelShortcut {
-    fn for_modifiers(modifiers: Modifiers) -> Option<Self> {
+impl WheelAction {
+    fn for_modifiers(modifiers: Modifiers) -> Self {
         match (
             modifiers.control || modifiers.platform,
             modifiers.shift,
             modifiers.alt,
         ) {
-            (true, false, false) => Some(Self::Zoom),
-            (false, true, false) => Some(Self::Time),
-            (false, false, true) => Some(Self::Tracks),
-            _ => None,
+            (true, true, false) => Self::ZoomGraph,
+            (true, false, false) => Self::PanTime,
+            (false, true, false) => Self::ZoomTracks,
+            (false, false, true) => Self::ZoomTime,
+            _ => Self::Pan,
         }
     }
 }
@@ -763,6 +766,7 @@ impl Editor {
                     let _ = time_target.update(cx, |editor, _| {
                         editor.focus.focus(window);
                         editor.view_transition = None;
+                        editor.playback.detached_view = true;
                         editor.view.start = offset;
                         editor.clamp_time_scroll();
                     });
@@ -882,6 +886,7 @@ impl Editor {
     ) {
         self.focus.focus(window);
         self.view_transition = None;
+        self.playback.detached_view = true;
         self.timeline_drag = Some(TimelineDrag::Pan {
             button: event.button,
             origin: event.position,
@@ -891,81 +896,19 @@ impl Editor {
         cx.stop_propagation();
     }
 
-    pub(super) fn timeline_wheel_shortcuts(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let listener = cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-            if WheelShortcut::for_modifiers(event.modifiers).is_some() {
-                this.wheel(
-                    event,
-                    window,
-                    cx,
-                    window.line_height(),
-                    Self::apply_wheel_shortcut,
-                );
-            }
-        });
-        canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, _| {
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                    if phase.capture() && hitbox.should_handle_scroll(window) {
-                        listener(event, window, cx);
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_full()
-    }
-
-    fn apply_wheel_shortcut(
+    pub(super) fn timeline_wheel(
         &mut self,
         event: &ScrollWheelEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let axis = Axis::new(self.view, self.ruler_bounds.get());
-        let wheel = wheel_axis(event.delta.pixel_delta(window.line_height()));
-        match WheelShortcut::for_modifiers(event.modifiers) {
-            Some(WheelShortcut::Zoom) => {
-                self.view_transition = None;
-                let anchor = if (axis.start_x()..=axis.end_x()).contains(&event.position.x) {
-                    axis.time(event.position.x)
-                } else {
-                    self.view.start + self.view.span * 0.5
-                };
-                let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
-                self.view.zoom(factor, anchor);
-                if self.playback.clock.is_some() && !self.scrubbing() {
-                    self.view.follow_playhead(self.playback.time);
-                }
-                self.clamp_time_scroll();
-            }
-            Some(WheelShortcut::Time) => self.pan_time(axis, wheel),
-            Some(WheelShortcut::Tracks) if self.tab == Tab::Timeline => {
-                self.scroll_track(self.timeline_y - wheel);
-            }
-            Some(WheelShortcut::Tracks) => {
-                let list = &self.cue_list_scroll.0.borrow().base_handle;
-                let offset = list.offset();
-                let y = (offset.y + wheel).clamp(-list.max_offset().height, px(0.0));
-                list.set_offset(point(offset.x, y));
-            }
-            None => return,
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    pub(super) fn scroll_time_axis(
-        &mut self,
-        event: &ScrollWheelEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let axis = Axis::new(self.view, self.ruler_bounds.get());
-        self.pan_time(axis, event.delta.pixel_delta(window.line_height()).x);
-        cx.stop_propagation();
-        cx.notify();
+        self.wheel(
+            event,
+            window,
+            cx,
+            window.line_height(),
+            Self::scroll_timeline,
+        );
     }
 
     fn scroll_timeline(
@@ -974,45 +917,69 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.view_transition = None;
-        let axis = self.timeline_axis();
+        let axis = Axis::new(self.view, self.ruler_bounds.get());
         let delta = event.delta.pixel_delta(window.line_height());
         let wheel = wheel_axis(delta);
-        let horizontal_modifier = event.modifiers.control || event.modifiers.platform;
-        if event.modifiers.shift
-            && horizontal_modifier
-            && !event.modifiers.alt
-            && event.position.y >= axis.y(axis.graph_top())
-            && let Some(cue) = self.cue()
-        {
-            let graph = Graph::new(
-                cue,
-                &self.graph_target(),
-                self.selected_graph_key(false),
-                None,
-                self.graph_range,
-                self.graph_channel,
-            );
-            let range = graph.range;
-            let center = range.value(axis, event.position.y);
-            let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
-            self.graph_range = Some(Range {
-                min: center + (range.min - center) * factor,
-                max: center + (range.max - center) * factor,
-            });
-        } else if event.modifiers.shift && event.modifiers.alt && !horizontal_modifier {
-            let viewport = self.timeline_viewport.get();
-            let relative = event.position.y - viewport.top();
-            let height = self.track_height(viewport.size.height);
-            self.timeline_track_scale =
-                (self.timeline_track_scale * (f32::from(wheel) * 0.006).exp()).clamp(0.65, 2.5);
-            let new_height = self.track_height(viewport.size.height);
-            self.scroll_track((self.timeline_y + relative) * (new_height / height) - relative);
-        } else {
-            self.pan_time(axis, if horizontal_modifier { wheel } else { delta.x });
-            if !horizontal_modifier {
-                self.scroll_track(self.timeline_y - delta.y);
+        let tracks = self.tab == Tab::Timeline || self.track_sync.is_some();
+        match WheelAction::for_modifiers(event.modifiers) {
+            WheelAction::ZoomTime => {
+                self.view_transition = None;
+                self.playback.detached_view = true;
+                let anchor = axis.time(event.position.x.clamp(axis.start_x(), axis.end_x()));
+                let factor = (-f64::from(f32::from(wheel)) * 0.0026).exp();
+                self.view.zoom(factor, anchor);
+                self.clamp_time_scroll();
             }
+            WheelAction::PanTime => self.pan_time(axis, wheel),
+            WheelAction::Pan => {
+                if delta.x != px(0.) {
+                    self.pan_time(axis, delta.x);
+                }
+                if tracks {
+                    self.scroll_track(self.timeline_y - delta.y);
+                } else {
+                    let list = &self.cue_list_scroll.0.borrow().base_handle;
+                    let offset = list.offset();
+                    let y = (offset.y + delta.y).clamp(-list.max_offset().height, px(0.));
+                    list.set_offset(point(offset.x, y));
+                }
+            }
+            WheelAction::ZoomTracks if tracks => {
+                let viewport = self.timeline_viewport.get();
+                let y = (event.position.y - viewport.top()).clamp(px(0.), viewport.size.height);
+                let old_lane = self.track_lane_height();
+                self.timeline_track_scale =
+                    (self.timeline_track_scale * (f32::from(wheel) * 0.002).exp()).clamp(0.65, 2.5);
+                // Only cue lanes scale. Keep the pointed row or the graph below it in place.
+                let anchor = (self.timeline_y + y).min(px(old_lane * self.cue_lanes.get() as f32));
+                self.scroll_track(
+                    self.timeline_y + anchor * (self.track_lane_height() / old_lane - 1.),
+                );
+            }
+            WheelAction::ZoomGraph if self.track_sync.is_none() && tracks => {
+                let axis = self.timeline_axis();
+                if event.position.y >= axis.y(axis.graph_top())
+                    && self.timeline_viewport.get().contains(&event.position)
+                    && let Some(cue) = self.cue()
+                {
+                    let graph = Graph::new(
+                        cue,
+                        &self.graph_target(),
+                        self.selected_graph_key(false),
+                        None,
+                        self.graph_range,
+                        self.graph_channel,
+                    );
+                    let range = graph.range;
+                    let center = range.value(axis, event.position.y);
+                    let factor = (-f64::from(f32::from(wheel)) * 0.007).exp();
+                    self.graph_range = Some(Range {
+                        min: center + (range.min - center) * factor,
+                        max: center + (range.max - center) * factor,
+                    });
+                }
+            }
+            _ => {}
         }
         cx.stop_propagation();
         cx.notify();
@@ -1020,6 +987,7 @@ impl Editor {
 
     fn pan_time(&mut self, axis: Axis, offset: Pixels) {
         self.view_transition = None;
+        self.playback.detached_view = true;
         self.view.start -= f64::from(f32::from(offset)) / axis.width() * self.view.span;
         self.clamp_time_scroll();
     }
@@ -1033,7 +1001,45 @@ mod tests {
         selection::clip_hits,
     };
     use crate::model::FrameGrid;
-    use gpui::{Bounds, point, px, size};
+    use gpui::{Bounds, Modifiers, point, px, size};
+
+    #[test]
+    fn wheel_gestures_distinguish_time_tracks_and_graph() {
+        use super::{WheelAction::*, wheel_axis};
+        for (control, shift, alt, expected) in [
+            (false, false, false, Pan),
+            (true, false, false, PanTime),
+            (false, false, true, ZoomTime),
+            (false, true, false, ZoomTracks),
+            (true, true, false, ZoomGraph),
+        ] {
+            assert_eq!(
+                super::WheelAction::for_modifiers(Modifiers {
+                    control,
+                    shift,
+                    alt,
+                    ..Default::default()
+                }),
+                expected
+            );
+        }
+        assert_eq!(wheel_axis(point(px(19.), px(0.))), px(19.));
+    }
+
+    #[test]
+    fn horizontal_zoom_preserves_time_beneath_pointer() {
+        let bounds = Bounds::new(point(px(50.), px(0.)), size(px(1000.), px(200.)));
+        let mut view = View {
+            start: 5.,
+            span: 12.,
+        };
+        let cursor = px(753.);
+        let at = Axis::new(view, bounds).time(cursor);
+        for factor in [0.8, 0.5, 1.5, 1.2] {
+            view.zoom(factor, at);
+            assert!((Axis::new(view, bounds).time(cursor) - at).abs() < 1e-8);
+        }
+    }
 
     #[test]
     fn clip_edges_snap_across_lanes_and_keep_move_duration() {

@@ -28,6 +28,7 @@ pub(super) struct Playback {
     fit_on_open: bool,
     pub(super) skipped_playback_cue: Option<u64>,
     pub(super) loop_cue: bool,
+    pub(super) detached_view: bool,
     auto_open_track: bool,
 }
 
@@ -63,6 +64,7 @@ impl Editor {
         self.playback.time = time;
         let explicit = seek.explicit();
         if explicit {
+            self.playback.detached_view = false;
             self.playback.pending_preview = Default::default();
         }
         if explicit && self.playback.clock.is_some() {
@@ -291,7 +293,8 @@ impl Editor {
                     self.follow_playback_selection(window, cx);
                 }
             }
-            if !matches!(self.timeline_drag, Some(TimelineDrag::Pan { .. }))
+            if !self.playback.detached_view
+                && !matches!(self.timeline_drag, Some(TimelineDrag::Pan { .. }))
                 && !self.timeline_time_thumb.dragging()
                 && !self.timeline_tracks_thumb.dragging()
             {

@@ -171,15 +171,7 @@ impl Editor {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                this.wheel(
-                    event,
-                    window,
-                    cx,
-                    window.line_height(),
-                    Self::scroll_timeline,
-                );
-            }))
+            .on_scroll_wheel(cx.listener(Self::timeline_wheel))
             .child(TimelineCanvas {
                 p,
                 state,

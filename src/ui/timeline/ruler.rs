@@ -186,15 +186,7 @@ impl Editor {
             .border_color(rgb(p.line))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::ruler_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::ruler_down))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                this.wheel(
-                    event,
-                    window,
-                    cx,
-                    window.line_height(),
-                    Self::scroll_time_axis,
-                );
-            }))
+            .on_scroll_wheel(cx.listener(Self::timeline_wheel))
             .child(
                 canvas(
                     move |area, _, _| {
@@ -258,11 +250,11 @@ impl Editor {
 
     fn ruler_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let axis = Axis::new(self.view, self.ruler_bounds.get());
-        if event.position.x < axis.start_x() {
-            return;
-        }
         if event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt) {
             self.begin_timeline_pan(event, window, cx);
+            return;
+        }
+        if event.position.x < axis.start_x() {
             return;
         }
         self.focus.focus(window);

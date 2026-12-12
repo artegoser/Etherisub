@@ -148,7 +148,6 @@ impl Render for Editor {
 impl Editor {
     fn workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let layout = WorkspaceLayout::new(window, self.tab);
-        let wheel_shortcuts = self.timeline_wheel_shortcuts(cx).into_any_element();
         let preview = self.preview(window, cx).into_any_element();
         let tracks = self
             .tracks_panel(layout.compact, window, cx)
@@ -166,7 +165,6 @@ impl Editor {
         };
         Workspace {
             layout,
-            wheel_shortcuts,
             preview,
             tracks,
             properties,
@@ -322,7 +320,6 @@ impl WorkspaceLayout {
 #[derive(IntoElement)]
 struct Workspace {
     layout: WorkspaceLayout,
-    wheel_shortcuts: AnyElement,
     preview: AnyElement,
     tracks: AnyElement,
     properties: AnyElement,
@@ -362,7 +359,6 @@ impl RenderOnce for Workspace {
             .flex_1()
             .min_h_0()
             .relative()
-            .child(self.wheel_shortcuts)
             .child(columns)
             .child(self.cursor_limits)
     }

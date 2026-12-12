@@ -237,15 +237,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::audio_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_timeline_pan))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::audio_end_here))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                this.wheel(
-                    event,
-                    window,
-                    cx,
-                    window.line_height(),
-                    Self::scroll_time_axis,
-                );
-            }))
+            .on_scroll_wheel(cx.listener(Self::timeline_wheel))
             .child(
                 canvas(
                     move |bounds, window, _| {

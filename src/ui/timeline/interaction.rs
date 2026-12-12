@@ -197,7 +197,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if let Some(
-            drag @ (TimelineDrag::Clip { .. } | TimelineDrag::Group(_) | TimelineDrag::Marquee(_)),
+            drag @ (TimelineDrag::Clip { .. }
+            | TimelineDrag::Group(_)
+            | TimelineDrag::Marquee(_)
+            | TimelineDrag::Pan { .. }),
         ) = self.timeline_drag
             && drag.button() == event.button
         {
@@ -219,9 +222,11 @@ impl Editor {
             return;
         }
         let toggle = event.modifiers.control || event.modifiers.platform;
-        let pan =
-            event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt);
-        if self.track_sync.is_some() && !pan {
+        if event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt) {
+            self.begin_timeline_pan(event, window, cx);
+            return;
+        }
+        if self.track_sync.is_some() {
             if at.x >= axis.start_x() && event.button == MouseButton::Left {
                 self.focus.focus(window);
                 self.timeline_drag = Some(TimelineDrag::Scrub(event.button));
@@ -229,7 +234,7 @@ impl Editor {
             }
             return;
         }
-        let clip = (!pan && at.x >= axis.start_x())
+        let clip = (at.x >= axis.start_x())
             .then(|| self.cue_at(axis, at))
             .flatten();
         if event.button == MouseButton::Left
@@ -264,7 +269,6 @@ impl Editor {
             return;
         }
         if event.button == MouseButton::Left
-            && !pan
             && at.x >= axis.start_x()
             && ((toggle && at.y < axis.y(axis.key_lane_top(0)))
                 || (event.modifiers.shift && clip.is_some()))
@@ -273,7 +277,6 @@ impl Editor {
             return;
         }
         if event.button == MouseButton::Left
-            && !pan
             && at.x >= axis.start_x()
             && let Some(row) = axis.key_lane_at(at.y)
         {
@@ -364,10 +367,6 @@ impl Editor {
         self.view_transition = None;
         let unsnapped = axis.time(at.x);
         let time = self.document.project.snap(unsnapped);
-        if event.button == MouseButton::Middle || (event.modifiers.shift && event.modifiers.alt) {
-            self.begin_timeline_pan(event, window, cx);
-            return;
-        }
         if at.y >= axis.y(axis.graph_top()) {
             if let Some(cue) = self.cue() {
                 let target = self.graph_target();
