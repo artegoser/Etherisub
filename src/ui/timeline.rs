@@ -237,6 +237,18 @@ impl Axis {
         self.width() / self.view.span < DETAIL_PIXELS_PER_SECOND
     }
 
+    fn clip_edges(self, start: f64, end: f64) -> (Pixels, Pixels) {
+        (
+            self.x(start).max(self.start_x()),
+            self.x(end).min(self.end_x()),
+        )
+    }
+
+    pub(super) fn cue_is_editable(self, start: f64, end: f64) -> bool {
+        let (left, right) = self.clip_edges(start, end);
+        !self.shows_cue_overview() && right - left >= MIN_EDITABLE_CLIP_WIDTH
+    }
+
     fn overview_column_duration(self) -> f64 {
         4.0 * self.view.span / self.width()
     }
@@ -353,13 +365,12 @@ fn clip_bounds(axis: Axis, clip: &Clip) -> Bounds<Pixels> {
 }
 
 fn editable_clip_bounds(axis: Axis, clip: &Clip) -> Option<Bounds<Pixels>> {
-    let bounds = clip_bounds(axis, clip);
-    (!axis.shows_cue_overview() && bounds.size.width >= MIN_EDITABLE_CLIP_WIDTH).then_some(bounds)
+    axis.cue_is_editable(clip.start, clip.end)
+        .then(|| clip_bounds(axis, clip))
 }
 
 fn clip_bounds_at(axis: Axis, clip: &Clip, row: f32) -> Bounds<Pixels> {
-    let x = axis.x(clip.start).max(axis.start_x());
-    let end = axis.x(clip.end).min(axis.end_x());
+    let (x, end) = axis.clip_edges(clip.start, clip.end);
     let y = axis.y(3.0 + row * axis.lane);
     Bounds::new(
         point(x, y),

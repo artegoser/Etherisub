@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui::{prelude::*, *};
 
 use crate::media::Waveform;
+use crate::model::{Cue, Project};
 
 use super::Editor;
 use super::drawing::{fill_rect, label, offset, pixel_line, snap_bounds, snap_pixel};
@@ -19,6 +20,45 @@ struct BoundaryDrag {
     left: bool,
     origin: Pixels,
     changed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum AudioHit {
+    Empty,
+    Compact,
+    Cue(u64),
+}
+
+fn audio_hit(project: &Project, axis: Axis, time: f64, selected: Option<u64>) -> AudioHit {
+    if axis.shows_cue_overview() {
+        return AudioHit::Compact;
+    }
+    let mut fallback = AudioHit::Empty;
+    let mut first: Option<&Cue> = None;
+    for cue in project.cues.iter().filter(|cue| cue.contains(time)) {
+        if !axis.cue_is_editable(cue.start, cue.end) {
+            // A right click on a compact mark must not move another cue's end.
+            fallback = AudioHit::Compact;
+        } else if Some(cue.id) == selected {
+            return AudioHit::Cue(cue.id);
+        } else if first.is_none_or(|other| (cue.start, cue.id) < (other.start, other.id)) {
+            first = Some(cue);
+        }
+    }
+    first.map_or(fallback, |cue| AudioHit::Cue(cue.id))
+}
+
+fn boundary_at(axis: Axis, cue: &Cue, x: Pixels) -> Option<bool> {
+    if !axis.cue_is_editable(cue.start, cue.end) {
+        return None;
+    }
+    [(cue.start, true), (cue.end, false)]
+        .into_iter()
+        .find(|(time, _)| {
+            (axis.view.start..=axis.view.end()).contains(time)
+                && (x - axis.x(*time)).abs() < px(7.0)
+        })
+        .map(|(_, left)| left)
 }
 
 #[derive(Default)]
@@ -175,7 +215,7 @@ fn interval(
             color,
             if selected { 1.7 } else { 0.8 },
         );
-        if selected {
+        if selected && axis.cue_is_editable(start, end) {
             window.paint_quad(quad(
                 snap_bounds(
                     window,
@@ -427,42 +467,24 @@ impl Editor {
                 self.begin_cue_range(event, axis, RangePane::Audio, window, cx);
                 return;
             }
-            if let Some(cue) = self.cue() {
-                let (left, right) = (axis.x(cue.start), axis.x(cue.end));
-                let boundary = if (event.position.x - left).abs() < px(7.0) {
-                    Some(true)
-                } else if (event.position.x - right).abs() < px(7.0) {
-                    Some(false)
-                } else {
-                    None
-                };
-                if let Some(left) = boundary {
-                    self.audio_timeline.drag = Some(BoundaryDrag {
-                        id: cue.id,
-                        left,
-                        origin: event.position.x,
-                        changed: false,
-                    });
-                    return;
-                }
+            if let Some(cue) = self.cue()
+                && let Some(left) = boundary_at(axis, cue, event.position.x)
+            {
+                self.audio_timeline.drag = Some(BoundaryDrag {
+                    id: cue.id,
+                    left,
+                    origin: event.position.x,
+                    changed: false,
+                });
+                return;
             }
-            if let Some(id) = self.audio_cue_at(click) {
+            if let AudioHit::Cue(id) = audio_hit(&self.document.project, axis, click, self.selected)
+            {
                 self.select(id, true, window, cx);
             } else {
                 self.clear_cue_selection(cx);
             }
         }
-    }
-
-    fn audio_cue_at(&self, time: f64) -> Option<u64> {
-        self.document
-            .project
-            .sorted()
-            .into_iter()
-            .rev()
-            .filter(|cue| cue.contains(time))
-            .max_by_key(|cue| Some(cue.id) == self.selected)
-            .map(|cue| cue.id)
     }
 
     fn audio_end_here(
@@ -479,14 +501,20 @@ impl Editor {
         if self.track_sync.is_some() {
             return;
         }
-        if !event.modifiers.shift
-            && let Some(id) = self.audio_cue_at(at)
-        {
-            self.open_cue_menu(id, event.position, window, cx);
-            return;
+        if !event.modifiers.shift {
+            match audio_hit(&self.document.project, axis, at, self.selected) {
+                AudioHit::Cue(id) => {
+                    self.open_cue_menu(id, event.position, window, cx);
+                    return;
+                }
+                AudioHit::Compact => return,
+                AudioHit::Empty => {}
+            }
         }
         let time = self.document.project.snap(at);
-        if let Some(cue) = self.cue() {
+        if let Some(cue) = self.cue()
+            && axis.cue_is_editable(cue.start, cue.end)
+        {
             let earliest = if self.document.project.frames.starts().is_empty() {
                 cue.start + 1.0 / self.document.project.fps
             } else {
@@ -570,5 +598,72 @@ impl Editor {
         {
             self.select(id, true, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AudioHit, Axis, GUTTER, HEIGHT, Project, View, audio_hit, boundary_at};
+    use crate::ui::scrolling::THUMB_TARGET;
+    use gpui::{Bounds, point, px, size};
+
+    fn axis(span: f64) -> Axis {
+        Axis::new(
+            View { start: 0.0, span },
+            Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(GUTTER + THUMB_TARGET + 1000.), px(HEIGHT)),
+            ),
+        )
+    }
+
+    #[test]
+    fn waveform_obeys_the_visible_clip_width_and_overview_rules() {
+        let mut project = Project::default();
+        let short = project.add(1.0, 1.29, "29 pixels");
+        let wide = project.add(2.0, 2.3, "30 pixels");
+        let clipped = project.add(9.8, 20.0, "20 visible pixels");
+        let detail = axis(10.0);
+        assert_eq!(
+            audio_hit(&project, detail, 1.1, Some(short)),
+            AudioHit::Compact
+        );
+        assert_eq!(audio_hit(&project, detail, 2.1, None), AudioHit::Cue(wide));
+        assert_eq!(
+            audio_hit(&project, detail, 9.9, Some(clipped)),
+            AudioHit::Compact
+        );
+        assert_eq!(audio_hit(&project, detail, 5.0, None), AudioHit::Empty);
+        assert_eq!(boundary_at(detail, &project.cues[0], detail.x(1.0)), None);
+        assert_eq!(
+            boundary_at(detail, &project.cues[1], detail.x(2.3)),
+            Some(false)
+        );
+        let overview = axis(120.0);
+        assert_eq!(audio_hit(&project, overview, 12.0, None), AudioHit::Compact);
+        assert_eq!(
+            boundary_at(overview, &project.cues[2], overview.x(9.8)),
+            None
+        );
+    }
+
+    #[test]
+    fn compact_marks_do_not_mask_editable_waveform_intervals() {
+        let mut project = Project::default();
+        let narrow = project.add(1.0, 1.1, "Narrow");
+        let wide = project.add(1.0, 4.0, "Wide");
+        let other = project.add(1.0, 5.0, "Other");
+        assert_eq!(
+            audio_hit(&project, axis(10.), 1.05, Some(narrow)),
+            AudioHit::Cue(wide)
+        );
+        assert_eq!(
+            audio_hit(&project, axis(10.), 1.05, Some(other)),
+            AudioHit::Cue(other)
+        );
+        assert_eq!(
+            audio_hit(&project, axis(2.), 1.05, Some(narrow)),
+            AudioHit::Cue(narrow)
+        );
     }
 }
