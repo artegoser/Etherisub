@@ -170,28 +170,40 @@ pub(crate) fn mixed(
     styles: &Styles,
 ) -> bool {
     let first = Run::at(cue, bytes.start, styles).value(property, time);
+    run_boundaries(cue, bytes, property)
+        .any(|at| Run::at(cue, at, styles).value(property, time) != first)
+}
+
+fn run_boundaries<'a>(
+    cue: &'a Cue,
+    bytes: &'a Range<usize>,
+    property: Property,
+) -> impl Iterator<Item = usize> + 'a {
+    let attr = Attribute::Property(property);
     let mut positions = cue.text.char_indices().enumerate().peekable();
-    for block in &cue.layout.formatting {
-        if !block.changes.iter().any(|op| {
-            matches!(Attribute::of(op), Some(Attribute::Style))
-                || Attribute::of(op) == Some(Attribute::Property(property))
-        }) {
-            continue;
-        }
-        while positions.peek().is_some_and(|(i, _)| *i < block.character) {
-            positions.next();
-        }
-        let Some(&(_, (at, _))) = positions.peek() else {
-            break;
-        };
-        if at >= bytes.end {
-            break;
-        }
-        if at > bytes.start && Run::at(cue, at, styles).value(property, time) != first {
-            return true;
-        }
-    }
-    false
+    let mut previous = bytes.start;
+    cue.layout
+        .formatting
+        .iter()
+        .filter_map(move |block| {
+            if !block
+                .changes
+                .iter()
+                .any(|op| matches!(Attribute::of(op), Some(a) if a==attr || a==Attribute::Style))
+            {
+                return None;
+            }
+            while positions.peek().is_some_and(|(i, _)| *i < block.character) {
+                positions.next();
+            }
+            let &(_, (at, _)) = positions.peek()?;
+            if at <= previous {
+                return None;
+            }
+            previous = at;
+            Some(at)
+        })
+        .take_while(|&at| at < bytes.end)
 }
 
 pub fn set_value(
@@ -204,16 +216,26 @@ pub fn set_value(
     if !property.inline() {
         return false;
     }
-    let change = if let Some(Change::Animated { track, .. }) =
-        active(cue, bytes.start, Attribute::Property(property))
-    {
-        let mut track = track.clone();
-        track.edit(cue.local(time), value);
-        Change::Animated { property, track }
-    } else {
-        Change::Property { property, value }
-    };
-    apply(cue, bytes, change).is_some()
+    if bytes.is_empty() || cue.text.get(bytes.clone()).is_none() {
+        return false;
+    }
+    // Preserve each run's own keys and easing when a drag crosses run boundaries.
+    let attr = Attribute::Property(property);
+    let mut edges = vec![bytes.start];
+    edges.extend(run_boundaries(cue, &bytes, property));
+    edges.push(bytes.end);
+    for pair in edges.windows(2).rev() {
+        let change = match active(cue, pair[0], attr) {
+            Some(Change::Animated { track, .. }) => {
+                let mut track = track.clone();
+                track.edit(cue.local(time), value);
+                Change::Animated { property, track }
+            }
+            _ => Change::Property { property, value },
+        };
+        apply(cue, pair[0]..pair[1], change);
+    }
+    true
 }
 
 /// Return the block where the selection starts. Preserve complete tracks at
@@ -382,6 +404,29 @@ mod tests {
         assert!(mixed(&cue, &(0..4), p, 0., &Styles::new()));
         assert!(!mixed(&cue, &(0..4), p, 1., &Styles::new()));
         assert_eq!(run(&cue, 2).value(p, 1.5), Value::Scalar(60.));
+    }
+
+    #[test]
+    fn editing_across_independent_ranges_preserves_both_animations() {
+        let mut cue = Cue::new(1, 2., 4., "éabc");
+        let p = Property::Size;
+        for (range, n) in [(0..2, 20.), (2..3, 40.)] {
+            let mut track = super::super::Track {
+                value: Value::Scalar(n),
+                keys: vec![],
+            };
+            track.set_key(0., Value::Scalar(n));
+            track.set_key(2., Value::Scalar(n + 10.));
+            apply(&mut cue, range, Change::Animated { property: p, track });
+        }
+        assert!(set_value(&mut cue, 0..4, p, Value::Scalar(66.), 3.));
+        for (at, n) in [(0, 20.), (2, 40.)] {
+            assert_eq!(run(&cue, at).value(p, 2.), Value::Scalar(n));
+            assert_eq!(run(&cue, at).value(p, 3.), Value::Scalar(66.));
+            assert_eq!(run(&cue, at).value(p, 4.), Value::Scalar(n + 10.));
+        }
+        assert_eq!(run(&cue, 3).value(p, 2.), Value::Scalar(66.));
+        assert_eq!(run(&cue, 4).value(p, 2.), p.default_value());
     }
 
     #[test]

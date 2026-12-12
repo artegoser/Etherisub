@@ -2,7 +2,7 @@
 use gpui::{Bounds, Context, Pixels, Point, Window, point, px, rgb};
 
 use super::Drag;
-use crate::model::{Cue, Property, Value};
+use crate::model::{Cue, Property};
 use crate::ui::{
     Editor,
     drawing::{diamond, line},
@@ -45,16 +45,7 @@ impl MotionDrag {
                     if (cue.sample(p, cue.start + local) - value).abs() < 1e-8 {
                         continue;
                     }
-                    let track = cue.track_mut(p);
-                    let value = Value::Scalar(value);
-                    if let Some(key) = track.key_at(local) {
-                        track.keys[key].value = value;
-                    } else {
-                        if track.keys.is_empty() && local > 1e-5 {
-                            track.set_key(0., track.value);
-                        }
-                        track.set_key(local, value);
-                    }
+                    cue.set_value(p, cue.start + local, value);
                 }
                 Target::Handle { segment, incoming } => {
                     let Some(track) = cue.tracks.get_mut(&p) else {
@@ -251,9 +242,11 @@ impl Editor {
             if let Some(cue) = self.cue_mut() {
                 let t = cue.local(time);
                 for axis in AXES {
-                    cue.track_mut(axis).insert_sample(t);
+                    if let Some(track) = cue.tracks.get_mut(&axis).filter(|t| !t.keys.is_empty()) {
+                        track.insert_sample(t);
+                    }
                 }
-                self.key = cue.tracks[&property].key_at(t);
+                self.key = cue.tracks.get(&property).and_then(|track| track.key_at(t));
                 self.note_change(cx);
                 self.seek(time, window, cx);
                 self.focus.focus(window);
@@ -305,7 +298,29 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Value;
     use crate::ui::drawing::rect;
+
+    #[test]
+    fn dragging_an_x_key_moves_unkeyed_y_as_a_constant() {
+        let mut cue = Cue::new(1, 3., 5., "Path");
+        cue.set_value(Property::Y, 3., 0.4);
+        cue.track_mut(Property::X).set_key(1., Value::Scalar(0.3));
+        let frame = rect(0., 0., 100., 100.);
+        let value = cue.canvas_position(4., [1., 1.]);
+        let start = screen(frame, value);
+        let drag = MotionDrag {
+            id: cue.id,
+            target: Target::Key(1.),
+            frame,
+            start,
+            value,
+        };
+        assert!(drag.update(&mut cue, start + point(px(10.), px(10.)), false));
+        assert!(cue.tracks[&Property::Y].keys.is_empty());
+        assert_eq!(cue.tracks[&Property::X].keys.len(), 1);
+        assert!((cue.sample(Property::Y, 3.) - 0.5).abs() < 1e-6);
+    }
 
     #[test]
     fn inserting_a_key_on_a_curved_path_preserves_the_path() {
