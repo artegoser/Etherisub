@@ -374,6 +374,7 @@ impl Editor {
         let counts = project.style_usage();
         let font_size = self.frame_units().property(Property::Size);
         let managing = cue.is_none();
+        const ROW_HEIGHT: f32 = 48.;
         let visible_rows = if managing { 6 } else { 3 };
         let mut styles: Vec<_> = project.styles.iter().collect();
         let mut unused = 0;
@@ -407,12 +408,17 @@ impl Editor {
         if self.cue_tools.revealed_style.replace(active_row) != active_row
             && let Some((_, index)) = active_row
         {
-            scroll.scroll_to_item(index);
+            // On a track switch the scroll handle still has the old list's bounds.
+            let top = px(index as f32 * ROW_HEIGHT);
+            let bottom = top + px(ROW_HEIGHT);
+            let height = px(visible_rows as f32 * ROW_HEIGHT);
+            let offset = (-scroll.offset().y).clamp((bottom - height).max(px(0.)), top);
+            scroll.set_offset(point(px(0.), -offset));
         }
         let list = div()
             .relative()
             .flex_none()
-            .h(px(styles.len().min(visible_rows) as f32 * 48.))
+            .h(px(styles.len().min(visible_rows) as f32 * ROW_HEIGHT))
             .child(
                 self.wheel_scroll
                     .scrollable(scroll.clone(), cx.entity_id(), |_| {}),
@@ -450,7 +456,7 @@ impl Editor {
                             .items_center()
                             .gap(px(8.0))
                             .px(px(6.0))
-                            .h(px(44.0))
+                            .h(px(ROW_HEIGHT - 4.))
                             .mb(px(4.))
                             .rounded(px(7.))
                             .border_1()
@@ -573,7 +579,10 @@ impl Editor {
                         editor.cue_tools.revealed_style.set(None);
                     } else {
                         let used = editor.document.project.styles.len().saturating_sub(unused);
-                        editor.cue_tools.style_scroll.scroll_to_item(used);
+                        editor
+                            .cue_tools
+                            .style_scroll
+                            .set_offset(point(px(0.), -px(used as f32 * ROW_HEIGHT)));
                     }
                     cx.notify();
                 }),
