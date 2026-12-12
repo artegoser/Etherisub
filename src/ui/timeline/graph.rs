@@ -5,10 +5,13 @@ use gpui::*;
 use crate::model::{
     Cue, Keyframe, Property, Track, Value, formatting::Change, vector::AnimatedPath,
 };
-use crate::ui::MONO;
 use crate::ui::drawing::{diamond, fill_rect, label, line, offset, pixel_line, text_run};
 use crate::ui::theme::{Palette, palette};
 use crate::ui::{Editor, formatting::Address};
+use crate::ui::{
+    MONO,
+    number_input::{Length, NumberFormat},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::ui) enum Channel {
@@ -130,6 +133,25 @@ impl Editor {
             Target::Shape
         } else {
             Target::Cue(self.property)
+        }
+    }
+
+    pub(super) fn graph_format(&self, target: &Target) -> NumberFormat {
+        let units = self.frame_units();
+        match target {
+            Target::Cue(p) => return units.property(*p),
+            Target::Inline(address) => {
+                if let Some(Change::Animated { property, .. }) =
+                    self.cue().and_then(|cue| address.get(cue))
+                {
+                    return units.property(*property);
+                }
+            }
+            Target::Shape => {}
+        }
+        match self.graph_channel {
+            Channel::Point(_, axis) => units.pixels(Length::Point, axis),
+            _ => NumberFormat::percent(),
         }
     }
 
@@ -531,7 +553,13 @@ impl<'a> Graph<'a> {
         }
     }
 
-    pub(super) fn paint_scale(&self, axis: Axis, window: &mut Window, cx: &mut App) {
+    pub(super) fn paint_scale(
+        &self,
+        axis: Axis,
+        format: NumberFormat,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let p = palette(cx);
         let x = axis.bounds.left() + px(13.0);
         label(
@@ -544,13 +572,7 @@ impl<'a> Graph<'a> {
             false,
         );
         for value in self.range.guides() {
-            let text = if self.property.is_some_and(Property::is_percent)
-                || (self.property.is_none() && !matches!(self.channel, Channel::Point(..)))
-            {
-                format!("{:.1}%", value * 100.0)
-            } else {
-                format!("{value:.1}")
-            };
+            let text = format!("{}{}", format.format(value), format.unit);
             let text: SharedString = text.into();
             let run = text_run(text.len(), font(MONO), rgb(p.muted).into());
             let shape = window

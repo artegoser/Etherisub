@@ -6,9 +6,11 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
 };
 
-use super::{Editor, MONO, theme::palette};
+use super::{Editor, MONO, number_input::NumberFormat, theme::palette};
 
 type Commit = Rc<dyn Fn(&str, &mut Editor, &mut Window, &mut Context<Editor>) -> bool>;
+
+type CommitNumber = Rc<dyn Fn(f64, &mut Editor, &mut Window, &mut Context<Editor>) -> bool>;
 
 struct ActiveField(WeakFocusHandle);
 impl Global for ActiveField {}
@@ -22,6 +24,7 @@ pub(super) fn has_focus(window: &Window, cx: &App) -> bool {
 struct State {
     input: Entity<InputState>,
     issue: bool,
+    refresh: bool,
     model_value: String,
     commit: Commit,
     _subscription: Subscription,
@@ -33,8 +36,7 @@ pub(super) struct ValueField {
     id: SharedString,
     label: SharedString,
     value: String,
-    unit: &'static str,
-    numeric: Option<(f64, usize)>,
+    numeric: Option<(f64, NumberFormat, CommitNumber)>,
     editor: WeakEntity<Editor>,
     commit: Commit,
 }
@@ -51,7 +53,6 @@ impl ValueField {
             id: id.into(),
             label: label.into(),
             value: value.into(),
-            unit: "",
             numeric: None,
             editor: cx.entity().downgrade(),
             commit: Rc::new(commit),
@@ -62,28 +63,24 @@ impl ValueField {
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
         value: f64,
-        unit: &'static str,
-        decimals: usize,
+        format: NumberFormat,
         cx: &Context<Editor>,
         commit: impl Fn(f64, &mut Editor, &mut Window, &mut Context<Editor>) -> bool + 'static,
     ) -> Self {
+        let adjust: CommitNumber = Rc::new(commit);
+        let commit = adjust.clone();
         let mut field = Self::text(
             id,
             label,
-            format!("{value:.decimals$}"),
+            format.format(value),
             cx,
             move |value, editor, window, cx| {
-                value
-                    .trim()
-                    .replace(',', ".")
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite() && (decimals > 0 || value.fract() == 0.0))
+                format
+                    .parse(value)
                     .is_some_and(|value| commit(value, editor, window, cx))
             },
         );
-        field.unit = unit;
-        field.numeric = Some((value, decimals));
+        field.numeric = Some((value, format, adjust));
         field
     }
 }
@@ -91,7 +88,16 @@ impl ValueField {
 impl RenderOnce for ValueField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
-        let commit = self.commit.clone();
+        let unit = self
+            .numeric
+            .as_ref()
+            .map_or("", |(_, format, _)| format.unit);
+        let switch = self
+            .numeric
+            .as_ref()
+            .and_then(|(_, format, _)| format.switch());
+        let target = self.editor.clone();
+        let numeric = self.numeric.is_some();
         let state = window.use_keyed_state(self.id, cx, |window, cx| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(self.value.clone()));
             let editor = self.editor.clone();
@@ -113,6 +119,9 @@ impl RenderOnce for ValueField {
                         } else {
                             state.issue = false;
                         }
+                        state.refresh = numeric
+                            && !state.issue
+                            && matches!(event, InputEvent::PressEnter { .. });
                         cx.notify();
                     }
                 },
@@ -120,6 +129,7 @@ impl RenderOnce for ValueField {
             State {
                 input,
                 issue: false,
+                refresh: false,
                 model_value: self.value.clone(),
                 commit: self.commit.clone(),
                 _subscription: subscription,
@@ -134,7 +144,7 @@ impl RenderOnce for ValueField {
                 state.model_value = self.value.clone();
                 state.issue = false;
             }
-            if (!focused && (changed || !state.issue))
+            if (std::mem::take(&mut state.refresh) || (!focused && (changed || !state.issue)))
                 && input.read(cx).value().as_str() != self.value
             {
                 input.update(cx, |input, cx| input.set_value(self.value, window, cx));
@@ -150,19 +160,12 @@ impl RenderOnce for ValueField {
             .gap(px(4.0))
             .child(
                 div()
-                    .id(id)
+                    .id(id.clone())
                     .text_size(px(12.0))
                     .text_color(rgb(p.muted))
                     .child(self.label)
-                    .when_some(self.numeric, |label, (value, decimals)| {
+                    .when_some(self.numeric, |label, (value, format, commit)| {
                         let editor = self.editor;
-                        let step = match self.unit {
-                            "s" => 0.01,
-                            "%" => 0.25,
-                            "px" if decimals > 0 => 0.25,
-                            _ if decimals > 0 => 0.01,
-                            _ => 1.0,
-                        };
                         label
                             .cursor(CursorStyle::ResizeLeftRight)
                             .hover(move |label| label.text_color(rgb(p.accent_text())))
@@ -173,16 +176,16 @@ impl RenderOnce for ValueField {
                                         editor.begin_adjustment(
                                             event.position.x,
                                             value,
-                                            step,
+                                            format.step,
                                             window,
                                             cx,
                                             move |next, editor, window, cx| {
-                                                commit(
-                                                    &format!("{next:.decimals$}"),
-                                                    editor,
-                                                    window,
-                                                    cx,
-                                                );
+                                                let value = if format.decimals == 0 {
+                                                    next.round()
+                                                } else {
+                                                    next
+                                                };
+                                                commit(value, editor, window, cx);
                                             },
                                         );
                                     });
@@ -196,12 +199,39 @@ impl RenderOnce for ValueField {
                     .tab_index(0)
                     .h(px(28.0))
                     .when(error, |input| input.border_color(rgb(p.danger)))
-                    .when(!self.unit.is_empty(), |input| {
+                    .when(!unit.is_empty(), |input| {
                         input.font_family(MONO).suffix(
                             div()
                                 .text_size(px(10.0))
                                 .text_color(rgb(p.muted))
-                                .child(self.unit),
+                                .child(unit)
+                                .id(SharedString::from(format!("unit-{id}")))
+                                .when_some(switch, |suffix, group| {
+                                    suffix
+                                        .cursor_pointer()
+                                        .px(px(2.))
+                                        .hover(move |style| style.text_color(rgb(p.accent_text())))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| {
+                                                gpui_component::tooltip::Tooltip::new(
+                                                    "Switch between pixels and percent",
+                                                )
+                                            })
+                                            .into()
+                                        })
+                                        .capture_any_mouse_down(move |event, window, cx| {
+                                            if event.button == MouseButton::Left
+                                                && let Some(editor) = target.upgrade()
+                                            {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                                editor.update(cx, |editor, cx| {
+                                                    editor.focus.focus(window);
+                                                    editor.toggle_unit(group, window, cx);
+                                                });
+                                            }
+                                        })
+                                }),
                         )
                     }),
             )

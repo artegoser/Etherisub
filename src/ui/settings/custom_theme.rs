@@ -23,12 +23,10 @@ const COLORS: [ColorRole; 11] = [
     ("Errors", |p| &mut p.danger),
 ];
 
-const RADIUS_FORMAT: number_input::NumberFormat = number_input::NumberFormat {
-    unit: "px",
-    scale: 1.0,
-    decimals: 0,
-    step: 0.125,
-    limits: (0.0, MAX_RADIUS as f64),
+const RADIUS_FORMAT: number_input::NumberFormat = {
+    let mut format = number_input::NumberFormat::fixed("px", 0, 0.125);
+    format.limits = (0., MAX_RADIUS as f64);
+    format
 };
 
 pub(super) struct ThemeDraft {

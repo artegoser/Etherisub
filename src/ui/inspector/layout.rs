@@ -11,8 +11,8 @@ use crate::ui::{
 };
 
 use super::{
-    Details, Field, choice_button, choice_row, cue_alignment, field_label, labeled_input, section,
-    section_break,
+    Details, Field, Length, NumberFormat, choice_button, choice_row, cue_alignment, field_label,
+    labeled_input, section, section_break,
 };
 
 impl Editor {
@@ -24,8 +24,7 @@ impl Editor {
                 format!("composite-{id}"),
                 "Draw order",
                 f64::from(cue.render_layer()),
-                "",
-                0,
+                NumberFormat::fixed("", 0, 1.),
                 cx,
                 move |n, editor, _, cx| {
                     let Some(cue) = editor.cue_mut().filter(|c| c.id == id) else {
@@ -62,8 +61,8 @@ impl Editor {
                         format!("margin-{id}-{index}"),
                         title,
                         current[index],
-                        "px",
-                        1,
+                        self.frame_units()
+                            .pixels(Length::Margin, usize::from(index == 2)),
                         cx,
                         move |value, editor, _, cx| {
                             if !(0.0..=32768.0).contains(&value) {

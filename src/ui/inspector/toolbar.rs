@@ -159,11 +159,7 @@ impl Editor {
                     .child(slot(104.0).when_else(
                         enabled,
                         |field| {
-                            let focus = self
-                                .inspector
-                                .number(Field::ToolbarSize)
-                                .state
-                                .focus_handle(cx);
+                            let focus = self.inspector.field(Field::ToolbarSize).focus_handle(cx);
                             field
                                 .on_mouse_up(MouseButton::Left, move |event, window, cx| {
                                     if event.click_count == 2

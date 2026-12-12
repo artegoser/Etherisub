@@ -5,11 +5,13 @@ use crate::model::{Cue, Property, Track, Value, formatting::Change, vector::Geom
 use super::Address;
 use crate::ui::{
     Editor, IconLabel, button, icon_button,
+    number_input::{FrameUnits, Length, NumberFormat},
     selector::{Choice, Selector},
     value_field::{self, ValueField},
 };
 
-pub(super) struct Controls {
+pub(super) struct Controls<'a> {
+    units: FrameUnits<'a>,
     address: Address,
     duration: f64,
     at: f64,
@@ -18,11 +20,12 @@ pub(super) struct Controls {
     mask_operand: bool,
 }
 
-impl Controls {
-    pub(super) fn new(address: Address, cue: &Cue, editor: &Editor) -> Self {
+impl<'a> Controls<'a> {
+    pub(super) fn new(address: Address, cue: &Cue, editor: &'a Editor) -> Self {
         let duration = cue.end - cue.start;
         let at = cue.local(editor.playback.time).clamp(0.0, duration);
         Self {
+            units: editor.frame_units(),
             point: editor
                 .formatting_editor
                 .point
@@ -46,7 +49,7 @@ impl Controls {
         &self,
         name: &'static str,
         value: f64,
-        (unit, decimals): (&'static str, usize),
+        format: NumberFormat,
         range: (f64, f64),
         cx: &Context<Editor>,
         write: impl Fn(&mut Change, f64) -> bool + 'static,
@@ -56,8 +59,7 @@ impl Controls {
             address.key(name),
             name,
             value,
-            unit,
-            decimals,
+            format,
             cx,
             move |value, editor, _, cx| {
                 (range.0..=range.1).contains(&value)
@@ -129,25 +131,6 @@ impl Controls {
                 .gap(px(8.0))
         };
         let dimension = (-100_000.0, 100_000.0);
-        macro_rules! field {
-            ($name:literal,$value:expr,$unit:literal,$decimals:literal,$range:expr,$pat:pat => $value_at:expr) => {
-                self.number(
-                    $name,
-                    $value,
-                    ($unit, $decimals),
-                    $range,
-                    cx,
-                    |change, n| {
-                        if let $pat = change {
-                            $value_at = n;
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                )
-            };
-        }
         match change {
             Change::Wrapping(value) => column().child(
                 self.selector(
@@ -175,7 +158,7 @@ impl Controls {
                     self.number(
                         name,
                         point[axis],
-                        ("px", 2),
+                        self.units.pixels(Length::Origin, axis),
                         dimension,
                         cx,
                         move |change, n| match change {
@@ -225,23 +208,58 @@ impl Controls {
                 use crate::model::vector::{Kind, Shape};
                 let primitives = [Kind::Rectangle, Kind::Ellipse, Kind::Triangle];
                 let keep_custom = (!primitives.contains(&shape.kind)).then_some(shape.kind);
-                column().child(self.selector("inline-shape-kind", "Shape", shape.kind, primitives.into_iter().chain(keep_custom).map(|kind| Choice::new(kind, kind.label())).collect(), cx, |change, next| {
-                    let Change::Graphic(shape) = change else { return false };
-                    if shape.kind == next { return true }
-                    let reshape = |path: &mut Geometry| {
-                        let [min, max] = path.bounds();
-                        let width = (max[0] - min[0]).max(1.0);
-                        let height = (max[1] - min[1]).max(1.0);
-                        let mut replacement = Shape::primitive(next, width, height).geometry.path;
-                        replacement.map_points(|[x, y]| [x + min[0], y + min[1]]);
-                        *path = replacement;
-                    };
-                    reshape(&mut shape.path);
-                    for key in std::sync::Arc::make_mut(&mut shape.keys) { reshape(&mut key.path); }
-                    shape.kind = next;
-                    true
-                })).child(field!("Baseline offset", shape.baseline, "px", 2, dimension, Change::Graphic(shape) => shape.baseline))
-                    .child(self.path_controls(&shape.geometry,cx))
+                column()
+                    .child(
+                        self.selector(
+                            "inline-shape-kind",
+                            "Shape",
+                            shape.kind,
+                            primitives
+                                .into_iter()
+                                .chain(keep_custom)
+                                .map(|kind| Choice::new(kind, kind.label()))
+                                .collect(),
+                            cx,
+                            |change, next| {
+                                let Change::Graphic(shape) = change else {
+                                    return false;
+                                };
+                                if shape.kind == next {
+                                    return true;
+                                }
+                                let reshape = |path: &mut Geometry| {
+                                    let [min, max] = path.bounds();
+                                    let width = (max[0] - min[0]).max(1.0);
+                                    let height = (max[1] - min[1]).max(1.0);
+                                    let mut replacement =
+                                        Shape::primitive(next, width, height).geometry.path;
+                                    replacement.map_points(|[x, y]| [x + min[0], y + min[1]]);
+                                    *path = replacement;
+                                };
+                                reshape(&mut shape.path);
+                                for key in std::sync::Arc::make_mut(&mut shape.keys) {
+                                    reshape(&mut key.path);
+                                }
+                                shape.kind = next;
+                                true
+                            },
+                        ),
+                    )
+                    .child(self.number(
+                        "Baseline offset",
+                        shape.baseline,
+                        self.units.pixels(Length::Baseline, 1),
+                        dimension,
+                        cx,
+                        |change, value| {
+                            let Change::Graphic(shape) = change else {
+                                return false;
+                            };
+                            shape.baseline = value;
+                            true
+                        },
+                    ))
+                    .child(self.path_controls(&shape.geometry, cx))
                     .child(self.geometry(&shape.path_at(self.at), cx))
             }
             Change::Animated { property, track } => {
@@ -261,7 +279,7 @@ impl Controls {
         self.number(
             name,
             bounds[index],
-            ("px", 1),
+            self.units.pixels(Length::Clip, index % 2),
             (-100000.0, 100000.0),
             cx,
             move |change, n| {
@@ -343,7 +361,7 @@ impl Controls {
                     self.number(
                         label,
                         coords[axis],
-                        ("px", 2),
+                        self.units.pixels(Length::Point, axis),
                         (-100_000.0, 100_000.0),
                         cx,
                         move |change, n| {
@@ -520,7 +538,7 @@ impl Controls {
             .child(self.number(
                 "Time in cue",
                 key.at,
-                ("s", 3),
+                NumberFormat::fixed("s", 3, 0.01),
                 (0.0, self.duration.max(key.at)),
                 cx,
                 move |change, time| {
@@ -563,13 +581,11 @@ impl Controls {
                 target: cx.entity().downgrade(),
             })
         } else {
-            let scale = if property.is_percent() { 100.0 } else { 1.0 };
-            let (lo, hi) = property.limits();
             form.child(self.number(
                 "Value",
-                value.scalar() * scale,
-                (if property.is_percent() { "%" } else { "" }, 2),
-                (lo * scale, hi * scale),
+                value.scalar(),
+                self.units.property(property),
+                property.limits(),
                 cx,
                 move |change, v| {
                     let Change::Animated { track, .. } = change else {
@@ -578,7 +594,7 @@ impl Controls {
                     if index >= track.keys.len() {
                         return false;
                     }
-                    track.set_key_value(index, Value::Scalar(v / scale));
+                    track.set_key_value(index, Value::Scalar(v));
                     true
                 },
             ))

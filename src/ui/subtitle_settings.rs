@@ -367,8 +367,7 @@ fn dimensions(
                         format!("{id}-{axis}"),
                         name,
                         f64::from(size[axis]),
-                        "px",
-                        0,
+                        super::number_input::NumberFormat::fixed("px", 0, 1.),
                         cx,
                         move |value, editor, _, cx| {
                             if editor.document.project.canvas_from_video

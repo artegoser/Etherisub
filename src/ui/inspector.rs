@@ -11,7 +11,7 @@ use gpui_component::{Disableable, Selectable, Sizable};
 
 use super::color_input::{ColorEvent, ColorInput};
 use super::inspector_font::FontPicker;
-use super::number_input;
+use super::number_input::{self, FrameUnits, Length, NumberFormat, NumberInput};
 use super::scrolling::{ScrollThumb, THUMB_TARGET};
 use super::theme::{Palette, palette};
 use super::{Editor, button_label, icon};
@@ -23,7 +23,7 @@ const FORM_WIDTH: f32 = 420.0;
 const FORM_PADDING: f32 = 12.0;
 const SCROLL_PADDING: f32 = THUMB_TARGET + 4.0;
 pub(super) const MAX_WIDTH: f32 = FORM_WIDTH + FORM_PADDING + SCROLL_PADDING + 1.0;
-const VALUE_WIDTH: f32 = 84.0;
+const VALUE_WIDTH: f32 = 96.0;
 const KEY_BUTTON_WIDTH: f32 = 19.0;
 
 actions!(inspector, [FocusNextField, FocusPreviousField]);
@@ -62,51 +62,29 @@ impl Field {
         usize::from(self == Self::ShapeHeight)
     }
 
-    fn number_format(self) -> Option<number_input::NumberFormat> {
-        if matches!(
-            self,
-            Self::ShapeWidth | Self::ShapeHeight | Self::ShapeBaseline
-        ) {
-            return Some(number_input::NumberFormat {
-                unit: "px",
-                scale: 1.0,
-                decimals: 2,
-                step: 0.25,
-                limits: if self == Self::ShapeBaseline {
+    fn number_format(self, units: FrameUnits<'_>) -> NumberFormat {
+        match self.model_field() {
+            Self::Value(property) => units.property(property),
+            Self::ShapeWidth | Self::ShapeHeight | Self::ShapeBaseline => {
+                let mut format = if self == Self::ShapeBaseline {
+                    units.pixels(Length::Baseline, 1)
+                } else {
+                    units.pixels(Length::Shape, self.shape_axis())
+                };
+                format.limits = if self == Self::ShapeBaseline {
                     (-100_000.0, 100_000.0)
                 } else {
                     (0.01, 100_000.0)
-                },
-            });
-        }
-        let Self::Value(property) = self.model_field() else {
-            return (self == Self::Layer).then_some(number_input::NumberFormat {
-                unit: "",
-                scale: 1.0,
-                decimals: 0,
-                step: 0.25,
-                limits: (f64::from(i32::MIN), f64::from(i32::MAX)),
-            });
-        };
-        use Property::*;
-        let (unit, scale, step) = if property.is_percent() {
-            ("%", 100.0, 0.0025)
-        } else {
-            match property {
-                Size | Outline | OutlineX | OutlineY | ShadowX | ShadowY | Spacing | Blur
-                | Feather => ("px", 1.0, 0.25),
-                RotationX | RotationY | RotationZ => ("°", 1.0, 0.25),
-                ShearX | ShearY => ("", 1.0, 0.01),
-                _ => ("", 1.0, 0.25),
+                };
+                format
             }
-        };
-        Some(number_input::NumberFormat {
-            unit,
-            scale,
-            step,
-            decimals: 2,
-            limits: property.limits(),
-        })
+            Self::Layer => {
+                let mut format = NumberFormat::fixed("", 0, 0.25);
+                format.limits = (f64::from(i32::MIN), f64::from(i32::MAX));
+                format
+            }
+            _ => unreachable!("text field used as a number"),
+        }
     }
 
     fn number(self, cue: &Cue, time: f64) -> f64 {
@@ -153,7 +131,7 @@ impl InspectorTab {
 
 pub struct Inspector {
     inputs: Vec<(Field, Entity<InputState>)>,
-    numbers: Vec<(Field, number_input::NumberInput)>,
+    percent: std::collections::BTreeSet<Length>,
     pub(super) font: FontPicker,
     colors: [Entity<ColorInput>; 4],
     _subscriptions: Vec<Subscription>,
@@ -213,28 +191,19 @@ impl Inspector {
         );
         let mut subscriptions = Vec::new();
         let mut inputs = Vec::new();
-        let mut numbers = Vec::new();
         for field in fields {
-            let state = if let Some(format) = field.number_format() {
-                let input = number_input::NumberInput::new(format, 0.0, window, cx);
-                let state = input.state.clone();
-                numbers.push((field, input));
-                state
-            } else {
-                let state = cx.new(|cx| {
-                    let state = InputState::new(window, cx);
-                    if field == Field::Text {
-                        state
-                            .multi_line(true)
-                            .rows(4)
-                            .placeholder("Enter subtitle text")
-                    } else {
-                        state
-                    }
-                });
-                inputs.push((field, state.clone()));
-                state
-            };
+            let state = cx.new(|cx| {
+                let state = InputState::new(window, cx);
+                if field == Field::Text {
+                    state
+                        .multi_line(true)
+                        .rows(4)
+                        .placeholder("Enter subtitle text")
+                } else {
+                    state
+                }
+            });
+            inputs.push((field, state.clone()));
             subscriptions.push(cx.subscribe_in(
                 &state,
                 window,
@@ -326,7 +295,7 @@ impl Inspector {
         });
         Self {
             inputs,
-            numbers,
+            percent: Default::default(),
             font,
             colors,
             _subscriptions: subscriptions,
@@ -349,15 +318,6 @@ impl Inspector {
             .1
     }
 
-    fn number(&self, field: Field) -> &number_input::NumberInput {
-        &self
-            .numbers
-            .iter()
-            .find(|(key, _)| *key == field)
-            .expect("numeric input")
-            .1
-    }
-
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         super::value_field::has_focus(window, cx)
             || self.font.has_focus(window, cx)
@@ -368,9 +328,7 @@ impl Inspector {
             || self
                 .inputs
                 .iter()
-                .map(|(_, input)| input)
-                .chain(self.numbers.iter().map(|(_, number)| &number.state))
-                .any(|state| state.read(cx).focus_handle(cx).is_focused(window))
+                .any(|(_, state)| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub(super) fn show_shape(&mut self, window: &mut Window, cx: &mut App) {
@@ -446,7 +404,13 @@ impl Editor {
             .selected_text(cue)
             .filter(|_| property.inline())
             .map_or_else(
-                || cue.value(property, time),
+                || {
+                    if property.is_color() {
+                        cue.value(property, time)
+                    } else {
+                        Value::Scalar(cue.sample(property, time))
+                    }
+                },
                 |selection| self.text_run(cue, selection.start).value(property, time),
             )
     }
@@ -455,6 +419,33 @@ impl Editor {
         match field.model_field() {
             Field::Value(property) => self.value_at(cue, property, time).scalar(),
             _ => field.number(cue, time),
+        }
+    }
+
+    pub(super) fn frame_units(&self) -> FrameUnits<'_> {
+        FrameUnits {
+            size: self.document.project.canvas_size(),
+            percent: &self.inspector.percent,
+        }
+    }
+
+    pub(super) fn toggle_unit(
+        &mut self,
+        group: Length,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.inspector.percent.remove(&group) {
+            self.inspector.percent.insert(group);
+        }
+        self.sync_inspector(self.playback.time, false, window, cx);
+        cx.notify();
+    }
+
+    fn numeric_input(&self, field: Field) -> NumberInput {
+        NumberInput {
+            state: self.inspector.field(field).clone(),
+            format: field.number_format(self.frame_units()),
         }
     }
 
@@ -470,15 +461,12 @@ impl Editor {
                 Field::Text => cue.text.clone(),
                 Field::Start => timecode(cue.start, '.', 3),
                 Field::End => timecode(cue.end, '.', 3),
-                _ => unreachable!("number field used as text"),
+                _ => field
+                    .number_format(self.frame_units())
+                    .format(self.number_at(*field, cue, time)),
             };
             if input.read(cx).value().as_str() != value {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
-            }
-        }
-        for (field, input) in &self.inspector.numbers {
-            if force || !input.state.read(cx).focus_handle(cx).is_focused(window) {
-                input.sync(self.number_at(*field, cue, time), window, cx);
             }
         }
         for (state, fields) in self.inspector.colors.iter().zip(Property::COLORS) {
@@ -702,14 +690,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cue().is_none() {
-            return;
-        }
-        if self.playback.clock.is_some() {
-            self.toggle_play(window, cx);
-        }
-        let cue = self.cue().unwrap();
-        self.inspector.value_drag = Some(self.inspector.number(field).begin(
+        let Some(cue) = self.cue() else { return };
+        self.inspector.value_drag = Some(self.numeric_input(field).begin(
             (field, cue.id),
             self.number_at(field, cue, self.playback.time),
             &self.focus,
@@ -717,13 +699,6 @@ impl Editor {
             window,
             cx,
         ));
-        if !self
-            .cue()
-            .is_some_and(|cue| self.inspector.selected_text(cue).is_some())
-            && let Field::Value(property) = field.model_field()
-        {
-            self.choose_property(property, cx);
-        }
         cx.notify();
     }
 
@@ -743,6 +718,7 @@ impl Editor {
         if self.selected != Some(drag.target.1) {
             return false;
         }
+        let delta = drag.drag_delta(delta);
         let delta = if window.modifiers().shift {
             delta * 0.1
         } else {
@@ -751,6 +727,9 @@ impl Editor {
         let Some(((field, _), value)) = drag.advance(delta) else {
             return false;
         };
+        if self.playback.clock.is_some() {
+            self.toggle_play(window, cx);
+        }
         match field.model_field() {
             Field::Value(property) => self.set_inspector_value(property, value, cx),
             Field::Layer => self.set_layer(value.round() as i32, cx),
@@ -766,11 +745,8 @@ impl Editor {
     }
 
     fn sync_property_inputs(&self, field: Field, cue: &Cue, window: &mut Window, cx: &mut App) {
-        self.inspector.number(field).sync(
-            self.number_at(field, cue, self.playback.time),
-            window,
-            cx,
-        );
+        self.numeric_input(field)
+            .sync(self.number_at(field, cue, self.playback.time), window, cx);
         let linked = match field {
             Field::Value(Property::Width) => Some(Field::Value(Property::X)),
             Field::Value(Property::Size) => Some(Field::ToolbarSize),
@@ -778,7 +754,7 @@ impl Editor {
             _ => None,
         };
         if let Some(linked) = linked {
-            self.inspector.number(linked).sync(
+            self.numeric_input(linked).sync(
                 self.number_at(linked, cue, self.playback.time),
                 window,
                 cx,
@@ -818,13 +794,25 @@ impl Editor {
         id: impl Into<ElementId>,
         cx: &mut Context<Self>,
     ) -> Input {
-        self.inspector.number(field).view(
+        self.numeric_input(field).view(
             id,
             cx.listener(move |editor, event, window, cx| {
                 editor.begin_property_scrub(field, event, window, cx);
             }),
             cx,
         )
+    }
+
+    pub(super) fn release_property_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self
+            .inspector
+            .value_drag
+            .as_ref()
+            .and_then(|drag| drag.click_unit());
+        self.finish_property_scrub(cx);
+        if let Some(group) = group {
+            self.toggle_unit(group, window, cx);
+        }
     }
 
     pub(super) fn finish_property_scrub(&mut self, cx: &mut Context<Self>) {
@@ -878,35 +866,38 @@ impl Editor {
             | Field::ShapeWidth
             | Field::ShapeHeight
             | Field::ShapeBaseline => {
-                let format = self.inspector.number(field).format;
-                if let Some(value) = format.parse(value) {
-                    match field.model_field() {
-                        Field::Layer if value == format.clamp(value) => {
-                            self.set_layer(value as i32, cx)
-                        }
-                        Field::Layer => {
-                            self.report("Enter a whole number in the layer range", cx);
-                            return;
-                        }
-                        Field::ShapeWidth | Field::ShapeHeight | Field::ShapeBaseline => {
-                            let value = format.clamp(value);
-                            if self.cue().is_some_and(|cue| {
-                                (field.number(cue, self.playback.time) - value).abs()
-                                    >= format.half_display_unit()
-                            }) {
-                                self.set_shape_value(field, value, cx);
+                let format = field.number_format(self.frame_units());
+                let typed = value.trim();
+                if let Some(value) = format.parse(typed) {
+                    if field == Field::Layer && value != format.clamp(value) {
+                        self.report("Enter a whole number in the layer range", cx);
+                        return;
+                    }
+                    let value = format.clamp(value);
+                    if let Some(cue) = self.cue()
+                        && format.changed(
+                            self.number_at(field, cue, self.playback.time),
+                            typed,
+                            value,
+                        )
+                    {
+                        match field.model_field() {
+                            Field::Layer => self.set_layer(value as i32, cx),
+                            Field::Value(property) => self.set_inspector_value(property, value, cx),
+                            Field::ShapeWidth | Field::ShapeHeight | Field::ShapeBaseline => {
+                                self.set_shape_value(field, value, cx)
                             }
+                            _ => unreachable!(),
                         }
-                        Field::Value(property) => {
-                            let value = format.clamp(value);
-                            if self.cue().is_some_and(|cue| {
-                                (self.number_at(field, cue, self.playback.time) - value).abs()
-                                    >= format.half_display_unit()
-                            }) {
-                                self.set_inspector_value(property, value, cx);
-                            }
-                        }
-                        _ => unreachable!(),
+                    }
+                    if let Some(cue) = self.cue()
+                        && self
+                            .inspector
+                            .field(field)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    {
+                        self.sync_property_inputs(field, cue, window, cx);
                     }
                     false
                 } else {

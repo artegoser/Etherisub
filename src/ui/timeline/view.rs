@@ -128,6 +128,7 @@ impl Editor {
         let show_playhead_keys = self.show_playhead_keys();
         let current_frame = show_playhead_keys.then(|| self.document.project.frame(time));
         let target = self.graph_target();
+        let graph_format = self.graph_format(&target);
         let key = self.selected_graph_key(show_playhead_keys);
         let drag = self.timeline_drag;
         let snap_line = match drag {
@@ -198,6 +199,7 @@ impl Editor {
                 drag,
                 graph_range,
                 graph_channel: self.graph_channel,
+                graph_format,
                 visible,
                 key_selection,
                 inline_keys: self.formatting_editor.inline_keys.clone(),
@@ -245,6 +247,7 @@ struct TimelineCanvas {
     drag: Option<TimelineDrag>,
     graph_range: Option<Range>,
     graph_channel: super::Channel,
+    graph_format: crate::ui::number_input::NumberFormat,
     visible: Vec<Clip>,
     key_selection: BTreeSet<KeyId>,
     inline_keys: BTreeSet<usize>,
@@ -290,6 +293,7 @@ impl RenderOnce for TimelineCanvas {
             drag,
             graph_range,
             graph_channel,
+            graph_format,
             visible,
             key_selection,
             inline_keys,
@@ -844,7 +848,7 @@ impl RenderOnce for TimelineCanvas {
                         },
                     );
                     if let Some(graph) = &graph {
-                        graph.paint_scale(axis, window, cx);
+                        graph.paint_scale(axis, graph_format, window, cx);
                         if graph_range.is_some() {
                             label(
                                 window,

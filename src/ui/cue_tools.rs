@@ -256,6 +256,7 @@ impl Editor {
         let p = palette(cx);
         let project = &self.document.project;
         let counts = project.style_usage();
+        let font_size = self.frame_units().property(Property::Size);
         let managing = cue.is_none();
         let current = if managing {
             self.managed_style_name().map(str::to_owned)
@@ -280,8 +281,10 @@ impl Editor {
                     .unwrap_or(Property::Size.default_value())
                     .scalar();
                 let label = format!(
-                    "{} · {size:.1} px · {count} {}",
+                    "{} · {} {} · {count} {}",
                     style.font,
+                    font_size.format(size),
+                    font_size.unit,
                     if count == 1 { "cue" } else { "cues" }
                 );
                 div()

@@ -128,7 +128,7 @@ impl Editor {
             if self.formatting_editor.drag.take().is_some() {
                 self.finish_history();
             }
-            self.finish_property_scrub(cx);
+            self.release_property_scrub(window, cx);
             self.finish_cue_range(event.position.x, window, cx);
             if self
                 .preview_drag

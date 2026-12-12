@@ -62,40 +62,8 @@ impl Drag {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct NumberFormat {
-    pub unit: &'static str,
-    pub scale: f64,
-    pub decimals: usize,
-    pub step: f64,
-    pub limits: (f64, f64),
-}
-
-impl NumberFormat {
-    pub(super) fn parse(self, text: &str) -> Option<f64> {
-        let text = text.trim();
-        let text = text
-            .strip_suffix(self.unit)
-            .unwrap_or(text)
-            .trim()
-            .replace(',', ".");
-        let number = text.parse::<f64>().ok()?;
-        (number.is_finite() && (self.decimals != 0 || number.fract() == 0.0))
-            .then_some(number / self.scale)
-    }
-
-    pub(super) fn clamp(self, value: f64) -> f64 {
-        value.clamp(self.limits.0, self.limits.1)
-    }
-
-    pub(super) fn half_display_unit(self) -> f64 {
-        0.5 * 10_f64.powi(-(self.decimals as i32)) / self.scale
-    }
-
-    pub(super) fn format(self, value: f64) -> String {
-        format!("{:.*}", self.decimals, value * self.scale)
-    }
-}
+mod units;
+pub(super) use units::{FrameUnits, Length, NumberFormat};
 
 pub(super) struct NumberInput {
     pub(super) state: Entity<InputState>,
@@ -151,6 +119,13 @@ impl NumberInput {
                     .text_color(rgb(p.muted))
                     .cursor(CursorStyle::ResizeLeftRight)
                     .hover(move |style| style.text_color(rgb(p.accent_text())))
+                    .when(self.format.switch().is_some(), |suffix| {
+                        suffix.tooltip(|_, cx| {
+                            cx.new(|_| gpui_component::tooltip::Tooltip::new(
+                                "Click to switch px / % · Drag to adjust · Shift for fine changes",
+                            )).into()
+                        })
+                    })
                     .when_else(
                         unit.is_empty(),
                         |suffix| suffix.child(icon("arrows-move").size(px(11.0))),
@@ -181,6 +156,7 @@ impl NumberInput {
             value,
             format: self.format,
             pointer: Drag::new(event.position.x),
+            pending: self.format.switch().map(|_| 0.),
         }
     }
 }
@@ -190,9 +166,25 @@ pub(super) struct Scrub<K> {
     value: f64,
     format: NumberFormat,
     pointer: Drag,
+    pending: Option<f64>,
 }
 
 impl<K: Copy> Scrub<K> {
+    pub(super) fn click_unit(&self) -> Option<Length> {
+        self.pending.and(self.format.switch())
+    }
+
+    pub(super) fn drag_delta(&mut self, delta: f64) -> f64 {
+        let Some(distance) = &mut self.pending else {
+            return delta;
+        };
+        *distance += delta;
+        if distance.abs() < 3. {
+            return 0.;
+        }
+        self.pending.take().unwrap()
+    }
+
     pub(super) fn advance(&mut self, delta: f64) -> Option<(K, f64)> {
         let next = self.format.clamp(self.value + delta * self.format.step);
         if delta == 0.0 || next == self.value {
@@ -280,13 +272,8 @@ mod tests {
 
     #[test]
     fn typed_and_displayed_units_use_the_same_scale() {
-        let opacity = NumberFormat {
-            unit: "%",
-            scale: 100.0,
-            decimals: 2,
-            step: 0.0025,
-            limits: (0.0, 1.0),
-        };
+        let mut opacity = NumberFormat::percent();
+        opacity.limits = (0., 1.);
         assert_eq!(opacity.format(0.5), "50.00");
         assert_eq!(opacity.parse("50,00 %"), Some(0.5));
         assert_eq!(opacity.parse("50%%"), None);
@@ -296,15 +283,31 @@ mod tests {
             Some(1.0)
         );
 
-        let whole = NumberFormat {
-            unit: "px",
-            scale: 1.0,
-            decimals: 0,
-            step: 0.125,
-            limits: (0.0, 12.0),
-        };
+        let whole = NumberFormat::fixed("px", 0, 0.125);
         assert_eq!(whole.parse("5.5"), None);
         assert_eq!(whole.parse("12 px"), Some(12.0));
+    }
+
+    #[test]
+    fn small_pointer_jitter_is_a_click_but_dragging_never_switches_units() {
+        use super::{Drag, FrameUnits, Length, Scrub};
+        let format = FrameUnits {
+            size: [1920, 1080],
+            percent: &Default::default(),
+        }
+        .property(crate::model::Property::X);
+        let mut scrub = Scrub {
+            target: (),
+            value: 0.5,
+            format,
+            pointer: Drag::new(px(10.)),
+            pending: Some(0.),
+        };
+        assert_eq!(scrub.drag_delta(1.), 0.);
+        assert_eq!(scrub.click_unit(), Some(Length::Position));
+        assert_eq!(scrub.drag_delta(4.), 5.);
+        assert_eq!(scrub.drag_delta(-5.), -5.);
+        assert_eq!(scrub.click_unit(), None);
     }
 
     #[test]

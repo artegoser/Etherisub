@@ -19,6 +19,12 @@
 - Import and export ETHS, ASS, SSA, SRT, WebVTT, Enhanced LRC and TTML. Save editable projects as `.ether`.
 - Manage embedded audio and subtitle tracks, or render subtitles into the video.
 
+### Editing in pixels or percentages
+
+Position and size fields start in video pixels, independent of preview zoom. Click the unit to switch between `px` and `%` for related fields, or type either unit directly. For example, on a 1920 × 1080 video, `50%` for X is `960px` and `5%` for font size is `54px`. Drag the inspector unit to adjust a value and hold Shift for fine changes.
+
+Without video, these fields use the project canvas, which defaults to 1920 × 1080. Unit choices last for the editing session. Switching units leaves the subtitle data and keys unchanged.
+
 ## Portable subtitles
 
 An `.ether` project wraps an editable `.eths` track with the media path, playhead, frame rate and optional editor canvas. The standalone track includes styles, embedded fonts, timings, animation and vector artwork. To use it in a player without ETHS support, export ASS.

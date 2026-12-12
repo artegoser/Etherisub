@@ -1,6 +1,7 @@
 use crate::model::{Property, Value, track_tools::CueStyle};
 use crate::ui::{
     Editor, button, formatting,
+    number_input::Length,
     selector::{Choice, Selector},
     value_field::{self, ValueField},
 };
@@ -39,22 +40,13 @@ impl Editor {
         let family = self.inspector.font.view(&style.font, px(28.), cx);
         let field = |p: Property| {
             let name = name.to_owned();
-            let (scale, unit) = if p.is_percent() {
-                (100., "%")
-            } else if p == RotationZ {
-                (1., "°")
-            } else {
-                (1., "px")
-            };
             ValueField::number(
                 format!("style-{name}-{p:?}"),
                 p.label(),
-                value(p).scalar() * scale,
-                unit,
-                2,
+                value(p).scalar(),
+                self.frame_units().property(p),
                 cx,
                 move |v, editor, _, cx| {
-                    let v = v / scale;
                     if p.clamp(v) != v {
                         return false;
                     }
@@ -206,8 +198,8 @@ impl Editor {
                                 format!("shared-margin-{name}-{i}"),
                                 label,
                                 style.margins.unwrap_or_default()[i],
-                                "px",
-                                1,
+                                self.frame_units()
+                                    .pixels(Length::Margin, usize::from(i == 2)),
                                 cx,
                                 move |v, editor, _, cx| {
                                     v >= 0.
