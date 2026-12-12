@@ -196,6 +196,71 @@ pub(super) fn write_inline(property: Property, track: &Track, out: &mut String) 
     }
 }
 
+/// Omit interior samples of a straight ramp without changing the editable keys.
+/// A new linear segment needs fresh handles when the source had anchored tangents.
+fn redundant(a: &Keyframe, b: &Keyframe, c: &Keyframe) -> bool {
+    if power(a, b) != Some(1) || power(b, c) != Some(1) {
+        return false;
+    }
+    match (
+        a.value.interpolate(c.value, (b.at - a.at) / (c.at - a.at)),
+        b.value,
+    ) {
+        (Value::Scalar(x), Value::Scalar(y)) => close(x, y),
+        (Value::Rgb(x), Value::Rgb(y)) => x.into_iter().zip(y).all(|(x, y)| close(x, y)),
+        _ => false,
+    }
+}
+
+fn simplify(track: &mut Track) {
+    let mut keys: Vec<Keyframe> = Vec::with_capacity(track.keys.len());
+    for key in track.keys.drain(..) {
+        while let [.., a, b] = keys.as_slice()
+            && redundant(a, b, &key)
+        {
+            keys.pop();
+            keys.last_mut().unwrap().curve = Default::default();
+        }
+        keys.push(key);
+    }
+    track.keys = keys;
+}
+
+pub(super) fn simplified(cue: &Cue) -> Option<Cue> {
+    let reducible = |track: &Track| {
+        track
+            .keys
+            .windows(3)
+            .any(|k| redundant(&k[0], &k[1], &k[2]))
+    };
+    if cue.ass_event.is_some()
+        || !(cue.tracks.values().any(reducible)
+            || cue
+                .layout
+                .formatting
+                .iter()
+                .flat_map(|b| &b.changes)
+                .any(|c| matches!(c,Change::Animated{track,..} if reducible(track))))
+    {
+        return None;
+    }
+    let mut result = cue.clone();
+    for track in result.tracks.values_mut().filter(|t| t.keys.len() > 2) {
+        simplify(track);
+    }
+    for change in result
+        .layout
+        .formatting
+        .iter_mut()
+        .flat_map(|b| &mut b.changes)
+    {
+        if let Change::Animated { track, .. } = change {
+            simplify(track);
+        }
+    }
+    Some(result)
+}
+
 pub(super) fn compile(project: &Project, cue: &Cue) -> Option<Animation> {
     use Property::*;
     if cue.ass_event.is_some()
@@ -353,11 +418,13 @@ pub(super) fn linear_segments(cue: &Cue) -> Option<Vec<f64>> {
             .formatting
             .iter()
             .flat_map(|b| &b.changes)
-            .any(|c| {
-                matches!(
-                    c,
-                    Change::Animated { .. } | Change::Highlight { .. } | Change::ResetStyle(_)
-                )
+            .any(|c| match c {
+                Change::Animated { track, .. } => track
+                    .keys
+                    .windows(2)
+                    .any(|p| power(&p[0], &p[1]) != Some(1)),
+                Change::Highlight { .. } | Change::ResetStyle(_) => true,
+                _ => false,
             })
     {
         return None;
@@ -407,39 +474,55 @@ pub(super) fn rebase_segment(segment: &mut Cue, cue: &Cue, start: f64, end: f64)
     segment.end = end;
     let (a, b) = (start - cue.start, end - cue.start);
     for (property, track) in &mut segment.tracks {
-        let source = &cue.tracks[property];
-        if source.keys.len() < 2 {
-            continue;
+        rebase_track(*property, track, &cue.tracks[property], a, b);
+    }
+    let changes = segment
+        .layout
+        .formatting
+        .iter_mut()
+        .flat_map(|b| &mut b.changes);
+    let source = cue.layout.formatting.iter().flat_map(|b| &b.changes);
+    for (change, original) in changes.zip(source) {
+        if let (Change::Animated { property, track }, Change::Animated { track: source, .. }) =
+            (change, original)
+        {
+            rebase_track(*property, track, source, a, b);
         }
-        let first = source.sample(a);
-        let last = source.sample(b);
+    }
+}
+
+fn rebase_track(property: Property, track: &mut Track, source: &Track, a: f64, b: f64) {
+    if source.keys.len() < 2 {
+        return;
+    }
+    let first = source.sample(a);
+    let last = source.sample(b);
+    track.keys.clear();
+    track.value = first;
+    let mut push = |time, value| {
+        track.set_key(time, value);
+    };
+    push(0., first);
+    if !matches!(property, Property::X | Property::Y) && !Property::CLIP.contains(&property) {
+        for key in source
+            .keys
+            .iter()
+            .filter(|k| k.at > a + 1e-6 && k.at < b - 1e-6)
+        {
+            push(key.at - a, key.value);
+        }
+    }
+    push(b - a, last);
+    if property == Property::Opacity {
+        if track.keys.len() > 2 && track.keys[1].value == first {
+            track.keys.remove(0);
+        }
+        if track.keys.len() > 2 && track.keys[track.keys.len() - 2].value == last {
+            track.keys.pop();
+        }
+    }
+    if track.keys.iter().all(|key| key.value == first) {
         track.keys.clear();
-        track.value = first;
-        let mut push = |time, value| {
-            track.set_key(time, value);
-        };
-        push(0., first);
-        if !matches!(property, Property::X | Property::Y) && !Property::CLIP.contains(property) {
-            for key in source
-                .keys
-                .iter()
-                .filter(|k| k.at > a + 1e-6 && k.at < b - 1e-6)
-            {
-                push(key.at - a, key.value);
-            }
-        }
-        push(end - start, last);
-        if *property == Property::Opacity {
-            if track.keys.len() > 2 && track.keys[1].value == first {
-                track.keys.remove(0);
-            }
-            if track.keys.len() > 2 && track.keys[track.keys.len() - 2].value == last {
-                track.keys.pop();
-            }
-        }
-        if track.keys.iter().all(|key| key.value == first) {
-            track.keys.clear();
-        }
     }
 }
 
@@ -488,6 +571,45 @@ mod tests {
         let ass = std::str::from_utf8(&bytes)?;
         assert_eq!(ass.matches("Dialogue:").count(), 2);
         assert_eq!(ass.matches(r"\move(").count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn straight_ramps_and_turns_keep_compact_inline_animation() -> anyhow::Result<()> {
+        let mut p = Project::default();
+        p.add(0., 2., "ab");
+        let cue = &mut p.cues[0];
+        let x = cue.track_mut(Property::X);
+        for (t, v) in [(0., 0.1), (1., 0.5), (2., 0.9)] {
+            x.set_key(t, Value::Scalar(v));
+        }
+        let mut size = x.clone();
+        for (i, key) in size.keys.iter_mut().enumerate() {
+            key.value = Value::Scalar(10. + 10. * i as f64);
+        }
+        size.value = size.keys[0].value;
+        cue.layout
+            .formatting
+            .push(crate::model::formatting::FormatChange {
+                character: 1,
+                changes: vec![Change::Animated {
+                    property: Property::Size,
+                    track: size,
+                }],
+            });
+        for (end, count) in [(0.9, 1), (0.1, 2)] {
+            p.cues[0].track_mut(Property::X).keys[2].value = Value::Scalar(end);
+            let mut out = vec![];
+            assert!(encode(&p, &mut out, false)?.is_empty());
+            let text = String::from_utf8(out)?;
+            for tag in [r"\move(", r"\t(", "Dialogue:"] {
+                assert_eq!(text.matches(tag).count(), count, "{text}");
+            }
+            if count == 2 {
+                assert!(text.contains(r"\fs20\t(0,1000,\fs30)"));
+            }
+            assert_eq!(p.cues[0].tracks[&Property::X].keys.len(), 3);
+        }
         Ok(())
     }
 

@@ -1249,6 +1249,8 @@ fn encode_cue(
     warnings: &mut Vec<&'static str>,
     fallback_styles: [&str; 2],
 ) -> Result<()> {
+    let simplified = (!preview).then(|| animation::simplified(cue)).flatten();
+    let cue = simplified.as_ref().unwrap_or(cue);
     let animated_path = cue.paths().any(|shape| !shape.keys.is_empty());
     let animated = cue.layout.formatting.iter().flat_map(|block| &block.changes)
         .any(|change| matches!(change,Change::Animated{track,..} if !animation::inline_supported(track))) || cue.paths().any(|shape| shape.keys.len() > 1)
