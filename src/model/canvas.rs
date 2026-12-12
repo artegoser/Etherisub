@@ -8,6 +8,15 @@ use super::{
 };
 
 impl Project {
+    pub(crate) fn new_cue(&self, id: u64, start: f64, end: f64, text: impl Into<String>) -> Cue {
+        let mut cue = Cue::new(id, start, end, text);
+        cue.apply_frame_defaults(
+            self.height,
+            self.rendering.scale_outline_and_shadow != Some(false),
+        );
+        cue
+    }
+
     pub(crate) fn fit_video_canvas(&mut self, canvas: [u32; 2]) {
         if !canvas
             .into_iter()
@@ -117,6 +126,22 @@ impl Project {
     }
 }
 
+impl Cue {
+    // Implicit defaults have the same proportions as explicit defaults.
+    fn apply_frame_defaults(&mut self, height: u32, scale_outline: bool) {
+        if height == DEFAULT_CANVAS[1] {
+            return;
+        }
+        let ratio = f64::from(height) / f64::from(DEFAULT_CANVAS[1]);
+        for property in [Property::Size, Property::Outline] {
+            if (property == Property::Size || scale_outline) && !self.tracks.contains_key(&property)
+            {
+                self.track_mut(property).scale(ratio);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Units {
     Resize,
@@ -177,6 +202,12 @@ impl CanvasScale {
         ]
     }
 
+    // Imported scripts can request separate layout and drawing resolutions.
+    // Native uniform outlines stay uniform even when the aspect ratio changes.
+    fn stretch_border(&self) -> bool {
+        self.layout[0] != self.layout[1] && self.border[0] != self.border[1]
+    }
+
     fn cue(&self, cue: &mut Cue, canvas: [u32; 2]) {
         let materialize_defaults = match self.units {
             Units::Resize => true,
@@ -184,10 +215,7 @@ impl CanvasScale {
             Units::Expand => false,
         };
         let text = cue.shape.is_none();
-        if self.units == Units::Resize
-            && self.border[0] != self.border[1]
-            && !cue.tracks.contains_key(&Property::OutlineX)
-        {
+        if self.stretch_border() && !cue.tracks.contains_key(&Property::OutlineX) {
             let outline = cue.track_mut(Property::Outline).clone();
             cue.tracks.insert(Property::OutlineX, outline);
         }
@@ -201,6 +229,9 @@ impl CanvasScale {
         }
         for (&property, track) in &mut cue.tracks {
             self.track(track, property, text);
+        }
+        if self.units == Units::Expand {
+            cue.apply_frame_defaults(canvas[1], self.border == self.pixels);
         }
         if let Some([left, right, vertical]) = &mut cue.layout.margins {
             *left = self.scaled(*left, self.pixels[0]);
@@ -239,9 +270,7 @@ impl CanvasScale {
         for index in (0..changes.len()).rev() {
             match &mut changes[index] {
                 Change::Property { property, value }
-                    if *property == Property::Outline
-                        && self.units == Units::Resize
-                        && self.border[0] != self.border[1] =>
+                    if *property == Property::Outline && self.stretch_border() =>
                 {
                     let mut horizontal = *value;
                     self.property(Property::OutlineX, &mut horizontal, text);

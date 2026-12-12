@@ -292,6 +292,8 @@ mod tests {
             let cue = &playback.cues[0];
             close(cue.sample(Property::Size, 0.), h * 0.05);
             close(cue.sample(Property::Outline, 0.), h / 360.);
+            close(cue.sample(Property::OutlineX, 0.), h / 360.);
+            assert!(!cue.tracks.contains_key(&Property::OutlineX));
             close(cue.sample(Property::ShadowX, 0.), w / 160.);
             close(cue.sample(Property::Blur, 0.), h / 180.);
             close(
@@ -308,6 +310,33 @@ mod tests {
                 close(left, w * x);
                 close(top, h * 0.25);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_playback_and_video_resize_agree_on_default_sizes_and_explicit_axes() -> Result<()> {
+        let mut project = Project::default();
+        project.add(0., 2., "Default");
+        project.add(2., 4., "Wide outline");
+        project.cues[1].set_value(Property::OutlineX, 2., 12.);
+        let mut bytes = Vec::new();
+        write(&project, &mut bytes)?;
+        let mut resized = read(&bytes)?;
+        let portrait = [1080, 1920];
+        resized.fit_video_canvas(portrait);
+        let direct = read_at(&bytes, portrait)?;
+        for mut p in [direct, resized] {
+            p.add(4., 6., "New");
+            close(p.cues[2].sample(Property::Size, 4.), 96.);
+            close(p.cues[2].sample(Property::OutlineX, 4.), 1920. / 360.);
+            close(p.cues[0].sample(Property::Size, 0.), 96.);
+            close(p.cues[0].sample(Property::OutlineX, 0.), 1920. / 360.);
+            close(
+                p.cues[1].sample(Property::OutlineX, 2.),
+                12. * 1080. / 1920.,
+            );
+            close(p.cues[1].sample(Property::OutlineY, 2.), 1920. / 360.);
         }
         Ok(())
     }

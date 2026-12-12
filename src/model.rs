@@ -947,7 +947,7 @@ impl Project {
 
     pub fn add(&mut self, start: f64, end: f64, text: impl Into<String>) -> u64 {
         let id = self.cues.iter().map(|cue| cue.id).max().unwrap_or(0) + 1;
-        self.cues.push(Cue::new(id, start, end, text));
+        self.cues.push(self.new_cue(id, start, end, text));
         id
     }
 

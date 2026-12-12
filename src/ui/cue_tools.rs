@@ -355,10 +355,8 @@ impl Editor {
                         "New style",
                         false,
                         cx.listener(|editor, _, _, cx| {
-                            let mut defaults = crate::model::Project::default();
-                            defaults.add(0., 1., "");
-                            defaults.fit_video_canvas(editor.document.project.canvas_size());
-                            let style = CueStyle::from_cue(&defaults.cues[0], 0.);
+                            let sample = editor.document.project.new_cue(1, 0., 1., "");
+                            let style = CueStyle::from_cue(&sample, 0.);
                             if let Some(name) =
                                 editor.document.project.insert_style_copy("Style", style)
                             {
