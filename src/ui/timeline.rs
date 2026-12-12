@@ -204,7 +204,7 @@ impl Axis {
     }
 
     pub(super) fn width(self) -> f64 {
-        f64::from(f32::from(self.bounds.size.width - px(GUTTER + SCROLLBAR))).max(1.0)
+        f64::from(f32::from(self.bounds.size.width - px(GUTTER))).max(1.0)
     }
 
     pub(super) fn start_x(self) -> Pixels {
@@ -1049,6 +1049,21 @@ mod tests {
     }
 
     #[test]
+    fn shared_time_axis_reaches_the_right_edge_under_the_scroll_overlay() {
+        let bounds = Bounds::new(point(px(50.), px(20.)), size(px(1000.), px(90.)));
+        let axis = Axis::new(
+            View {
+                start: 5.,
+                span: 12.,
+            },
+            bounds,
+        );
+        assert_eq!(axis.audio_rect().right(), bounds.right());
+        assert_eq!(axis.x(axis.view.end()), bounds.right());
+        assert_eq!(axis.time(bounds.right()), axis.view.end());
+    }
+
+    #[test]
     fn horizontal_zoom_preserves_time_beneath_pointer() {
         let bounds = Bounds::new(point(px(50.), px(0.)), size(px(1000.), px(200.)));
         let mut view = View {
@@ -1402,10 +1417,7 @@ mod tests {
                 start: 0.0,
                 span: 1000.0,
             },
-            Bounds::new(
-                point(px(0.0), px(0.0)),
-                size(px(GUTTER + super::SCROLLBAR + 100.0), px(90.0)),
-            ),
+            Bounds::new(point(px(0.0), px(0.0)), size(px(GUTTER + 100.0), px(90.0))),
         );
         let intervals = (0..500).map(|i| (f64::from(i) * 2.0, f64::from(i) * 2.0 + 1.0));
         assert_eq!(
@@ -1428,10 +1440,7 @@ mod tests {
 
     #[test]
     fn cue_overview_groups_stay_at_the_same_times_while_panning() {
-        let bounds = Bounds::new(
-            point(px(0.0), px(0.0)),
-            size(px(GUTTER + super::SCROLLBAR + 100.0), px(90.0)),
-        );
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(GUTTER + 100.0), px(90.0)));
         let cues = [(240.0, 250.0), (287.0, 295.0), (401.0, 406.0)];
         for start in [190.0, 205.0, 249.0, 253.0, 259.9, 281.0] {
             let axis = Axis::new(
@@ -1458,10 +1467,7 @@ mod tests {
 
     #[test]
     fn overview_zoom_keeps_the_anchored_edge_and_reveals_gaps_monotonically() {
-        let bounds = Bounds::new(
-            point(px(0.), px(0.)),
-            size(px(GUTTER + super::SCROLLBAR + 1000.), px(90.)),
-        );
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(GUTTER + 1000.), px(90.)));
         let anchor = 3652.125;
         let mut view = View {
             start: anchor - 95.,

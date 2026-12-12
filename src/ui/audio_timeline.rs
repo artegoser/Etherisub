@@ -604,16 +604,12 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{AudioHit, Axis, GUTTER, HEIGHT, Project, View, audio_hit, boundary_at};
-    use crate::ui::scrolling::THUMB_TARGET;
     use gpui::{Bounds, point, px, size};
 
     fn axis(span: f64) -> Axis {
         Axis::new(
             View { start: 0.0, span },
-            Bounds::new(
-                point(px(0.), px(0.)),
-                size(px(GUTTER + THUMB_TARGET + 1000.), px(HEIGHT)),
-            ),
+            Bounds::new(point(px(0.), px(0.)), size(px(GUTTER + 1000.), px(HEIGHT))),
         )
     }
 
