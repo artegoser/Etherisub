@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -49,23 +49,53 @@ enum FolderJoin {
     Separate,
 }
 
-fn paint_tab(window: &mut Window, bounds: Bounds<Pixels>, color: u32) {
+#[derive(Clone, Copy, Default)]
+struct FolderHover {
+    entered: bool,
+    started: Option<Instant>,
+    from: f32,
+    shown: f32,
+}
+
+impl FolderHover {
+    fn advance(&mut self, entered: bool, now: Instant) -> f32 {
+        if self.entered != entered {
+            self.entered = entered;
+            self.from = self.shown;
+            self.started = Some(now);
+        }
+        if let Some(started) = self.started {
+            let (target, seconds) = if entered { (1., 0.145) } else { (0., 0.115) };
+            let t = (now.duration_since(started).as_secs_f32() / seconds).min(1.);
+            self.shown = target + (self.from - target) * (1. - t).powi(2);
+            if t >= 1. || self.shown == target {
+                self.started = None;
+            }
+        }
+        self.shown
+    }
+}
+
+fn paint_tab(window: &mut Window, bounds: Bounds<Pixels>, color: u32, extent: f32) {
     let bounds = snap_bounds(window, bounds);
     let x = bounds.left();
     let end = bounds.right();
-    let top = bounds.top() + px(3.);
-    let bottom = bounds.bottom();
-    let foot = px(FOOT);
-    let radius = foot / 2.;
+    let inset = (bounds.size.height - px(24.)) / 2. * (1. - extent);
+    let top = bounds.top() + inset + px(3. * extent);
+    let bottom = bounds.bottom() - inset;
+    // The badge's inward bottom corners unroll into the tab's outward curves.
+    let foot = -5. + (FOOT + 5.) * extent;
+    let bend = bottom - px(foot.abs());
+    let radius = px(5. + (FOOT / 2. - 5.) * extent);
     let mut path = PathBuilder::fill();
-    path.move_to(point(x - foot, bottom));
-    path.curve_to(point(x, bottom - foot), point(x, bottom));
+    path.move_to(point(x - px(foot), bottom));
+    path.curve_to(point(x, bend), point(x, bottom));
     path.line_to(point(x, top + radius));
     path.curve_to(point(x + radius, top), point(x, top));
     path.line_to(point(end - radius, top));
     path.curve_to(point(end, top + radius), point(end, top));
-    path.line_to(point(end, bottom - foot));
-    path.curve_to(point(end + foot, bottom), point(end, bottom));
+    path.line_to(point(end, bend));
+    path.curve_to(point(end + px(foot), bottom), point(end, bottom));
     path.close();
     if let Ok(path) = path.build() {
         window.paint_path(path, rgb(color));
@@ -349,9 +379,22 @@ impl Editor {
                 };
                 row.on_hover(cx.listener(|_, _, _, cx| cx.notify())).child(
                     canvas(
-                        |_, _, _| (),
-                        move |mut bounds, _, window, _| {
-                            if hoverable && bounds.contains(&window.mouse_position()) {
+                        move |bounds, window, cx| {
+                            let state =
+                                window.use_keyed_state(("folder-hover", key), cx, |_, _| {
+                                    Cell::new(FolderHover::default())
+                                });
+                            let mut motion = state.read(cx).get();
+                            let entered = hoverable && bounds.contains(&window.mouse_position());
+                            let extent = motion.advance(entered, Instant::now());
+                            state.read(cx).set(motion);
+                            if motion.started.is_some() {
+                                window.request_animation_frame();
+                            }
+                            extent
+                        },
+                        move |mut bounds, extent, window, _| {
+                            if extent > 0. {
                                 match join {
                                     FolderJoin::Before(tone) => {
                                         // Continue the next folder's fill beneath this corner.
@@ -365,18 +408,19 @@ impl Editor {
                                         );
                                         window.paint_quad(fill(
                                             snap_bounds(window, bridge),
-                                            rgb(tone),
+                                            rgba((tone << 8) | (extent * 255.).round() as u32),
                                         ));
                                     }
                                     FolderJoin::After => {
                                         // Cross the last tab's foot and the inter-group gap.
-                                        let inset = px(FOOT * 2. + GROUP_GAP);
+                                        let inset = px((FOOT * 2. + GROUP_GAP) * extent);
                                         bounds.origin.x -= inset;
                                         bounds.size.width += inset;
                                     }
                                     FolderJoin::Separate => {}
                                 }
-                                paint_tab(window, bounds, hover);
+                                let color = mix(background, hover, (extent * 100.).round() as u32);
+                                paint_tab(window, bounds, color, extent);
                             } else {
                                 bounds.origin.y += (bounds.size.height - px(24.)) / 2.;
                                 bounds.size.height = px(24.);
@@ -468,12 +512,12 @@ impl Editor {
                         let mut tab = bounds;
                         tab.origin.x = start + px(left);
                         tab.size.width = px(width);
-                        paint_tab(window, tab, color);
+                        paint_tab(window, tab, color, 1.);
                     }
                     if let Some(tone) = tint {
                         let mut label = bounds;
                         label.size.width = px(label_width);
-                        paint_tab(window, label, tone);
+                        paint_tab(window, label, tone, 1.);
                     }
                 });
             },
@@ -710,7 +754,29 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::Episode, Episodes, Run};
+    use super::{super::Episode, Episodes, FolderHover, Run};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn folder_hover_reverses_at_the_visible_shape_and_stops_at_rest() {
+        let mut hover = FolderHover::default();
+        let now = Instant::now();
+        assert_eq!(hover.advance(true, now), 0.);
+        let mid = now + Duration::from_millis(55);
+        let shown = hover.advance(true, mid);
+        assert!(shown > 0. && shown < 1.);
+        assert_eq!(hover.advance(false, mid), shown);
+        let back = mid + Duration::from_millis(35);
+        let returning = hover.advance(false, back);
+        assert!(returning > 0. && returning < shown);
+        assert!((hover.advance(true, back) - returning).abs() < 1e-6);
+        let end = back + Duration::from_millis(150);
+        assert_eq!(hover.advance(true, end), 1.);
+        assert!(hover.started.is_none());
+        hover.advance(false, end);
+        assert_eq!(hover.advance(false, end + Duration::from_millis(120)), 0.);
+        assert!(hover.started.is_none());
+    }
 
     fn visible_tabs(tabs: &Episodes, available: f32) -> Vec<usize> {
         if !tabs.expanded() {
