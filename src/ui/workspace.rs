@@ -12,6 +12,7 @@ use super::{
 };
 
 const STATUS_HEIGHT: f32 = 25.0;
+pub(super) const HEADER_HEIGHT: f32 = 36.0;
 pub(super) const MIN_EDITOR_WIDTH: f32 = 510.0;
 pub(super) const MIN_PROPERTIES_WIDTH: f32 = 300.0;
 const TIMELINE_HEADER_HEIGHT: f32 =
@@ -132,26 +133,7 @@ impl Render for Editor {
             .bind_editor_events(surface, cx)
             .on_drop(cx.listener(Self::drop_files))
             .child(self.window_bar(client_title_bar, corners, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(super::episodes::HEIGHT))
-                    .overflow_hidden()
-                    .child(self.sidebar_header(cx))
-                    .child(self.episode_bar(window, cx)),
-            )
-            .child({
-                let docked = self.episodes.dock_width(window) > 0.;
-                let panel = self.episode_navigator(window, cx);
-                let workspace = self.workspace(window, cx);
-                let content = div().relative().flex().flex_1().min_h_0().overflow_hidden();
-                if docked {
-                    content.children(panel).child(workspace)
-                } else {
-                    content.child(workspace).children(panel)
-                }
-            })
+            .child(self.workspace(window, cx))
             .child(self.status_bar(corners));
 
         self.with_dialogs(surface, corners, cx)
@@ -169,13 +151,21 @@ impl Render for Editor {
 impl Editor {
     fn workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let layout = WorkspaceLayout::new(window, self.tab, self.episodes.dock_width(window));
+        let header = div()
+            .flex()
+            .flex_none()
+            .h(px(HEADER_HEIGHT))
+            .overflow_hidden()
+            .child(self.sidebar_header(cx))
+            .child(self.episode_bar(cx));
+        let navigator = self.episode_navigator(window, cx);
         let preview = self.preview(window, cx).into_any_element();
         let tracks = self
             .tracks_panel(layout.compact, window, cx)
             .into_any_element();
         let preview_width = self.preview_area.get().size.width;
         self.inspector.compact = if preview_width > px(0.) {
-            px(layout.width) - preview_width < px(358.)
+            px(layout.width - layout.sidebar) - preview_width < px(358.)
         } else {
             layout.properties_width < 358.
         };
@@ -189,6 +179,8 @@ impl Editor {
             .into_any_element();
         Workspace {
             layout,
+            header,
+            navigator,
             preview,
             tracks,
             properties,
@@ -305,6 +297,7 @@ impl Editor {
 
 struct WorkspaceLayout {
     width: f32,
+    sidebar: f32,
     height: f32,
     properties_width: f32,
     player_height: f32,
@@ -317,13 +310,13 @@ impl WorkspaceLayout {
     fn new(window: &Window, tab: Tab, sidebar: f32) -> Self {
         let paddings = window_paddings(window);
         let viewport = window.viewport_size();
-        let width = f32::from(viewport.width - paddings.left - paddings.right) - sidebar;
+        let width = f32::from(viewport.width - paddings.left - paddings.right);
         let height = f32::from(viewport.height - paddings.top - paddings.bottom - TITLE_BAR_HEIGHT)
             - STATUS_HEIGHT
-            - super::episodes::HEIGHT;
+            - HEADER_HEIGHT;
         let properties_width = (width * 0.30).clamp(
             MIN_PROPERTIES_WIDTH,
-            (width - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),
+            (width - sidebar - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),
         );
         let (splitter, preferred_player_height, min_tracks_height) = match tab {
             Tab::Cues => (
@@ -339,6 +332,7 @@ impl WorkspaceLayout {
         };
         Self {
             width,
+            sidebar,
             height,
             properties_width,
             player_height: preferred_player_height.clamp(
@@ -347,7 +341,7 @@ impl WorkspaceLayout {
             ),
             min_tracks_height,
             splitter,
-            compact: width < 1050.0,
+            compact: width - sidebar < 1050.0,
         }
     }
 }
@@ -355,6 +349,8 @@ impl WorkspaceLayout {
 #[derive(IntoElement)]
 struct Workspace {
     layout: WorkspaceLayout,
+    header: Div,
+    navigator: Option<Div>,
     preview: AnyElement,
     tracks: AnyElement,
     properties: AnyElement,
@@ -377,12 +373,27 @@ impl RenderOnce for Workspace {
                     .size_range(px(layout.min_tracks_height)..Pixels::MAX)
                     .child(self.tracks),
             );
+        let editor = div().relative().flex().flex_1().min_h_0().overflow_hidden();
+        let player = div().flex_1().min_w_0().h_full().child(player_and_tracks);
+        let editor = if layout.sidebar > 0. {
+            editor.children(self.navigator).child(player)
+        } else {
+            editor.child(player).children(self.navigator)
+        };
         let columns = h_resizable("workspace-columns")
             .child(
                 resizable_panel()
                     .size(px(layout.width - layout.properties_width))
-                    .size_range(px(MIN_EDITOR_WIDTH)..Pixels::MAX)
-                    .child(player_and_tracks),
+                    .size_range(px(MIN_EDITOR_WIDTH + layout.sidebar)..Pixels::MAX)
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(self.header)
+                            .child(editor),
+                    ),
             )
             .child(
                 resizable_panel()
@@ -393,8 +404,8 @@ impl RenderOnce for Workspace {
         div()
             .flex_1()
             .min_w_0()
-            .h_full()
             .min_h_0()
+            .overflow_hidden()
             .relative()
             .child(columns)
             .child(self.cursor_limits)

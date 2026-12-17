@@ -134,7 +134,7 @@ impl Episodes {
         window.viewport_size().width >= px(1140.)
     }
 
-    pub(in crate::ui) fn header_width(&self) -> f32 {
+    fn header_width(&self) -> f32 {
         self.navigator.as_ref().map_or(TOGGLE_WIDTH, |nav| {
             (WIDTH * nav.slide.progress).max(TOGGLE_WIDTH)
         })
@@ -820,7 +820,7 @@ impl Editor {
                 .when(!Episodes::docked(window), |panel| {
                     panel.absolute().top_0().left_0().occlude()
                 })
-                .child(div().pr(px(10.)).child(Input::new(&nav.query).small()))
+                .child(Input::new(&nav.query).small().w_auto().mr(px(10.)))
                 .when(
                     matches!(editing, Some(Target::Tabs(tabs)) if tabs.len() > 1),
                     |panel| panel.child(self.name_field(cx).pr(px(10.))),

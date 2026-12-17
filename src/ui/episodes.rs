@@ -20,8 +20,6 @@ use crate::model::{Project, StyleLibrary, Workspace};
 use gpui::{prelude::*, *};
 use navigator::Navigator;
 
-pub(super) const HEIGHT: f32 = 36.;
-
 // Compare digit runs by magnitude so "Episode 10" follows "Episode 2".
 fn video_order(a: &Path, b: &Path) -> Ordering {
     fn parts(path: &Path) -> impl Iterator<Item = (usize, &[u8])> {

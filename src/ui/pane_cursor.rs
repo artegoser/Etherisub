@@ -12,7 +12,7 @@ pub(super) fn limits(preview: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
             let preview = preview.get();
             let left = preview.size.width;
             let right = workspace.right() - preview.right();
-            let top = preview.bottom() - workspace.top();
+            let top = preview.size.height;
             let bottom = workspace.bottom() - preview.bottom();
             let tolerance = px(1.0);
             let horizontal = direction(

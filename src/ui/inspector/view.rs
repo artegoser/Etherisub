@@ -198,7 +198,7 @@ impl Editor {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .h(px(39.0))
+                    .h(px(crate::ui::workspace::HEADER_HEIGHT - 1.0))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)

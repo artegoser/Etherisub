@@ -8,7 +8,7 @@ use gpui_component::{
 };
 
 use super::{
-    Editor, Episodes, HEIGHT,
+    Editor, Episodes,
     drops::{Destination, Dragged},
     rename::Target,
     slide::Position,
@@ -19,6 +19,7 @@ use crate::ui::{
     icon, palette,
     selector::{Choice, Selector},
     theme::mix,
+    workspace::HEADER_HEIGHT,
 };
 
 fn group_title(name: &str) -> &str {
@@ -717,7 +718,32 @@ impl Editor {
         )
     }
 
-    pub(in crate::ui) fn episode_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn episode_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let editor = cx.entity();
+        // The splitter and sidebar both affect this width, including mid-drag.
+        canvas(
+            move |bounds, window, cx| {
+                let mut strip = editor.update(cx, |editor, cx| {
+                    editor
+                        .tab_strip(f32::from(bounds.size.width), window, cx)
+                        .into_any_element()
+                });
+                strip.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                strip
+            },
+            |_, mut strip, window, cx| strip.paint(window, cx),
+        )
+        .flex_1()
+        .min_w_0()
+        .h_full()
+    }
+
+    fn tab_strip(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let opening = self.episodes.expanded();
         if self.episodes.reveal.advance(Instant::now(), opening) {
@@ -729,20 +755,18 @@ impl Editor {
         let inset = if sidebar_visible { 0. } else { 2. };
         let bar = div()
             .flex()
-            .flex_1()
+            .w_full()
             .min_w_0()
             .when(sidebar_visible, |bar| bar.overflow_hidden())
             .items_center()
-            .h(px(HEIGHT))
+            .h(px(HEADER_HEIGHT))
             .pl(px(inset))
             .pr(px(8.))
             .gap(px(4.))
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.panel));
-        let available =
-            (f32::from(window.viewport_size().width) - self.episodes.header_width() - inset - 44.)
-                .max(120.);
+        let available = (width - inset - 44.).max(120.);
         self.group_strip(bar, available, window, cx).child(
             Button::new("new-episode")
                 .small()
