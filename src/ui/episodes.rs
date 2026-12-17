@@ -2,6 +2,7 @@ mod actions;
 mod drops;
 mod navigator;
 mod rename;
+mod reveal;
 mod strip;
 
 use std::{
@@ -85,6 +86,7 @@ pub(super) struct Episodes {
     navigator: Option<Navigator>,
     collapsed: BTreeSet<String>,
     recent: Vec<usize>,
+    reveal: reveal::Reveal,
 }
 
 impl Episodes {
@@ -321,10 +323,12 @@ impl Editor {
     }
 
     fn switch_episode(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_change_episode()
-            || index == self.episodes.active
-            || index > self.episodes.others.len()
-        {
+        if !self.can_change_episode() || index > self.episodes.others.len() {
+            return;
+        }
+        self.clear_video_selection();
+        if index == self.episodes.active {
+            cx.notify();
             return;
         }
         self.finish_inline(false, window, cx);

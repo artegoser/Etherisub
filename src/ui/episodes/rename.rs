@@ -273,6 +273,7 @@ impl Editor {
             .child(
                 div()
                     .flex()
+                    .w_full()
                     .items_center()
                     .gap(px(5.))
                     .when(!edit.in_strip, |row| {

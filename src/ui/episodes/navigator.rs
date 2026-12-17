@@ -350,7 +350,6 @@ impl Editor {
             return;
         }
         self.switch_episode(index, window, cx);
-        self.clear_video_selection();
         self.episodes.reveal_group();
         if !Episodes::docked(window) && self.episodes.sidebar_open() {
             self.toggle_navigator(window, cx);
@@ -499,7 +498,7 @@ impl Editor {
     fn video_row(&self, i: usize, nav: &Navigator, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let selected = nav.selection.contains(&i);
-        let active = i == self.episodes.active;
+        let active = i == self.episodes.active && nav.selection.is_empty();
         let title = self.episode_title(i);
         let short = clipped(&title, 161., cx);
         let color = if active || selected {

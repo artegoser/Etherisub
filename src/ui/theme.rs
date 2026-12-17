@@ -65,6 +65,19 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    pub(super) fn tab_group(self, index: usize) -> u32 {
+        let colors = [self.accent, self.playhead, self.wave, self.danger];
+        let base = colors[index % colors.len()];
+        let panel = luminance(self.panel);
+        (0..=10)
+            .map(|step| mix(base, self.text, step * 10))
+            .find(|&color| {
+                let label = luminance(color);
+                (panel.max(label) + 0.05) / (panel.min(label) + 0.05) >= 6.
+            })
+            .unwrap_or(self.text)
+    }
+
     pub(super) fn accent_text(self) -> u32 {
         mix(self.accent, self.text, 45)
     }
@@ -404,7 +417,14 @@ mod tests {
                 (p.on_accent, mix(p.accent, p.panel, 8)),
                 (p.on_accent, mix(p.accent, p.panel, 14)),
             ];
-            for (foreground, background) in pairs {
+            for (foreground, background) in pairs.into_iter().chain((0..4).flat_map(|i| {
+                let tone = p.tab_group(i);
+                [
+                    (p.panel, tone),
+                    (p.text, mix(p.panel, tone, 16)),
+                    (mix(tone, p.text, 45), mix(p.panel, tone, 18)),
+                ]
+            })) {
                 let a = luminance(foreground);
                 let b = luminance(background);
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
