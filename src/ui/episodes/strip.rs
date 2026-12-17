@@ -11,6 +11,7 @@ use super::{
     Editor, Episodes, HEIGHT,
     drops::{Destination, Dragged},
     rename::Target,
+    slide::Position,
 };
 use crate::ui::{
     FONT,
@@ -37,6 +38,61 @@ pub(super) fn clipped(title: &str, width: f32, cx: &App) -> SharedString {
         "…",
         &mut runs,
     )
+}
+
+// The bottom corners bend out into the edge beneath the tab.
+fn tab_shape(left: f32, width: f32, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let x = bounds.left() + px(left);
+            let right = x + px(width);
+            let top = bounds.top() + px(3.);
+            let bottom = bounds.bottom();
+            let r = px(7.);
+            let foot = px(8.);
+            let mut path = PathBuilder::fill();
+            path.move_to(point(x - foot, bottom));
+            path.curve_to(point(x, bottom - foot), point(x, bottom));
+            path.line_to(point(x, top + r));
+            path.curve_to(point(x + r, top), point(x, top));
+            path.line_to(point(right - r, top));
+            path.curve_to(point(right, top + r), point(right, top));
+            path.line_to(point(right, bottom - foot));
+            path.curve_to(point(right + foot, bottom), point(right, bottom));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+#[derive(Clone, Copy)]
+struct Run {
+    position: Position,
+    visible: usize,
+    step: f32,
+}
+
+impl Run {
+    fn new(tabs: &[usize], active: usize, available: f32) -> Self {
+        let rank = tabs.iter().position(|&i| i == active).unwrap();
+        let visible = ((available / 126.) as usize).clamp(1, tabs.len());
+        Self {
+            position: Position::centered(rank, tabs.len(), visible),
+            visible,
+            step: ((available - 4.) / visible as f32).min(202.),
+        }
+    }
+
+    fn width(self) -> f32 {
+        self.step * self.visible as f32 + 4.
+    }
 }
 
 impl Episodes {
@@ -76,18 +132,24 @@ impl Episodes {
         tabs[(pos + if reverse { tabs.len() - 1 } else { 1 }) % tabs.len()]
     }
 
-    fn visible_tabs(&self, available: f32) -> Vec<usize> {
-        if !self.groups.is_empty() && self.collapsed.contains(self.group(self.active)) {
-            return Vec::new();
-        }
-        Self::windowed(&self.siblings(), self.active, available).to_vec()
+    fn expanded(&self) -> bool {
+        self.groups.is_empty() || !self.collapsed.contains(self.group(self.active))
     }
 
-    fn windowed(tabs: &[usize], active: usize, available: f32) -> &[usize] {
-        let pos = tabs.iter().position(|&i| i == active).unwrap();
-        let visible = ((available / 126.) as usize).clamp(1, tabs.len());
-        let start = pos.saturating_sub(visible / 2).min(tabs.len() - visible);
-        &tabs[start..start + visible]
+    fn active_run(&mut self, indices: &[usize], available: f32, window: &Window) -> Run {
+        let mut run = Run::new(indices, self.active, available);
+        let group = self.groups.get(&self.active).map_or("", String::as_str);
+        run.position = self.slide.update(
+            group,
+            indices.len(),
+            run.visible,
+            run.position,
+            Instant::now(),
+        );
+        if self.slide.moving() {
+            window.request_animation_frame();
+        }
+        run
     }
 
     fn resume_index(&self, indices: &[usize]) -> usize {
@@ -113,7 +175,7 @@ impl Editor {
         }) {
             return self
                 .name_field(cx)
-                .w(px(width - 4.))
+                .w(px(width))
                 .h(px(28.))
                 .flex_none()
                 .into_any_element();
@@ -137,14 +199,14 @@ impl Editor {
             .id(("episode", i))
             .flex()
             .items_center()
-            .w(px(width - 4.))
+            .w(px(width))
             .flex_none()
             .h(px(28.))
             .rounded(px(6.))
-            .when(current, |row| {
-                row.bg(rgb(tint.map_or(p.selected(), |tone| mix(p.panel, tone, 16))))
-            })
-            .when(!current && enabled, |row| row.hover(|s| s.bg(rgb(p.field))))
+            .when(
+                !current && enabled && !self.episodes.slide.moving(),
+                |row| row.hover(|s| s.bg(rgb(p.field))),
+            )
             .child(
                 div()
                     .id(("episode-title", i))
@@ -233,9 +295,13 @@ impl Editor {
             .gap(px(5.))
             .px(px(7.))
             .w(px(width))
-            .h(px(24.))
-            .rounded(px(5.))
-            .bg(rgb(background))
+            .relative()
+            .when(expanded, |row| {
+                row.h_full().child(tab_shape(0., width, tone))
+            })
+            .when(!expanded, |row| {
+                row.h(px(24.)).rounded(px(5.)).bg(rgb(background))
+            })
             .text_color(rgb(color))
             .child(
                 icon(if expanded {
@@ -267,7 +333,7 @@ impl Editor {
                     mix(p.panel, tone, 18)
                 };
                 row.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(hover)))
+                    .when(!expanded, |row| row.hover(move |s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         if active {
                             editor.episodes.toggle_group(&name);
@@ -283,9 +349,57 @@ impl Editor {
         self.drop_target(row, dest, cx)
     }
 
-    fn group_strip(&self, bar: Div, available: f32, window: &Window, cx: &Context<Self>) -> Div {
+    fn tab_run(&self, indices: &[usize], run: Run, tint: Option<u32>, cx: &Context<Self>) -> Div {
+        let p = palette(cx);
+        let first = run.position.first.floor() as usize;
+        let end = (run.position.first.ceil() as usize + run.visible).min(indices.len());
+        let offset = 5. - run.position.first.fract() * run.step;
+        let active = indices.contains(&self.episodes.active);
+        let color = tint.map_or(p.selected(), |tone| mix(p.panel, tone, 20));
+        div()
+            .relative()
+            .flex_none()
+            .w(px(run.width()))
+            .h_full()
+            .overflow_hidden()
+            .when(active, |row| {
+                row.child(tab_shape(
+                    5. + run.position.slot * run.step,
+                    run.step - 6.,
+                    color,
+                ))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(offset))
+                    .top_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(
+                        indices[first..end]
+                            .iter()
+                            .map(|&i| self.episode_tab(i, run.step - 6., tint, cx)),
+                    ),
+            )
+    }
+
+    fn group_strip(
+        &mut self,
+        bar: Div,
+        available: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let tabs = &self.episodes;
         let sections = tabs.sections(&(0..=tabs.others.len()).collect::<Vec<_>>());
+        let active_indices = &sections
+            .iter()
+            .find(|(_, indices)| indices.contains(&tabs.active))
+            .unwrap()
+            .1;
         let limit = ((available - 260.) / sections.len() as f32).min(214.);
         if tabs.groups.is_empty() || limit < 122. {
             let (bar, available) = if tabs.groups.is_empty() {
@@ -326,13 +440,11 @@ impl Editor {
                 .disabled(!enabled);
                 (bar.child(selector), available - width)
             };
-            let indices = tabs.visible_tabs(available);
-            let width = (available / indices.len().max(1) as f32).min(202.);
-            return bar.children(
-                indices
-                    .into_iter()
-                    .map(|i| self.episode_tab(i, width, None, cx)),
-            );
+            if !tabs.expanded() {
+                return bar;
+            }
+            let run = self.episodes.active_run(active_indices, available, window);
+            return bar.child(self.tab_run(active_indices, run, None, cx));
         }
 
         let p = palette(cx);
@@ -349,6 +461,8 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let space = available - widths.iter().sum::<f32>() - sections.len() as f32 * 6.;
+        let active_run = self.episodes.active_run(active_indices, space, window);
+        let tabs = &self.episodes;
         bar.children(sections.into_iter().zip(widths).enumerate().map(
             |(key, ((name, indices), width))| {
                 let active = indices.contains(&tabs.active);
@@ -365,13 +479,11 @@ impl Editor {
                 if fraction <= 0. {
                     return group;
                 }
-                let current = if active {
-                    tabs.active
+                let run = if active {
+                    active_run
                 } else {
-                    tabs.resume_index(&indices)
+                    Run::new(&indices, tabs.resume_index(&indices), space)
                 };
-                let visible = Episodes::windowed(&indices, current, space);
-                let tab_width = (space / visible.len() as f32).min(202.);
                 let tone = p.tab_group(key);
                 // Clip a run of full-size tabs so labels never reflow as the group opens.
                 group
@@ -379,28 +491,18 @@ impl Editor {
                         div()
                             .flex_none()
                             .overflow_hidden()
-                            .w(px(tab_width * visible.len() as f32 * fraction))
+                            .w(px(run.width() * fraction))
                             .h_full()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .h_full()
-                                    .gap(px(4.))
-                                    .pl(px(4.))
-                                    .opacity(fraction)
-                                    .children(
-                                        visible.iter().map(|&i| {
-                                            self.episode_tab(i, tab_width, Some(tone), cx)
-                                        }),
-                                    ),
+                                self.tab_run(&indices, run, Some(tone), cx)
+                                    .opacity(fraction),
                             ),
                     )
                     .child(
                         div()
                             .absolute()
                             .bottom_0()
-                            .left(px(1.))
+                            .left(px(-7.))
                             .right_0()
                             .h(px(2.))
                             .rounded(px(1.))
@@ -413,10 +515,7 @@ impl Editor {
 
     pub(in crate::ui) fn episode_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
-        let opening = !self
-            .episodes
-            .collapsed
-            .contains(self.episodes.group(self.episodes.active));
+        let opening = self.episodes.expanded();
         if self.episodes.reveal.advance(Instant::now(), opening) {
             window.request_animation_frame();
         }
@@ -459,7 +558,17 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::Episode, Episodes};
+    use super::{super::Episode, Episodes, Run};
+
+    fn visible_tabs(tabs: &Episodes, available: f32) -> Vec<usize> {
+        if !tabs.expanded() {
+            return vec![];
+        }
+        let indices = tabs.siblings();
+        let run = Run::new(&indices, tabs.active, available);
+        let start = run.position.first as usize;
+        indices[start..start + run.visible].to_vec()
+    }
 
     #[test]
     fn strip_and_keyboard_stay_in_the_active_group_and_resume_the_last_tab() {
@@ -472,19 +581,19 @@ mod tests {
             (4, "B".into()),
         ]
         .into();
-        assert_eq!(tabs.visible_tabs(800.), [0, 2]);
+        assert_eq!(visible_tabs(&tabs, 800.), [0, 2]);
         assert_eq!(tabs.adjacent(true), 2);
         let outgoing = tabs.exchange(2, Episode::default());
         assert_eq!(tabs.adjacent(false), 0);
         tabs.toggle_group("A");
-        assert!(tabs.visible_tabs(800.).is_empty());
+        assert!(visible_tabs(&tabs, 800.).is_empty());
         let outgoing = tabs.exchange(4, outgoing);
-        assert_eq!(tabs.visible_tabs(130.), [4]);
+        assert_eq!(visible_tabs(&tabs, 130.), [4]);
         let resume = tabs.resume_index(&[0, 2]);
         assert_eq!(resume, 2);
         let outgoing = tabs.exchange(resume, outgoing);
-        assert_eq!(tabs.visible_tabs(800.), [0, 2]);
+        assert_eq!(visible_tabs(&tabs, 800.), [0, 2]);
         tabs.exchange(1, outgoing);
-        assert_eq!(tabs.visible_tabs(800.), [1, 5]);
+        assert_eq!(visible_tabs(&tabs, 800.), [1, 5]);
     }
 }

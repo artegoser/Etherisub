@@ -3,6 +3,7 @@ mod drops;
 mod navigator;
 mod rename;
 mod reveal;
+mod slide;
 mod strip;
 
 use std::{
@@ -87,6 +88,7 @@ pub(super) struct Episodes {
     collapsed: BTreeSet<String>,
     recent: Vec<usize>,
     reveal: reveal::Reveal,
+    slide: slide::Slide,
 }
 
 impl Episodes {
