@@ -310,6 +310,11 @@ impl Editor {
         for event in events {
             match event {
                 media::Event::Opened(info) => {
+                    if let Some(previous) = &self.playback.info
+                        && previous.waveform_key() != info.waveform_key()
+                    {
+                        self.playback.waveform = Default::default();
+                    }
                     debug_log::event(
                         "media.opened",
                         format_args!(
@@ -496,11 +501,7 @@ impl Editor {
         let old_upcoming = std::mem::replace(&mut self.playback.upcoming_pictures, upcoming);
         for frame in old_current.into_iter().chain(old_upcoming) {
             if !self.has_cached_picture(&frame.image)
-                && !self
-                    .ass_preview
-                    .borrow()
-                    .presented_video()
-                    .is_some_and(|video| video.image.id == frame.image.id)
+                && !self.ass_preview.borrow().retains_image(&frame.image)
             {
                 let _ = window.drop_image(frame.image);
             }
@@ -512,21 +513,31 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.playback.waveform = Default::default();
+        self.reopen_media(window, cx);
+    }
+
+    pub(super) fn reopen_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.document.project.media.clone() else {
             return;
         };
         let playing = self.playback.clock.is_some();
         self.playback.indexing_frames = self.document.project.frames.starts().is_empty();
+        let info = self.playback.info.as_ref();
+        let waveform = &self.playback.waveform;
+        let cached = info
+            .filter(|_| waveform.complete && !waveform.peaks.is_empty())
+            .and_then(media::Info::waveform_key);
+        if cached.is_none() {
+            self.playback.waveform = Default::default();
+        }
         self.playback.media = Some(Media::open(
             path,
-            self.playback
-                .info
-                .as_ref()
-                .and_then(|info| info.selected_audio),
+            info.and_then(|info| info.selected_audio),
             self.playback.indexing_frames,
+            cached,
         ));
         self.update_preview_audio(cx);
-        self.playback.waveform = Default::default();
         self.audio_timeline.reset(window);
         self.playback.auto_open_track = false;
         self.playback.fit_on_open = false;
@@ -540,6 +551,7 @@ impl Editor {
     }
 
     pub(super) fn unload_media(&mut self, window: &mut Window) {
+        self.ass_preview.borrow_mut().finish_hold(false, window);
         self.track_sync = None;
         self.playback.clock = None;
         self.playback.media = None;
@@ -587,7 +599,7 @@ impl Editor {
         self.playback.waveform = Default::default();
         self.audio_timeline.reset(window);
         self.clear_picture(window);
-        self.playback.media = Some(Media::open(path, None, true));
+        self.playback.media = Some(Media::open(path, None, true, None));
         self.playback.loading = true;
         self.playback.indexing_frames = true;
         self.playback.waiting_picture = true;

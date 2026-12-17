@@ -345,6 +345,9 @@ impl Editor {
         if self.playback.clock.is_some() {
             self.toggle_play(window, cx);
         }
+        self.ass_preview
+            .borrow_mut()
+            .hold_for_switch(self.preview_bounds.get(), std::time::Instant::now());
         self.clear_picture(window);
         self.audio_timeline.reset(window);
         let incoming = self.episodes.exchange(
@@ -387,7 +390,7 @@ impl Editor {
             && let Some(path) = self.document.project.media.clone()
         {
             if self.playback.info.is_some() {
-                self.reload_media_after_track_change(window, cx);
+                self.reopen_media(window, cx);
             } else {
                 self.load_media(path, incoming.fresh_media, window, cx);
                 self.playback.clamp_restored_playhead = !incoming.fresh_media;

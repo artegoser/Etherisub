@@ -73,6 +73,16 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ass_preview.borrow().holding() {
+            if self.playback.loading {
+                return;
+            }
+            if !self.has_video_preview()
+                || (!self.playback.waiting_picture && self.playback.picture.is_none())
+            {
+                self.ass_preview.borrow_mut().finish_hold(false, window);
+            }
+        }
         let scrubbing = self.scrubbing();
         let timed = self.has_video_preview() && (scrubbing || self.playback.clock.is_some());
         let latest = if timed {
@@ -161,6 +171,7 @@ impl Editor {
             let completed_preview = timed && renderer.video_ready(sync);
             let dropped =
                 picture.and_then(|image| renderer.present_video(image, time, sync, window));
+            renderer.finish_hold(true, window);
             (renderer.busy(), dropped, completed_preview)
         };
         if completed_preview

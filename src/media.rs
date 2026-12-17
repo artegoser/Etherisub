@@ -74,6 +74,12 @@ pub struct Info {
     pub color_matrix: Option<crate::model::formatting::ColorMatrix>,
 }
 
+impl Info {
+    pub fn waveform_key(&self) -> Option<(usize, f64)> {
+        self.selected_audio.map(|track| (track, self.duration))
+    }
+}
+
 #[derive(Debug)]
 pub struct Picture {
     pub width: u32,
@@ -176,7 +182,12 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn open(path: PathBuf, selected_audio: Option<usize>, index_frames: bool) -> Self {
+    pub fn open(
+        path: PathBuf,
+        selected_audio: Option<usize>,
+        index_frames: bool,
+        cached_waveform: Option<(usize, f64)>,
+    ) -> Self {
         let control = Arc::new(Control::default());
         let audio = Arc::new(Mutex::new(AudioBuffer::default()));
         let (send, events) = mpsc::channel();
@@ -198,18 +209,20 @@ impl Media {
                     .or(info.selected_audio);
                 info.selected_audio = audio;
                 if let Some(index) = audio {
-                    let wave_path = path.clone();
-                    let wave_control = Arc::clone(&worker_control);
-                    let wave_events = send.clone();
-                    let duration = info.duration;
-                    thread::spawn(move || {
-                        if let Err(error) =
-                            waveform(&wave_path, index, duration, &wave_control, &wave_events)
-                        {
-                            let _ = wave_events
-                                .send(Event::Warning(format!("Waveform unavailable: {error}")));
-                        }
-                    });
+                    if info.waveform_key() != cached_waveform {
+                        let wave_path = path.clone();
+                        let wave_control = Arc::clone(&worker_control);
+                        let wave_events = send.clone();
+                        let duration = info.duration;
+                        thread::spawn(move || {
+                            if let Err(error) =
+                                waveform(&wave_path, index, duration, &wave_control, &wave_events)
+                            {
+                                let _ = wave_events
+                                    .send(Event::Warning(format!("Waveform unavailable: {error}")));
+                            }
+                        });
+                    }
                     let audio_control = Arc::clone(&worker_control);
                     let audio_events = send.clone();
                     let audio_path = path.clone();

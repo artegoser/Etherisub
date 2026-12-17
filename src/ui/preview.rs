@@ -163,6 +163,32 @@ impl Editor {
     ) -> Div {
         let sync = self.preview_sync();
         let presentation = self.ass_preview.borrow();
+        let stage = div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(palette(cx).base));
+        if presentation.holding() {
+            let renderer = self.ass_preview.clone();
+            let area = self.preview_area.clone();
+            return stage
+                .child(
+                    canvas(
+                        move |bounds, _, _| area.set(bounds),
+                        move |_, _, window, _| renderer.borrow().paint_held(window),
+                    )
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(8.))
+                        .right(px(8.))
+                        .child(self.preview_controls(cx)),
+                );
+        }
         let video = presentation.presented_video();
         let picture = video.map(|video| video.image.clone());
         let ready = sync == Sync::Canvas || picture.is_some();
@@ -279,13 +305,7 @@ impl Editor {
             None
         };
 
-        div()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .relative()
-            .overflow_hidden()
-            .bg(rgb(p.base))
+        stage
             .when(self.preview_tool == Tool::Text, |element| {
                 element.cursor_text()
             })

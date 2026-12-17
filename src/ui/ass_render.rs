@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     sync::{Arc, mpsc},
+    time::{Duration, Instant},
 };
 
 use gpui::{Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window, point, px, size};
@@ -94,6 +95,14 @@ pub(super) struct VideoPresentation {
     pub time: f64,
     scene: Arc<Scene>,
     subtitles: Option<Frame>,
+}
+
+// Display only. The incoming episode owns all hit testing and subtitle requests.
+struct HeldPreview {
+    video: VideoPresentation,
+    bounds: Bounds<Pixels>,
+    overlay: Option<PreviewOverlay>,
+    since: Instant,
 }
 
 impl VideoPresentation {
@@ -193,6 +202,7 @@ pub struct Renderer {
     prefetch: Vec<Arc<Scene>>,
     prefetched: Vec<Frame>,
     video: Option<VideoPresentation>,
+    held: Option<HeldPreview>,
 }
 
 impl Renderer {
@@ -231,6 +241,7 @@ impl Renderer {
             prefetch: Vec::new(),
             prefetched: Vec::new(),
             video: None,
+            held: None,
         }
     }
 
@@ -332,7 +343,7 @@ impl Renderer {
     }
 
     pub fn poll(&mut self, window: &mut Window, sync: Sync) -> bool {
-        let mut changed = false;
+        let mut changed = self.finish_hold(true, window);
         let mut received = false;
         loop {
             let (frame, last) = match self.frames.try_recv() {
@@ -459,6 +470,67 @@ impl Renderer {
         self.video.as_ref()
     }
 
+    pub fn hold_for_switch(&mut self, bounds: Bounds<Pixels>, now: Instant) {
+        if self.video.is_some() {
+            let overlay = self.overlay(bounds, Sync::PausedVideo).flatten();
+            self.held = self.video.take().map(|video| HeldPreview {
+                video,
+                bounds,
+                overlay,
+                since: now,
+            });
+        } else if let Some(held) = &mut self.held {
+            held.since = now;
+        }
+    }
+
+    pub fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+
+    pub fn retains_image(&self, image: &RenderImage) -> bool {
+        self.video
+            .iter()
+            .chain(self.held.iter().map(|held| &held.video))
+            .any(|video| video.image.id == image.id)
+    }
+
+    pub fn paint_held(&self, window: &mut Window) {
+        if let Some(held) = &self.held {
+            let _ = window.paint_image(
+                image_on_pixels(held.bounds, window.scale_factor()),
+                Corners::default(),
+                held.video.image.clone(),
+                0,
+                false,
+            );
+            if let Some(overlay) = &held.overlay {
+                overlay.paint(&overlay.image, window);
+            }
+        }
+    }
+
+    fn take_finished_hold(&mut self, pending: bool, now: Instant) -> Option<VideoPresentation> {
+        let held = self.held.as_ref()?;
+        if pending
+            && self.video.is_none()
+            && now.duration_since(held.since) < Duration::from_millis(650)
+        {
+            return None;
+        }
+        self.held.take().map(|held| held.video)
+    }
+
+    pub fn finish_hold(&mut self, pending: bool, window: &mut Window) -> bool {
+        let Some(old) = self.take_finished_hold(pending, Instant::now()) else {
+            return false;
+        };
+        if let Some(image) = self.release_presentation(old, window) {
+            let _ = window.drop_image(image);
+        }
+        true
+    }
+
     pub fn clear_video(&mut self, window: &mut Window) -> Option<Arc<RenderImage>> {
         let old = self.video.take()?;
         self.release_presentation(old, window)
@@ -503,6 +575,11 @@ impl Renderer {
                 .frame
                 .iter()
                 .chain(&self.prefetched)
+                .chain(
+                    self.held
+                        .iter()
+                        .filter_map(|held| held.video.subtitles.as_ref()),
+                )
                 .chain(
                     self.video
                         .iter()
@@ -1161,6 +1238,39 @@ mod tests {
             renderer.ink_bands(canvas, id, Sync::PausedVideo),
             [bounds(200.0, 30.0)]
         );
+
+        // A tab change may reuse the same cue id and timestamp. The previous
+        // pair stays visible but must never supply the new tab's hit geometry.
+        let now = Instant::now();
+        renderer.hold_for_switch(canvas, now);
+        renderer.epoch += 1;
+        renderer.prefetched.clear();
+        renderer.latest = Some(scene(2.0, "Different episode"));
+        renderer.replace_ready_video(first.clone(), 2.0, Sync::PausedVideo);
+        assert!(renderer.presented_video().is_none());
+        assert!(renderer.ink_bands(canvas, id, Sync::PausedVideo).is_empty());
+        renderer.hold_for_switch(canvas, now);
+        assert!(renderer.take_finished_hold(true, now).is_none());
+        let held = renderer.held.as_ref().unwrap();
+        assert_eq!(held.video.image.id, next.id);
+        assert_eq!(held.video.project().cues[0].text, "Another caption");
+        renderer.frame = Some(Frame {
+            epoch: renderer.epoch,
+            ..rendered(renderer.latest.clone().unwrap(), [100, 220, 210, 250])
+        });
+        renderer.replace_ready_video(first.clone(), 2.0, Sync::PausedVideo);
+        assert!(renderer.take_finished_hold(true, now).is_some());
+        assert_eq!(renderer.presented_video().unwrap().image.id, first.id);
+
+        renderer.hold_for_switch(canvas, now);
+        assert!(
+            renderer
+                .take_finished_hold(true, now + Duration::from_secs(1))
+                .is_some()
+        );
+        renderer.replace_ready_video(first, 2.0, Sync::PausedVideo);
+        renderer.hold_for_switch(canvas, now);
+        assert!(renderer.take_finished_hold(false, now).is_some());
     }
 
     #[test]
