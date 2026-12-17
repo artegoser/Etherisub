@@ -9,7 +9,7 @@ use gpui_component::{
     menu::DropdownMenu,
 };
 
-use super::{Editor, Episodes};
+use super::{Editor, Episodes, rename::Target};
 use crate::ui::{
     button, controls::form_button, icon, palette, scrolling::ScrollThumb, value_field::row,
     window_chrome::menu_item,
@@ -158,11 +158,13 @@ impl Episodes {
     }
 
     pub(super) fn remove_membership(&mut self, removed: usize) {
-        self.groups = std::mem::take(&mut self.groups)
-            .into_iter()
-            .filter(|(index, _)| *index != removed)
-            .map(|(index, name)| (index - usize::from(index > removed), name))
-            .collect();
+        for map in [&mut self.groups, &mut self.titles] {
+            *map = std::mem::take(map)
+                .into_iter()
+                .filter(|(index, _)| *index != removed)
+                .map(|(index, name)| (index - usize::from(index > removed), name))
+                .collect();
+        }
         self.recent.retain_mut(|i| {
             if *i == removed {
                 return false;
@@ -191,25 +193,41 @@ impl Episodes {
 }
 
 impl Editor {
-    pub(super) fn episode_title(&self, i: usize) -> String {
-        let doc = if i == self.episodes.active {
+    fn episode_document(&self, i: usize) -> &super::Document {
+        if i == self.episodes.active {
             &self.document
         } else {
             &self.episodes.others[self.episodes.inactive_index(i)].document
-        };
-        let name = doc
+        }
+    }
+
+    pub(super) fn default_title(&self, i: usize) -> String {
+        let name = self
+            .episode_document(i)
             .project
             .media
             .as_deref()
             .and_then(|m| m.file_stem())
             .and_then(|s| s.to_str())
             .unwrap_or("Untitled");
-        let dirty = if doc.dirty { " •" } else { "" };
         if let Ok(number) = name.parse::<usize>() {
-            format!("Episode {number:02}{dirty}")
+            format!("Episode {number:02}")
         } else {
-            format!("{:02}  {name}{dirty}", i + 1)
+            format!("{:02}  {name}", i + 1)
         }
+    }
+
+    pub(super) fn episode_title(&self, i: usize) -> String {
+        let mut title = self
+            .episodes
+            .titles
+            .get(&i)
+            .cloned()
+            .unwrap_or_else(|| self.default_title(i));
+        if self.episode_document(i).dirty {
+            title.push_str(" •");
+        }
+        title
     }
 
     fn matching_episodes(&self, query: &str) -> Vec<usize> {
@@ -218,7 +236,12 @@ impl Editor {
         (0..=self.episodes.others.len())
             .filter(|i| {
                 query.is_empty()
-                    || self.episode_title(*i).to_lowercase().contains(&query)
+                    || self.default_title(*i).to_lowercase().contains(&query)
+                    || self
+                        .episodes
+                        .titles
+                        .get(i)
+                        .is_some_and(|title| title.to_lowercase().contains(&query))
                     || !numeric
                         && self
                             .episodes
@@ -267,6 +290,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.rename_input(key, window, cx) {
+            return true;
+        }
         let Some(nav) = &self.episodes.navigator else {
             return false;
         };
@@ -327,7 +353,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn organize(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn organize(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(nav) = &mut self.episodes.navigator {
             nav.organizing = on;
             nav.selection.clear();
@@ -382,10 +408,45 @@ impl Editor {
             .cloned()
             .collect::<BTreeSet<_>>();
         let editor = cx.entity().downgrade();
+        let matches = self.matching_episodes(nav.query.read(cx).value().trim());
+        let all_selected = !matches.is_empty() && matches.iter().all(|i| nav.selection.contains(i));
+        let tabs = nav.selection.clone();
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
+            .child(
+                row()
+                    .items_center()
+                    .child(button(
+                        "select-all-tabs",
+                        if all_selected { "Clear" } else { "Select all" },
+                        false,
+                        cx.listener(move |editor, _, _, cx| {
+                            if let Some(nav) = &mut editor.episodes.navigator {
+                                if all_selected {
+                                    nav.selection.clear();
+                                } else {
+                                    nav.selection.extend(matches.iter().copied());
+                                }
+                                nav.anchor = None;
+                                cx.notify();
+                            }
+                        }),
+                        cx,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("rename-tabs")
+                            .small()
+                            .outline()
+                            .label("Rename")
+                            .disabled(selected == 0)
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                editor.start_rename(Target::Tabs(tabs.clone()), window, cx)
+                            })),
+                    ),
+            )
             .child(
                 row()
                     .child(
@@ -473,29 +534,50 @@ impl Editor {
                 };
                 let active = indices.contains(&self.episodes.active);
                 let label = format!("{} · {}", title, indices.len());
+                let rename = name.clone();
                 list = list.child(
-                    Button::new(("episode-group", group_index))
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .tooltip(label.clone())
-                        .icon(icon(if collapsed {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        }))
+                    div()
+                        .when(!rename.is_empty(), |r| {
+                            r.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
+                                    editor.rename_menu(
+                                        Target::Group(rename.clone()),
+                                        e.position,
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            )
+                        })
                         .child(
-                            div()
-                                .w(px(180.))
-                                .truncate()
-                                .text_color(rgb(if active { p.accent_text() } else { p.text }))
-                                .child(label),
-                        )
-                        .disabled(!query.trim().is_empty())
-                        .on_click(cx.listener(move |editor, _, _, cx| {
-                            editor.episodes.toggle_group(&name);
-                            cx.notify();
-                        })),
+                            Button::new(("episode-group", group_index))
+                                .small()
+                                .ghost()
+                                .w_full()
+                                .when(self.cue_popup.is_none(), |row| row.tooltip(label.clone()))
+                                .icon(icon(if collapsed {
+                                    "chevron-right"
+                                } else {
+                                    "chevron-down"
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(180.))
+                                        .truncate()
+                                        .text_color(rgb(if active {
+                                            p.accent_text()
+                                        } else {
+                                            p.text
+                                        }))
+                                        .child(label),
+                                )
+                                .disabled(!query.trim().is_empty())
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.episodes.toggle_group(&name);
+                                    cx.notify();
+                                })),
+                        ),
                 );
                 if collapsed {
                     continue;
@@ -507,18 +589,29 @@ impl Editor {
                 let foreground = if active { p.accent_text() } else { p.text };
                 let title = self.episode_title(i);
                 list = list.child(
-                    crate::ui::button_base(("video-row", i), active, p, foreground, cx)
-                        .w_full()
-                        .h(px(27.))
-                        .disabled(!enabled)
-                        .tooltip(title.clone())
-                        .when(nav.organizing, |b| {
-                            b.icon(icon(if checked { "check" } else { "square" }))
-                        })
-                        .child(div().w(px(174.)).truncate().child(title))
-                        .on_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
-                            editor.pick_episode(i, event.modifiers().shift, window, cx);
-                        })),
+                    div()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
+                                editor.rename_menu(Target::Tabs([i].into()), e.position, window, cx)
+                            }),
+                        )
+                        .child(
+                            crate::ui::button_base(("video-row", i), active, p, foreground, cx)
+                                .w_full()
+                                .h(px(27.))
+                                .disabled(!enabled)
+                                .when(self.cue_popup.is_none(), |row| row.tooltip(title.clone()))
+                                .when(nav.organizing, |b| {
+                                    b.icon(icon(if checked { "check" } else { "square" }))
+                                })
+                                .child(div().w(px(174.)).truncate().child(title))
+                                .on_click(cx.listener(
+                                    move |editor, event: &ClickEvent, window, cx| {
+                                        editor.pick_episode(i, event.modifiers().shift, window, cx);
+                                    },
+                                )),
+                        ),
                 );
             }
         }
@@ -552,7 +645,7 @@ impl Editor {
                         )
                         .child(button(
                             "organize-episodes",
-                            if organizing { "Done" } else { "Group tabs" },
+                            if organizing { "Done" } else { "Organize" },
                             organizing,
                             cx.listener(move |editor, _, window, cx| {
                                 editor.organize(!organizing, window, cx)

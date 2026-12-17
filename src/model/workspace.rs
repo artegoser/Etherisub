@@ -18,17 +18,19 @@ pub(crate) struct Workspace {
     pub library: StyleLibrary,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<usize, String>,
 }
 
 impl Workspace {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.active <= self.others.len(), "Invalid active tab");
-        for (&index, name) in &self.groups {
+        for (&index, name) in self.groups.iter().chain(&self.titles) {
             ensure!(
                 index <= self.others.len()
                     && !name.trim().is_empty()
                     && !name.chars().any(char::is_control),
-                "Invalid video group"
+                "Invalid tab or group name"
             );
         }
         for tab in &self.others {

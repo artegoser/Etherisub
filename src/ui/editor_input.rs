@@ -18,6 +18,7 @@ impl Editor {
             )
             .on_action(cx.listener(|this, _: &FindCues, window, cx| {
                 if this.unsaved.is_none()
+                    && !this.episodes.renaming()
                     && this.export_review.is_none()
                     && this.ass_source.is_none()
                     && this.file_picker.is_none()

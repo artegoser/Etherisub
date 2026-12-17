@@ -5,7 +5,7 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use super::{Editor, Episodes, HEIGHT};
+use super::{Editor, Episodes, HEIGHT, rename::Target};
 use crate::ui::{
     FONT,
     drawing::text_run,
@@ -159,8 +159,22 @@ impl Editor {
                         )
                         .child(div().min_w_0().flex_1().truncate().child(short.clone()))
                         .child(div().text_xs().child(indices.len().to_string()))
-                        .when(short.as_ref() != title, |row| {
+                        .when(self.cue_popup.is_none() && short.as_ref() != title, |row| {
                             row.tooltip(move |_, cx| cx.new(|_| Tooltip::new(title.clone())).into())
+                        })
+                        .when(enabled && !name.is_empty(), |row| {
+                            let name = name.clone();
+                            row.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
+                                    editor.rename_menu(
+                                        Target::Group(name.clone()),
+                                        e.position,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
                         })
                         .when(enabled, |row| {
                             row.cursor_pointer().hover(|s| s.bg(rgb(p.field))).on_click(
@@ -243,14 +257,36 @@ impl Editor {
                         .flex_1()
                         .min_w_0()
                         .text_color(rgb(color))
-                        .when(short.as_ref() != label, |row| {
+                        .when(self.cue_popup.is_none() && short.as_ref() != label, |row| {
                             row.tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())
                         })
                         .child(div().min_w_0().truncate().child(short))
                         .when(enabled, |row| {
-                            row.cursor_pointer().on_click(cx.listener(
-                                move |editor, _, window, cx| editor.switch_episode(i, window, cx),
-                            ))
+                            row.cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
+                                        editor.rename_menu(
+                                            Target::Tabs([i].into()),
+                                            e.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .on_click(cx.listener(
+                                    move |editor, event: &ClickEvent, window, cx| {
+                                        if current && event.click_count() == 2 {
+                                            editor.start_rename(
+                                                Target::Tabs([i].into()),
+                                                window,
+                                                cx,
+                                            );
+                                        } else {
+                                            editor.switch_episode(i, window, cx);
+                                        }
+                                    },
+                                ))
                         }),
                 )
                 .when(current && count > 1, |row| {

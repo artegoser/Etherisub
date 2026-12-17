@@ -269,6 +269,7 @@ impl Editor {
         };
         let rotate_handle = if ready
             && selected.is_some()
+            && !self.episodes.renaming()
             && self.track_sync.is_none()
             && !self.inspector.font.confirming()
         {

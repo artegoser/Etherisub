@@ -711,6 +711,7 @@ mod tests {
                 active: 1,
                 others: vec![episode(1), episode(3)],
                 groups: [(0, "Opening".into()), (1, "Opening".into())].into(),
+                titles: [(1, "Серия 02".into())].into(),
                 library,
             }
             .into(),

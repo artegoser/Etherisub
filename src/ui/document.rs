@@ -225,6 +225,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.unsaved.is_some()
+            || self.episodes.renaming()
             || self.export_review.is_some()
             || self.ass_source.is_some()
             || self.video_render.is_some()

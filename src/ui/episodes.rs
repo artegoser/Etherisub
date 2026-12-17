@@ -1,4 +1,5 @@
 mod navigator;
+mod rename;
 mod strip;
 
 use std::{
@@ -76,6 +77,8 @@ pub(super) struct Episodes {
     cached: std::cell::OnceCell<Arc<Workspace>>,
     pub library: StyleLibrary,
     groups: BTreeMap<usize, String>,
+    titles: BTreeMap<usize, String>,
+    rename: Option<rename::Rename>,
     navigator: Option<Navigator>,
     collapsed: BTreeSet<String>,
     recent: Vec<usize>,
@@ -90,11 +93,13 @@ impl Episodes {
             active,
             others,
             groups,
+            titles,
             library,
         } = Arc::unwrap_or_clone(workspace);
         Self {
             active,
             groups,
+            titles,
             others: others.into_iter().map(Episode::from_project).collect(),
             library,
             ..Self::default()
@@ -109,6 +114,7 @@ impl Episodes {
         self.multiple()
             || self.changed
             || !self.groups.is_empty()
+            || !self.titles.is_empty()
             || self.library != StyleLibrary::default()
     }
 
@@ -122,7 +128,11 @@ impl Episodes {
     }
 
     fn snapshot(&self) -> Option<Arc<Workspace>> {
-        if !self.multiple() && self.groups.is_empty() && self.library == StyleLibrary::default() {
+        if !self.multiple()
+            && self.groups.is_empty()
+            && self.titles.is_empty()
+            && self.library == StyleLibrary::default()
+        {
             return None;
         }
         Some(
@@ -141,6 +151,7 @@ impl Episodes {
                             .collect(),
                         library: self.library.clone(),
                         groups: self.groups.clone(),
+                        titles: self.titles.clone(),
                     })
                 })
                 .clone(),
@@ -155,7 +166,9 @@ impl Episodes {
             .take()
             .map(Arc::unwrap_or_clone)
             .unwrap_or_default();
-        self.changed = self.library != saved.library || self.groups != saved.groups;
+        self.changed = self.library != saved.library
+            || self.groups != saved.groups
+            || self.titles != saved.titles;
         for (tab, mut project) in self.others.iter_mut().zip(saved.others) {
             project.playhead = None;
             tab.document.mark_saved(&project);
@@ -200,7 +213,8 @@ impl Editor {
     }
 
     fn can_change_episode(&self) -> bool {
-        self.media_job.is_none()
+        self.episodes.rename.is_none()
+            && self.media_job.is_none()
             && self.file_picker.is_none()
             && self.track_sync.is_none()
             && self.video_render.is_none()

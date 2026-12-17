@@ -20,6 +20,8 @@ struct WorkspaceFile {
     library: StyleLibrary,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    titles: BTreeMap<usize, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +56,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
             tabs,
             library: workspace.library.clone(),
             groups: workspace.groups.clone(),
+            titles: workspace.titles.clone(),
         };
         out.write_all(&WORKSPACE.to_le_bytes())?;
         ciborium::into_writer(&file, out).context("Encode project tabs")?;
@@ -103,6 +106,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
                 active,
                 mut tabs,
                 groups,
+                titles,
                 library,
             } = ciborium::from_reader(&mut payload).context("Decode project tabs")?;
             ensure!(active < tabs.len(), "Invalid active tab");
@@ -114,6 +118,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
                     active,
                     others,
                     groups,
+                    titles,
                     library,
                 }
                 .into(),
