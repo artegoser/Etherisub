@@ -40,6 +40,10 @@ pub(super) fn clipped(title: &str, width: f32, cx: &App) -> SharedString {
     )
 }
 
+const FOOT: f32 = 14.;
+const GAP: f32 = 6.;
+const RUN_PADDING: f32 = 2. * FOOT - GAP;
+
 // The bottom corners bend out into the edge beneath the tab.
 fn tab_shape(left: f32, width: f32, color: u32) -> impl IntoElement {
     canvas(
@@ -50,7 +54,7 @@ fn tab_shape(left: f32, width: f32, color: u32) -> impl IntoElement {
             let top = bounds.top() + px(3.);
             let bottom = bounds.bottom();
             let r = px(7.);
-            let foot = px(8.);
+            let foot = px(FOOT);
             let mut path = PathBuilder::fill();
             path.move_to(point(x - foot, bottom));
             path.curve_to(point(x, bottom - foot), point(x, bottom));
@@ -86,12 +90,12 @@ impl Run {
         Self {
             position: Position::centered(rank, tabs.len(), visible),
             visible,
-            step: ((available - 4.) / visible as f32).min(202.),
+            step: ((available - RUN_PADDING) / visible as f32).min(202.),
         }
     }
 
     fn width(self) -> f32 {
-        self.step * self.visible as f32 + 4.
+        self.step * self.visible as f32 + RUN_PADDING
     }
 }
 
@@ -167,6 +171,7 @@ impl Editor {
         &self,
         i: usize,
         width: f32,
+        close_extent: f32,
         tint: Option<u32>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -190,13 +195,14 @@ impl Editor {
             p.muted
         };
         let label = self.episode_title(i);
-        let short = clipped(
-            &label,
-            width - if current && count > 1 { 44. } else { 18. },
-            cx,
-        );
+        // A tab keeps the same text box whether or not its close button is visible.
+        let right = if count > 1 { 24. } else { 8. };
+        // Give narrow tabs room for the episode number before centering the label.
+        let left = (width - right - 78.).clamp(8., right);
+        let short = clipped(&label, width - left - right, cx);
         let row = div()
             .id(("episode", i))
+            .relative()
             .flex()
             .items_center()
             .w(px(width))
@@ -214,7 +220,8 @@ impl Editor {
                     .h_full()
                     .items_center()
                     .justify_center()
-                    .px(px(6.))
+                    .pl(px(left))
+                    .pr(px(right))
                     .flex_1()
                     .min_w_0()
                     .text_color(rgb(color))
@@ -242,18 +249,37 @@ impl Editor {
                             }))
                     }),
             )
-            .when(current && count > 1, |row| {
-                row.child(
-                    Button::new("remove-episode")
-                        .small()
-                        .ghost()
-                        .icon(icon("x"))
-                        .tooltip("Remove tab from project")
-                        .disabled(!enabled)
-                        .on_click(cx.listener(|editor, _, window, cx| {
-                            editor.confirm_remove_episode(window, cx)
-                        })),
-                )
+            .when(count > 1 && close_extent > 0., |row| {
+                let angle = radians((close_extent - 1.) * 0.55);
+                let glyph = icon("x").small().transform(
+                    Transformation::scale(size(close_extent, close_extent)).with_rotation(angle),
+                );
+                let slot = div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                if current {
+                    row.child(
+                        slot.child(
+                            Button::new("remove-episode")
+                                .small()
+                                .ghost()
+                                .icon(glyph)
+                                .tooltip("Remove tab from project")
+                                .disabled(!enabled)
+                                .on_click(cx.listener(|editor, _, window, cx| {
+                                    editor.confirm_remove_episode(window, cx)
+                                })),
+                        ),
+                    )
+                } else {
+                    row.child(slot.child(glyph))
+                }
             });
         self.drop_target(row, Destination::Tab(i), cx)
             .into_any_element()
@@ -353,7 +379,7 @@ impl Editor {
         let p = palette(cx);
         let first = run.position.first.floor() as usize;
         let end = (run.position.first.ceil() as usize + run.visible).min(indices.len());
-        let offset = 5. - run.position.first.fract() * run.step;
+        let offset = FOOT - run.position.first.fract() * run.step;
         let active = indices.contains(&self.episodes.active);
         let color = tint.map_or(p.selected(), |tone| mix(p.panel, tone, 20));
         div()
@@ -364,8 +390,8 @@ impl Editor {
             .overflow_hidden()
             .when(active, |row| {
                 row.child(tab_shape(
-                    5. + run.position.slot * run.step,
-                    run.step - 6.,
+                    FOOT + run.position.slot * run.step,
+                    run.step - GAP,
                     color,
                 ))
             })
@@ -377,12 +403,15 @@ impl Editor {
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .children(
-                        indices[first..end]
-                            .iter()
-                            .map(|&i| self.episode_tab(i, run.step - 6., tint, cx)),
-                    ),
+                    .gap(px(GAP))
+                    .children(indices[first..end].iter().enumerate().map(|(index, &i)| {
+                        let extent = if active {
+                            self.episodes.slide.close_extent(first + index)
+                        } else {
+                            0.
+                        };
+                        self.episode_tab(i, run.step - GAP, extent, tint, cx)
+                    })),
             )
     }
 
@@ -502,7 +531,7 @@ impl Editor {
                         div()
                             .absolute()
                             .bottom_0()
-                            .left(px(-7.))
+                            .left(px(-FOOT))
                             .right_0()
                             .h(px(2.))
                             .rounded(px(1.))
@@ -527,13 +556,14 @@ impl Editor {
             .overflow_hidden()
             .items_center()
             .h(px(HEIGHT))
-            .px(px(8.))
+            .pl(px(FOOT))
+            .pr(px(8.))
             .gap(px(4.))
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.panel));
         let available =
-            (f32::from(window.viewport_size().width) - self.episodes.header_width() - 52.)
+            (f32::from(window.viewport_size().width) - self.episodes.header_width() - FOOT - 44.)
                 .max(120.);
         self.group_strip(bar, available, window, cx).child(
             Button::new("new-episode")

@@ -26,6 +26,8 @@ pub(super) struct Slide {
     shown: Position,
     origin: Position,
     started: Option<Instant>,
+    elapsed: f32,
+    close_origins: Vec<f32>,
 }
 
 impl Slide {
@@ -46,6 +48,7 @@ impl Slide {
         } else if self.target != target {
             // Retarget from the last painted frame. A wrap or a search jump
             // should not scroll a whole season through the viewport.
+            self.close_origins = (0..total).map(|rank| self.close_extent(rank)).collect();
             self.origin = self.shown;
             if (self.origin.first - target.first).abs() >= visible as f32 {
                 self.origin.first = target.first + (self.origin.first - target.first).signum();
@@ -56,6 +59,7 @@ impl Slide {
         self.shown = target;
         if let Some(started) = self.started {
             let time = now.duration_since(started).as_secs_f32() / 0.2;
+            self.elapsed = time;
             if time < 1. {
                 let remaining = (1. - time).powi(2);
                 self.shown.first += (self.origin.first - target.first) * remaining;
@@ -67,6 +71,22 @@ impl Slide {
         self.shown
     }
 
+    // Retraction finishes first. Keep each glyph's last size on interruption
+    // so reversing direction never makes a half-drawn cross suddenly full size.
+    pub(super) fn close_extent(&self, rank: usize) -> f32 {
+        let active = rank == (self.target.first + self.target.slot) as usize;
+        if !self.moving() {
+            return if active { 1. } else { 0. };
+        }
+        let from = self.close_origins[rank];
+        if active {
+            let t = ((self.elapsed - 0.1) / 0.9).clamp(0., 1.);
+            from + (1. - from) * t * t * (3. - 2. * t)
+        } else {
+            from * (1. - self.elapsed * 1.8).max(0.).powi(2)
+        }
+    }
+
     pub(super) fn moving(&self) -> bool {
         self.started.is_some()
     }
@@ -76,6 +96,25 @@ impl Slide {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn close_icons_retract_and_grow_without_jumping_on_reversal() {
+        let mut slide = Slide::default();
+        let now = Instant::now();
+        let a = Position::centered(1, 5, 3);
+        let b = Position::centered(2, 5, 3);
+        slide.update("A", 5, 3, a, now);
+        slide.update("A", 5, 3, b, now);
+        assert_eq!((slide.close_extent(1), slide.close_extent(2)), (1., 0.));
+        let mid = now + Duration::from_millis(80);
+        slide.update("A", 5, 3, b, mid);
+        let extents = (slide.close_extent(1), slide.close_extent(2));
+        assert!(extents.0 > 0. && extents.0 < extents.1 && extents.1 < 1.);
+        slide.update("A", 5, 3, a, mid);
+        assert_eq!((slide.close_extent(1), slide.close_extent(2)), extents);
+        slide.update("A", 5, 3, a, mid + Duration::from_millis(210));
+        assert_eq!((slide.close_extent(1), slide.close_extent(2)), (1., 0.));
+    }
 
     #[test]
     fn highlight_reverses_from_the_last_displayed_slot() {
