@@ -131,7 +131,17 @@ impl Render for Editor {
             .bind_editor_events(surface, cx)
             .child(self.window_bar(client_title_bar, corners, window, cx))
             .child(self.episode_bar(window, cx))
-            .child(self.workspace(window, cx))
+            .child({
+                let docked = self.episodes.dock_width(window) > 0.;
+                let panel = self.episode_navigator(window, cx);
+                let workspace = self.workspace(window, cx);
+                let content = div().relative().flex().flex_1().min_h_0();
+                if docked {
+                    content.children(panel).child(workspace)
+                } else {
+                    content.child(workspace).children(panel)
+                }
+            })
             .child(self.status_bar(corners));
 
         self.with_dialogs(surface, corners, cx)
@@ -148,7 +158,7 @@ impl Render for Editor {
 
 impl Editor {
     fn workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
-        let layout = WorkspaceLayout::new(window, self.tab);
+        let layout = WorkspaceLayout::new(window, self.tab, self.episodes.dock_width(window));
         let preview = self.preview(window, cx).into_any_element();
         let tracks = self
             .tracks_panel(layout.compact, window, cx)
@@ -293,10 +303,10 @@ struct WorkspaceLayout {
 }
 
 impl WorkspaceLayout {
-    fn new(window: &Window, tab: Tab) -> Self {
+    fn new(window: &Window, tab: Tab, sidebar: f32) -> Self {
         let paddings = window_paddings(window);
         let viewport = window.viewport_size();
-        let width = f32::from(viewport.width - paddings.left - paddings.right);
+        let width = f32::from(viewport.width - paddings.left - paddings.right) - sidebar;
         let height = f32::from(viewport.height - paddings.top - paddings.bottom - TITLE_BAR_HEIGHT)
             - STATUS_HEIGHT
             - super::episodes::HEIGHT;
@@ -371,6 +381,8 @@ impl RenderOnce for Workspace {
             );
         div()
             .flex_1()
+            .min_w_0()
+            .h_full()
             .min_h_0()
             .relative()
             .child(columns)

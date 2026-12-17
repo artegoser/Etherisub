@@ -20,6 +20,14 @@
 - Import and export ETHS, ASS, SSA, SRT, WebVTT, Enhanced LRC and TTML. Save editable projects as `.ether`.
 - Preview exports, manage embedded tracks or render subtitles into the video.
 
+## Editing a season
+
+Select multiple files with **Add videos**. Save once to keep every tab in one `.ether` project. Each tab keeps its own playhead and undo history while you work. Export uses the active tab.
+
+Use **Videos** or `Ctrl+P` to find an episode by number, name or group. Press Enter to open it. Use `Ctrl+Tab` and `Ctrl+Shift+Tab` to move between adjacent tabs. In **Group tabs**, click the first episode and Shift-click the last to group a range.
+
+Open **Styles** to copy a video style into **Project** or **Global**. Both libraries support nested folders and copying in either direction. Add a copy to a video to edit it independently.
+
 ## Build from source
 
 You’ll need stable Rust, FFmpeg development libraries, and libass.

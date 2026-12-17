@@ -16,11 +16,21 @@ pub(crate) struct Workspace {
     pub active: usize,
     pub others: Vec<Project>,
     pub library: StyleLibrary,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<usize, String>,
 }
 
 impl Workspace {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.active <= self.others.len(), "Invalid active tab");
+        for (&index, name) in &self.groups {
+            ensure!(
+                index <= self.others.len()
+                    && !name.trim().is_empty()
+                    && !name.chars().any(char::is_control),
+                "Invalid video group"
+            );
+        }
         for tab in &self.others {
             ensure!(tab.workspace.is_none(), "Nested project tabs");
             tab.validate()?;

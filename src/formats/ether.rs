@@ -18,6 +18,8 @@ struct WorkspaceFile {
     active: usize,
     tabs: Vec<ProjectFile>,
     library: StyleLibrary,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    groups: BTreeMap<usize, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +53,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
             active: workspace.active,
             tabs,
             library: workspace.library.clone(),
+            groups: workspace.groups.clone(),
         };
         out.write_all(&WORKSPACE.to_le_bytes())?;
         ciborium::into_writer(&file, out).context("Encode project tabs")?;
@@ -99,20 +102,23 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
             let WorkspaceFile {
                 active,
                 mut tabs,
+                groups,
                 library,
             } = ciborium::from_reader(&mut payload).context("Decode project tabs")?;
             ensure!(active < tabs.len(), "Invalid active tab");
-            library.validate()?;
+
             let mut project = decode_tab(tabs.remove(active))?;
             let others = tabs.into_iter().map(decode_tab).collect::<Result<_>>()?;
             project.workspace = Some(
                 Workspace {
                     active,
                     others,
+                    groups,
                     library,
                 }
                 .into(),
             );
+            project.validate()?;
             project
         }
         _ => anyhow::bail!("Unsupported Etherisub project format version {version}"),

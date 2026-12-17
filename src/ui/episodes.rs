@@ -1,4 +1,6 @@
-use std::sync::Arc;
+mod navigator;
+
+use std::{cmp::Ordering, collections::BTreeMap, path::Path, sync::Arc};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -7,17 +9,32 @@ use gpui_component::{
 };
 
 use super::{
-    Editor, View,
-    document::Document,
-    file_picker, icon, palette,
-    playback::Playback,
-    preview::Camera,
-    selector::{Choice, Selector},
-    unsaved,
+    Editor, View, document::Document, file_picker, icon, palette, playback::Playback,
+    preview::Camera, unsaved,
 };
 use crate::model::{Project, StyleLibrary, Workspace};
+use navigator::Navigator;
 
 pub(super) const HEIGHT: f32 = 36.;
+
+// Compare digit runs by magnitude so "Episode 10" follows "Episode 2".
+fn video_order(a: &Path, b: &Path) -> Ordering {
+    fn parts(path: &Path) -> impl Iterator<Item = (usize, &[u8])> {
+        path.file_name()
+            .unwrap_or_default()
+            .as_encoded_bytes()
+            .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
+            .map(|part| {
+                if part[0].is_ascii_digit() {
+                    let zeros = part.iter().take_while(|&&b| b == b'0').count();
+                    (part.len() - zeros, &part[zeros..])
+                } else {
+                    (0, part)
+                }
+            })
+    }
+    parts(a).cmp(parts(b)).then_with(|| a.cmp(b))
+}
 
 #[derive(Default)]
 struct Episode {
@@ -58,6 +75,8 @@ pub(super) struct Episodes {
     changed: bool,
     cached: std::cell::OnceCell<Arc<Workspace>>,
     pub library: StyleLibrary,
+    groups: BTreeMap<usize, String>,
+    navigator: Option<Navigator>,
 }
 
 impl Episodes {
@@ -68,10 +87,12 @@ impl Episodes {
         let Workspace {
             active,
             others,
+            groups,
             library,
         } = Arc::unwrap_or_clone(workspace);
         Self {
             active,
+            groups,
             others: others.into_iter().map(Episode::from_project).collect(),
             library,
             ..Self::default()
@@ -83,7 +104,10 @@ impl Episodes {
     }
 
     pub fn is_workspace(&self) -> bool {
-        self.multiple() || self.changed || self.library != StyleLibrary::default()
+        self.multiple()
+            || self.changed
+            || !self.groups.is_empty()
+            || self.library != StyleLibrary::default()
     }
 
     fn dirty(&self) -> bool {
@@ -96,7 +120,7 @@ impl Episodes {
     }
 
     fn snapshot(&self) -> Option<Arc<Workspace>> {
-        if !self.multiple() && self.library == StyleLibrary::default() {
+        if !self.multiple() && self.groups.is_empty() && self.library == StyleLibrary::default() {
             return None;
         }
         Some(
@@ -114,6 +138,7 @@ impl Episodes {
                             })
                             .collect(),
                         library: self.library.clone(),
+                        groups: self.groups.clone(),
                     })
                 })
                 .clone(),
@@ -128,7 +153,7 @@ impl Episodes {
             .take()
             .map(Arc::unwrap_or_clone)
             .unwrap_or_default();
-        self.changed = self.library != saved.library;
+        self.changed = self.library != saved.library || self.groups != saved.groups;
         for (tab, mut project) in self.others.iter_mut().zip(saved.others) {
             project.playhead = None;
             tab.document.mark_saved(&project);
@@ -199,7 +224,7 @@ impl Editor {
                 if paths.is_empty() || !editor.can_change_episode() {
                     return;
                 }
-                paths.sort();
+                paths.sort_by(|a, b| video_order(a, b));
                 let reuse = !editor.episodes.multiple()
                     && editor.document.path.is_none()
                     && *editor.document.project == Project::default()
@@ -263,6 +288,7 @@ impl Editor {
                 .others
                 .remove(self.episodes.inactive_index(index));
             self.episodes.active = index.min(self.episodes.others.len());
+            self.episodes.remove_membership(index);
             self.episodes.changed();
         }
     }
@@ -352,29 +378,11 @@ impl Editor {
         let active = self.episodes.active;
         let count = self.episodes.others.len() + 1;
         let enabled = self.can_change_episode();
-        let available = f32::from(window.viewport_size().width) - 380.;
+        let available = f32::from(window.viewport_size().width) - 404.;
         let visible = ((available / 158.) as usize).clamp(1, count);
         let start = active.saturating_sub(visible / 2).min(count - visible);
         let width = (available / visible as f32).min(222.);
-        let document = |i| {
-            if i == active {
-                &self.document
-            } else {
-                &self.episodes.others[self.episodes.inactive_index(i)].document
-            }
-        };
-        let title = |i| {
-            let doc = document(i);
-            let name = doc
-                .project
-                .media
-                .as_deref()
-                .and_then(|m| m.file_stem())
-                .and_then(|s| s.to_str())
-                .unwrap_or("Untitled");
-            format!("{}  {}{}", i + 1, name, if doc.dirty { " •" } else { "" })
-        };
-        let mut bar = div()
+        let bar = div()
             .flex()
             .flex_none()
             .items_center()
@@ -384,26 +392,22 @@ impl Editor {
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.panel));
-        if visible < count {
-            bar = bar.child(
-                Selector::new(
-                    "all-episodes",
-                    format!("{count} tabs"),
-                    cx.entity().downgrade(),
-                    |index, editor, window, cx| editor.switch_episode(index, window, cx),
-                )
-                .group(
-                    "Videos",
-                    (0..count).map(|i| Choice::new(i, title(i))).collect(),
-                )
-                .disabled(!enabled)
-                .width(px(90.)),
-            );
-        }
+        let bar = bar.child(
+            super::button(
+                "episode-list",
+                format!("Videos · {count}"),
+                self.episodes.navigator.is_some(),
+                cx.listener(|editor, _, window, cx| editor.toggle_navigator(window, cx)),
+                cx,
+            )
+            .icon(icon("list-details"))
+            .tooltip("Browse and group videos")
+            .disabled(!enabled),
+        );
         bar.children((start..start + visible).map(|i| {
             let current = active == i;
             let color = if current { p.accent_text() } else { p.muted };
-            let label = title(i);
+            let label = self.episode_title(i);
             div()
                 .flex()
                 .items_center()
@@ -461,7 +465,14 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Episode, Episodes, Project};
+    use super::{Episode, Episodes, Project, video_order};
+
+    #[test]
+    fn season_import_orders_numbered_files_naturally() {
+        let mut files = ["S1E10.mkv", "S2E01.mkv", "S1E2.mkv", "S1E01.mkv"];
+        files.sort_by(|a, b| video_order((*a).as_ref(), (*b).as_ref()));
+        assert_eq!(files, ["S1E01.mkv", "S1E2.mkv", "S1E10.mkv", "S2E01.mkv"]);
+    }
 
     #[test]
     fn switching_preserves_order_history_playheads_and_one_save_target() {

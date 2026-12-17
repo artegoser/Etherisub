@@ -184,6 +184,7 @@ impl Editor {
                 }
             }
             match key.key.as_str() {
+                "p" if !event.is_held => self.find_episode(window, cx),
                 "t" if !event.is_held => self.new_episode(window, cx),
                 "w" if !event.is_held => self.confirm_remove_episode(window, cx),
                 "tab" => self.cycle_episode(key.modifiers.shift, window, cx),
@@ -374,6 +375,9 @@ impl Editor {
                 self.focus.focus(window);
                 cx.notify();
             }
+            return true;
+        }
+        if self.episode_input(key, window, cx) {
             return true;
         }
         if key.key == "escape" && self.subtitle_settings_open {

@@ -591,8 +591,10 @@ impl Editor {
         self.playback.loading = true;
         self.playback.indexing_frames = true;
         self.playback.waiting_picture = true;
-        self.playback.fit_on_open =
-            edited && self.document.project.cues.is_empty() || self.document.path.is_none();
+        // A season can be saved before an added video has been opened even once.
+        self.playback.fit_on_open = (edited || self.episodes.multiple())
+            && self.document.project.cues.is_empty()
+            || self.document.path.is_none();
         self.seek(if edited { 0.0 } else { self.playback.time }, window, cx);
         if edited {
             self.note_change(cx);

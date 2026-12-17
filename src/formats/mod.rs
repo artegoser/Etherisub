@@ -710,6 +710,7 @@ mod tests {
             Workspace {
                 active: 1,
                 others: vec![episode(1), episode(3)],
+                groups: [(0, "Opening".into()), (1, "Opening".into())].into(),
                 library,
             }
             .into(),
