@@ -11,13 +11,13 @@ use super::{Editor, Episodes};
 use crate::ui::{
     palette,
     unsaved::{modal_backdrop, modal_panel},
-    window_chrome::menu_item,
 };
 
 #[derive(Clone)]
 pub(super) enum Target {
     Tabs(BTreeSet<usize>),
     Group(String),
+    NewFolder(BTreeSet<usize>),
 }
 
 pub(super) struct Rename {
@@ -44,18 +44,20 @@ impl Episodes {
         if name.chars().any(char::is_control) {
             return Some("Use a single line.");
         }
-        if let Target::Group(old) = target {
+        if !matches!(target, Target::Tabs(_)) {
             if name.is_empty() {
-                return Some("Enter a group name.");
+                return Some("Enter a folder name.");
             }
-            if name != old && self.groups.values().any(|g| g == name) {
-                return Some("A group with that name already exists.");
+            if !matches!(target, Target::Group(old) if name == old)
+                && (self.folders.contains(name) || self.groups.values().any(|g| g == name))
+            {
+                return Some("A folder with that name already exists.");
             }
         }
         None
     }
 
-    fn set_names(&mut self, target: Target, name: &str) {
+    pub(super) fn set_names(&mut self, target: Target, name: &str) {
         let mut changed = false;
         match target {
             Target::Tabs(indices) => {
@@ -76,10 +78,16 @@ impl Episodes {
                     }
                 }
             }
+            Target::NewFolder(indices) => {
+                self.assign_group(&indices, Some(name));
+                self.collapsed.remove(name);
+            }
             Target::Group(old) if name != old => {
+                self.folders.remove(&old);
+                self.folders.insert(name.to_owned());
+                changed = true;
                 for group in self.groups.values_mut().filter(|g| **g == old) {
                     *group = name.to_owned();
-                    changed = true;
                 }
                 if self.collapsed.remove(&old) {
                     self.collapsed.insert(name.to_owned());
@@ -94,27 +102,6 @@ impl Episodes {
 }
 
 impl Editor {
-    pub(super) fn rename_menu(
-        &mut self,
-        target: Target,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_change_episode() {
-            return;
-        }
-        self.open_timeline_menu(at, window, cx, move |menu, editor| {
-            let label = match target {
-                Target::Tabs(_) => "Rename tab",
-                Target::Group(_) => "Rename group",
-            };
-            menu.item(menu_item(&editor, label, move |editor, window, cx| {
-                editor.start_rename(target.clone(), window, cx)
-            }))
-        });
-    }
-
     pub(super) fn start_rename(
         &mut self,
         target: Target,
@@ -126,6 +113,16 @@ impl Editor {
         }
         let value = match &target {
             Target::Group(name) => name.clone(),
+            Target::NewFolder(_) => (1..)
+                .map(|i| {
+                    if i == 1 {
+                        "New folder".into()
+                    } else {
+                        format!("New folder {i}")
+                    }
+                })
+                .find(|s| !self.episodes.folders.contains(s))
+                .unwrap(),
             Target::Tabs(tabs) if tabs.is_empty() => return,
             Target::Tabs(tabs) if tabs.len() > 1 => "Episode {n}".to_owned(),
             Target::Tabs(tabs) => {
@@ -181,9 +178,12 @@ impl Editor {
                 }
                 _ => false,
             };
+            if matches!(edit.target, Target::NewFolder(_)) {
+                self.reset_video_filter(window, cx);
+            }
             self.episodes
                 .set_names(edit.target, if reset { "" } else { name });
-            self.organize(false, window, cx);
+            self.clear_video_selection();
         }
         self.focus.focus(window);
         cx.notify();
@@ -202,8 +202,20 @@ impl Editor {
             }
             return true;
         }
-        if key.key == "f2" && self.focus.is_focused(window) {
-            self.start_rename(Target::Tabs([self.episodes.active].into()), window, cx);
+        if key.key == "f2"
+            && (self.focus.is_focused(window)
+                || self
+                    .episodes
+                    .navigator
+                    .as_ref()
+                    .is_some_and(|nav| nav.focus.is_focused(window)))
+        {
+            let tabs = if self.focus.is_focused(window) {
+                [self.episodes.active].into()
+            } else {
+                self.episodes.selected_or_active()
+            };
+            self.start_rename(Target::Tabs(tabs), window, cx);
             return true;
         }
         false
@@ -220,9 +232,17 @@ impl Editor {
         let name = value.trim();
         let error = self.episodes.rename_error(&edit.target, name);
         let (heading, hint) = match &edit.target {
+            Target::NewFolder(indices) => (
+                "New folder".to_owned(),
+                if indices.is_empty() {
+                    "Drop videos here after creating the folder.".to_owned()
+                } else {
+                    format!("Move {} selected videos into this folder.", indices.len())
+                },
+            ),
             Target::Group(_) => (
-                "Rename group".to_owned(),
-                "All tabs stay in this group.".to_owned(),
+                "Rename folder".to_owned(),
+                "All tabs stay in this folder.".to_owned(),
             ),
             Target::Tabs(tabs) => {
                 let count = tabs.len();
@@ -283,7 +303,13 @@ impl Editor {
                                     .small()
                                     .primary()
                                     .disabled(error.is_some())
-                                    .label(if name.is_empty() { "Reset" } else { "Rename" })
+                                    .label(if matches!(edit.target, Target::NewFolder(_)) {
+                                        "Create"
+                                    } else if name.is_empty() {
+                                        "Reset"
+                                    } else {
+                                        "Rename"
+                                    })
                                     .on_click(cx.listener(|editor, _, window, cx| {
                                         editor.finish_rename(true, window, cx)
                                     })),

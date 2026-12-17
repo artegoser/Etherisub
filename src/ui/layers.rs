@@ -137,7 +137,7 @@ impl Editor {
         let remove = self.can_remove_layer(layer);
         let up = self.adjacent_layer(layer, false);
         let down = self.adjacent_layer(layer, true);
-        self.open_timeline_menu(position, window, cx, move |menu, editor| {
+        self.open_context_menu(position, window, cx, move |menu, editor, _, _| {
             let rename = editor.clone();
             let delete = editor.clone();
             let mut menu = menu.item(PopupMenuItem::new("Rename layer").on_click(

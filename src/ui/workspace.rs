@@ -130,6 +130,7 @@ impl Render for Editor {
             .font_family(FONT);
         let surface = self
             .bind_editor_events(surface, cx)
+            .on_drop(cx.listener(Self::drop_files))
             .child(self.window_bar(client_title_bar, corners, window, cx))
             .child(self.episode_bar(window, cx))
             .child({

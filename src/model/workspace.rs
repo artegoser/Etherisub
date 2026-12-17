@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Project,
@@ -20,6 +20,8 @@ pub(crate) struct Workspace {
     pub groups: BTreeMap<usize, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub titles: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub folders: BTreeSet<String>,
 }
 
 impl Workspace {
@@ -31,6 +33,12 @@ impl Workspace {
                     && !name.trim().is_empty()
                     && !name.chars().any(char::is_control),
                 "Invalid tab or group name"
+            );
+        }
+        for name in &self.folders {
+            ensure!(
+                !name.trim().is_empty() && !name.chars().any(char::is_control),
+                "Invalid video folder"
             );
         }
         for tab in &self.others {

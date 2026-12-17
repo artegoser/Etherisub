@@ -6,14 +6,16 @@ use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::DropdownMenu,
+    tooltip::Tooltip,
 };
 
-use super::{Editor, Episodes, rename::Target};
-use crate::ui::{
-    button, controls::form_button, icon, palette, scrolling::ScrollThumb, value_field::row,
-    window_chrome::menu_item,
+use super::{
+    Editor, Episodes,
+    drops::{Destination, Dragged},
+    rename::Target,
+    strip::clipped,
 };
+use crate::ui::{icon, palette, scrolling::ScrollThumb};
 
 const WIDTH: f32 = 250.;
 
@@ -45,21 +47,19 @@ impl Slide {
 
 pub(super) struct Navigator {
     slide: Slide,
+    pub(super) focus: FocusHandle,
     query: Entity<InputState>,
-    name: Entity<InputState>,
-    _subscriptions: [Subscription; 2],
+    _search: Subscription,
     scroll: ScrollHandle,
     thumb: ScrollThumb,
-    organizing: bool,
-    selection: BTreeSet<usize>,
-    anchor: Option<usize>,
+    pub(super) selection: BTreeSet<usize>,
+    pub(super) anchor: Option<usize>,
 }
 
 impl Navigator {
     fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
         let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Find by name, number or group"));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("New group"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find by name, number or folder"));
         let search = cx.subscribe_in(&query, window, |editor, _, event, window, cx| {
             let Some(nav) = &editor.episodes.navigator else {
                 return;
@@ -79,25 +79,19 @@ impl Navigator {
                         .and_then(|n| n.checked_sub(1))
                         .filter(|index| matches.contains(index));
                     if let Some(index) = exact.or_else(|| matches.first().copied()) {
-                        editor.pick_episode(index, false, window, cx);
+                        editor.pick_episode(index, window, cx);
                     }
                 }
                 _ => {}
             }
         });
-        let create = cx.subscribe_in(&name, window, |editor, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                editor.create_group(window, cx);
-            }
-        });
         Self {
             slide: Slide::new(true, 0.),
+            focus: cx.focus_handle(),
             query,
-            name,
-            _subscriptions: [search, create],
+            _search: search,
             scroll: ScrollHandle::new(),
             thumb: ScrollThumb::default(),
-            organizing: false,
             selection: Default::default(),
             anchor: None,
         }
@@ -146,7 +140,10 @@ impl Episodes {
         }
     }
 
-    fn assign_group(&mut self, indices: &BTreeSet<usize>, group: Option<&str>) {
+    pub(super) fn assign_group(&mut self, indices: &BTreeSet<usize>, group: Option<&str>) {
+        if let Some(name) = group {
+            self.folders.insert(name.to_owned());
+        }
         for &index in indices {
             if let Some(name) = group {
                 self.groups.insert(index, name.to_owned());
@@ -257,6 +254,8 @@ impl Editor {
             && nav.slide.open
         {
             nav.slide = Slide::new(false, nav.slide.progress);
+            nav.selection.clear();
+            nav.anchor = None;
             self.focus.focus(window);
             cx.notify();
         } else {
@@ -274,6 +273,8 @@ impl Editor {
             .episodes
             .navigator
             .get_or_insert_with(|| Navigator::new(window, cx));
+        nav.selection.clear();
+        nav.anchor = None;
         if !nav.slide.open {
             nav.slide = Slide::new(true, nav.slide.progress);
         }
@@ -296,206 +297,269 @@ impl Editor {
         let Some(nav) = &self.episodes.navigator else {
             return false;
         };
-        let focused = [&nav.query, &nav.name]
-            .iter()
-            .any(|e| e.read(cx).focus_handle(cx).is_focused(window));
+        let focused = nav.query.read(cx).focus_handle(cx).is_focused(window);
         if key.key == "escape"
             && nav.slide.open
-            && (focused || !Episodes::docked(window) || nav.organizing)
+            && (focused || !Episodes::docked(window) || !nav.selection.is_empty())
         {
-            if nav.organizing {
-                self.organize(false, window, cx);
+            if !nav.selection.is_empty() {
+                self.clear_video_selection();
+                cx.notify();
             } else {
                 self.toggle_navigator(window, cx);
             }
             cx.stop_propagation();
             return true;
         }
+        if !focused && nav.slide.open && nav.focus.is_focused(window) {
+            if key.key == "a"
+                && (key.modifiers.control || key.modifiers.platform)
+                && !nav.selection.is_empty()
+            {
+                self.select_all_videos(cx);
+                return true;
+            }
+            if !nav.selection.is_empty() {
+                match key.key.as_str() {
+                    "delete" => self.confirm_remove_tabs(nav.selection.clone(), window, cx),
+                    "enter" => self.pick_episode(*nav.selection.first().unwrap(), window, cx),
+                    _ => return false,
+                }
+                return true;
+            }
+        }
         focused && !key.modifiers.control && !key.modifiers.platform
     }
 
-    fn pick_episode(
+    pub(super) fn pick_episode(
         &mut self,
         index: usize,
-        range: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_change_episode() {
             return;
         }
-        let Some(nav) = &self.episodes.navigator else {
-            return;
-        };
-        if nav.organizing {
-            let matches = self.matching_episodes(nav.query.read(cx).value().trim());
-            let visible = self
-                .episodes
-                .sections(&matches)
-                .into_iter()
-                .filter(|(name, _)| {
-                    !self.episodes.collapsed.contains(name)
-                        || !nav.query.read(cx).value().trim().is_empty()
-                })
-                .flat_map(|(_, indices)| indices)
-                .collect::<Vec<_>>();
-            if let Some(nav) = &mut self.episodes.navigator {
-                nav.select(index, range, &visible);
-            }
-        } else {
-            self.switch_episode(index, window, cx);
-            self.episodes.reveal_group();
-            if !Episodes::docked(window) && self.episodes.sidebar_open() {
-                self.toggle_navigator(window, cx);
-            }
-            self.focus.focus(window);
+        self.switch_episode(index, window, cx);
+        self.clear_video_selection();
+        self.episodes.reveal_group();
+        if !Episodes::docked(window) && self.episodes.sidebar_open() {
+            self.toggle_navigator(window, cx);
         }
+        self.focus.focus(window);
         cx.notify();
     }
 
-    pub(super) fn organize(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reset_video_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(nav) = &self.episodes.navigator {
+            nav.query
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            nav.scroll.set_offset(Point::default());
+        }
+    }
+
+    pub(super) fn clear_video_selection(&mut self) {
         if let Some(nav) = &mut self.episodes.navigator {
-            nav.organizing = on;
-            nav.selection.clear();
             nav.anchor = None;
-            nav.name
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.focus.focus(window);
+            nav.selection.clear();
+        }
+    }
+
+    pub(super) fn select_all_videos(&mut self, cx: &mut Context<Self>) {
+        if let Some(nav) = &self.episodes.navigator {
+            let matches = self.matching_episodes(nav.query.read(cx).value().trim());
+            if let Some(nav) = &mut self.episodes.navigator {
+                nav.selection = matches.into_iter().collect();
+            }
             cx.notify();
         }
     }
 
-    fn create_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(nav) = &self.episodes.navigator else {
-            return;
-        };
-        let value = nav.name.read(cx).value();
-        let name = value.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            self.report("Enter a group name", cx);
-            return;
+    fn folder_rows(&self, query: &str) -> Vec<(String, Vec<usize>)> {
+        let mut rows = self.episodes.sections(&self.matching_episodes(query));
+        let root = rows
+            .last()
+            .is_some_and(|(name, _)| name.is_empty())
+            .then(|| rows.pop().unwrap());
+        for folder in &self.episodes.folders {
+            if !rows.iter().any(|(name, _)| name == folder)
+                && folder.to_lowercase().contains(&query.to_lowercase())
+            {
+                rows.insert(0, (folder.clone(), Vec::new()));
+            }
         }
-        self.move_episodes(Some(name), window, cx);
+        rows.extend(root);
+        rows
     }
 
-    fn move_episodes(&mut self, group: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn video_click(
+        &mut self,
+        i: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
         if !self.can_change_episode() {
             return;
         }
-        let Some(nav) = &mut self.episodes.navigator else {
-            return;
-        };
-        if nav.selection.is_empty() {
-            self.report("Select videos to group", cx);
-            return;
+        let mods = event.modifiers();
+        if mods.control || mods.platform || mods.shift {
+            let Some(nav) = &self.episodes.navigator else {
+                return;
+            };
+            let query = nav.query.read(cx).value();
+            let visible = self
+                .folder_rows(query.trim())
+                .into_iter()
+                .filter(|(name, _)| {
+                    !self.episodes.collapsed.contains(name) || !query.trim().is_empty()
+                })
+                .flat_map(|(_, indices)| indices)
+                .collect::<Vec<_>>();
+            if let Some(nav) = &mut self.episodes.navigator {
+                nav.select(i, mods.shift, &visible);
+                nav.focus.focus(window);
+            }
+            cx.notify();
+        } else if event.click_count() >= 2 {
+            self.pick_episode(i, window, cx);
+        } else {
+            self.video_menu(i, event.position(), window, cx);
         }
-        let selected = std::mem::take(&mut nav.selection);
-        nav.query
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        if let Some(group) = group {
-            self.episodes.collapsed.remove(group);
-        }
-        self.episodes.assign_group(&selected, group);
-        self.organize(false, window, cx);
     }
 
-    fn group_controls(&self, nav: &Navigator, cx: &Context<Self>) -> Div {
-        let selected = nav.selection.len();
-        let groups = self
-            .episodes
-            .groups
-            .values()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        let editor = cx.entity().downgrade();
-        let matches = self.matching_episodes(nav.query.read(cx).value().trim());
-        let all_selected = !matches.is_empty() && matches.iter().all(|i| nav.selection.contains(i));
-        let tabs = nav.selection.clone();
-        div()
+    fn video_row(&self, i: usize, nav: &Navigator, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let selected = nav.selection.contains(&i);
+        let active = i == self.episodes.active;
+        let title = self.episode_title(i);
+        let short = clipped(&title, 161., cx);
+        let color = if active || selected {
+            p.accent_text()
+        } else {
+            p.text
+        };
+        let drag = Dragged(self.episodes.drag_indices(i));
+        let row = div()
+            .id(("video-row", i))
+            .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(6.))
+            .items_center()
+            .h(px(28.))
+            .gap(px(7.))
+            .pl(px(27.))
+            .pr(px(6.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(rgb(color))
+            .when(active || selected, |r| {
+                r.bg(rgb(if selected {
+                    p.selection()
+                } else {
+                    p.selected()
+                }))
+            })
+            .hover(move |r| r.bg(rgb(p.selected_hover())))
             .child(
-                row()
-                    .items_center()
-                    .child(button(
-                        "select-all-tabs",
-                        if all_selected { "Clear" } else { "Select all" },
-                        false,
-                        cx.listener(move |editor, _, _, cx| {
-                            if let Some(nav) = &mut editor.episodes.navigator {
-                                if all_selected {
-                                    nav.selection.clear();
-                                } else {
-                                    nav.selection.extend(matches.iter().copied());
-                                }
-                                nav.anchor = None;
-                                cx.notify();
-                            }
-                        }),
-                        cx,
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("rename-tabs")
-                            .small()
-                            .outline()
-                            .label("Rename")
-                            .disabled(selected == 0)
-                            .on_click(cx.listener(move |editor, _, window, cx| {
-                                editor.start_rename(Target::Tabs(tabs.clone()), window, cx)
-                            })),
-                    ),
+                icon(if active { "player-play" } else { "video" })
+                    .xsmall()
+                    .text_color(rgb(if active { color } else { p.muted })),
+            )
+            .child(div().min_w_0().flex_1().truncate().child(short.clone()))
+            .when(selected, |r| r.child(icon("check").small()))
+            .when(short.as_ref() != title && self.cue_popup.is_none(), |r| {
+                r.tooltip(move |_, cx| cx.new(|_| Tooltip::new(title.clone())).into())
+            })
+            .on_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
+                editor.video_click(i, event, window, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
+                    editor.video_menu(i, e.position, window, cx)
+                }),
+            )
+            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()));
+        self.drop_target(row, Destination::Tab(i), cx)
+    }
+
+    fn folder_row(
+        &self,
+        index: usize,
+        name: String,
+        count: usize,
+        filtered: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let p = palette(cx);
+        let closed = self.episodes.collapsed.contains(&name) && !filtered;
+        let title = if name.is_empty() {
+            "Ungrouped".to_owned()
+        } else {
+            name.clone()
+        };
+        let short = clipped(&title, 151., cx);
+        let dest = if name.is_empty() {
+            Destination::Root
+        } else {
+            Destination::Folder(name.clone())
+        };
+        let context = name.clone();
+        let row = div()
+            .id(("video-folder", index))
+            .flex_none()
+            .flex()
+            .h(px(30.))
+            .items_center()
+            .gap(px(5.))
+            .px(px(5.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(move |r| r.bg(rgb(p.field)))
+            .child(
+                icon(if closed {
+                    "chevron-right"
+                } else {
+                    "chevron-down"
+                })
+                .small()
+                .text_color(rgb(p.muted)),
+            )
+            .child(icon("folder-open").small().text_color(rgb(p.accent_text())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(short.clone()),
             )
             .child(
-                row()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Input::new(&nav.name).small()),
-                    )
-                    .child(
-                        form_button("create-episode-group", "check", "Group")
-                            .disabled(selected == 0)
-                            .on_click(
-                                cx.listener(|editor, _, window, cx| {
-                                    editor.create_group(window, cx)
-                                }),
-                            ),
-                    ),
+                div()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child(count.to_string()),
             )
-            .child(
-                row()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .child(format!("{selected} selected")),
-                    )
-                    .when(!groups.is_empty(), |r| {
-                        r.child(
-                            form_button("move-episodes", "chevron-down", "Move to")
-                                .disabled(selected == 0)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for name in &groups {
-                                        let name = name.clone();
-                                        menu = menu.item(menu_item(
-                                            &editor,
-                                            name.clone(),
-                                            move |e, w, c| e.move_episodes(Some(&name), w, c),
-                                        ));
-                                    }
-                                    menu.separator().item(menu_item(
-                                        &editor,
-                                        "Ungroup",
-                                        |e, w, c| e.move_episodes(None, w, c),
-                                    ))
-                                }),
-                        )
+            .when(short.as_ref() != title && self.cue_popup.is_none(), |r| {
+                r.tooltip(move |_, cx| cx.new(|_| Tooltip::new(title.clone())).into())
+            })
+            .when(!name.is_empty(), |r| {
+                r.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
+                        editor.folder_menu(context.clone(), e.position, window, cx);
                     }),
-            )
+                )
+            })
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                cx.stop_propagation();
+                if !filtered {
+                    editor.episodes.toggle_group(&name);
+                    cx.notify();
+                }
+            }));
+        self.drop_target(row, dest, cx)
     }
 
     pub(in crate::ui) fn episode_navigator(
@@ -506,15 +570,19 @@ impl Editor {
         let nav = self.episodes.navigator.as_ref()?;
         let p = palette(cx);
         let query = nav.query.read(cx).value();
-        let matches = self.matching_episodes(query.trim());
+        let filtered = !query.trim().is_empty();
         let enabled = self.can_change_episode() && nav.slide.open;
         let mut list = div()
             .id("episode-rows")
+            .track_focus(&nav.focus)
+            .flex()
+            .flex_col()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&nav.scroll)
-            .pr(px(10.));
-        if matches.is_empty() {
+            .pr(px(9.));
+        let rows = self.folder_rows(query.trim());
+        if rows.is_empty() {
             list = list.child(
                 div()
                     .p(px(8.))
@@ -522,100 +590,29 @@ impl Editor {
                     .child("No matching videos"),
             );
         }
-        for (group_index, (name, indices)) in
-            self.episodes.sections(&matches).into_iter().enumerate()
-        {
-            if !self.episodes.groups.is_empty() {
-                let collapsed = self.episodes.collapsed.contains(&name) && query.trim().is_empty();
-                let title = if name.is_empty() {
-                    "Ungrouped".to_owned()
-                } else {
-                    name.clone()
-                };
-                let active = indices.contains(&self.episodes.active);
-                let label = format!("{} · {}", title, indices.len());
-                let rename = name.clone();
-                list = list.child(
-                    div()
-                        .when(!rename.is_empty(), |r| {
-                            r.on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
-                                    editor.rename_menu(
-                                        Target::Group(rename.clone()),
-                                        e.position,
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                            )
-                        })
-                        .child(
-                            Button::new(("episode-group", group_index))
-                                .small()
-                                .ghost()
-                                .w_full()
-                                .when(self.cue_popup.is_none(), |row| row.tooltip(label.clone()))
-                                .icon(icon(if collapsed {
-                                    "chevron-right"
-                                } else {
-                                    "chevron-down"
-                                }))
-                                .child(
-                                    div()
-                                        .w(px(180.))
-                                        .truncate()
-                                        .text_color(rgb(if active {
-                                            p.accent_text()
-                                        } else {
-                                            p.text
-                                        }))
-                                        .child(label),
-                                )
-                                .disabled(!query.trim().is_empty())
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.episodes.toggle_group(&name);
-                                    cx.notify();
-                                })),
-                        ),
-                );
+        for (index, (name, indices)) in rows.into_iter().enumerate() {
+            if !self.episodes.folders.is_empty() {
+                let collapsed = self.episodes.collapsed.contains(&name) && !filtered;
+                list = list.child(self.folder_row(index, name, indices.len(), filtered, cx));
                 if collapsed {
                     continue;
                 }
             }
-            for i in indices {
-                let active = i == self.episodes.active;
-                let checked = nav.selection.contains(&i);
-                let foreground = if active { p.accent_text() } else { p.text };
-                let title = self.episode_title(i);
-                list = list.child(
-                    div()
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
-                                editor.rename_menu(Target::Tabs([i].into()), e.position, window, cx)
-                            }),
-                        )
-                        .child(
-                            crate::ui::button_base(("video-row", i), active, p, foreground, cx)
-                                .w_full()
-                                .h(px(27.))
-                                .disabled(!enabled)
-                                .when(self.cue_popup.is_none(), |row| row.tooltip(title.clone()))
-                                .when(nav.organizing, |b| {
-                                    b.icon(icon(if checked { "check" } else { "square" }))
-                                })
-                                .child(div().w(px(174.)).truncate().child(title))
-                                .on_click(cx.listener(
-                                    move |editor, event: &ClickEvent, window, cx| {
-                                        editor.pick_episode(i, event.modifiers().shift, window, cx);
-                                    },
-                                )),
-                        ),
-                );
-            }
+            list = list.children(indices.into_iter().map(|i| self.video_row(i, nav, cx)));
         }
-        let organizing = nav.organizing;
+        let blank = div()
+            .id("new-folder-space")
+            .flex_1()
+            .min_h(px(46.))
+            .w_full()
+            .cursor_pointer()
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.new_folder(Default::default(), window, cx)
+            }));
+        list = list.child(blank);
+        let list = self.drop_target(list, Destination::Root, cx);
+        let tabs = nav.selection.clone();
+        let count = tabs.len();
         Some(
             div()
                 .flex_none()
@@ -634,8 +631,10 @@ impl Editor {
                     panel.absolute().top_0().left_0().occlude()
                 })
                 .child(
-                    row()
+                    div()
+                        .flex()
                         .items_center()
+                        .gap(px(3.))
                         .pr(px(8.))
                         .child(
                             div()
@@ -643,29 +642,38 @@ impl Editor {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("Videos · {}", self.episodes.others.len() + 1)),
                         )
-                        .child(button(
-                            "organize-episodes",
-                            if organizing { "Done" } else { "Organize" },
-                            organizing,
-                            cx.listener(move |editor, _, window, cx| {
-                                editor.organize(!organizing, window, cx)
-                            }),
-                            cx,
-                        ))
+                        .child(
+                            Button::new("sidebar-add-videos")
+                                .small()
+                                .ghost()
+                                .icon(icon("video"))
+                                .tooltip("Add videos")
+                                .disabled(!enabled)
+                                .on_click(cx.listener(|e, _, w, c| e.add_videos(w, c))),
+                        )
+                        .child(
+                            Button::new("sidebar-new-folder")
+                                .small()
+                                .ghost()
+                                .icon(icon("plus"))
+                                .tooltip("New folder")
+                                .disabled(!enabled)
+                                .on_click(
+                                    cx.listener(|e, _, w, c| {
+                                        e.new_folder(Default::default(), w, c)
+                                    }),
+                                ),
+                        )
                         .child(
                             Button::new("close-episodes")
                                 .small()
                                 .ghost()
                                 .icon(icon("x"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.toggle_navigator(window, cx)
-                                })),
+                                .tooltip("Close sidebar")
+                                .on_click(cx.listener(|e, _, w, c| e.toggle_navigator(w, c))),
                         ),
                 )
                 .child(div().pr(px(10.)).child(Input::new(&nav.query).small()))
-                .when(organizing, |panel| {
-                    panel.child(self.group_controls(nav, cx).pr(px(10.)))
-                })
                 .child(
                     div()
                         .relative()
@@ -676,7 +684,43 @@ impl Editor {
                             nav.thumb
                                 .vertical(nav.scroll.clone(), cx.entity_id(), |_| {}),
                         ),
-                ),
+                )
+                .when(count > 0, |panel| {
+                    panel.child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .pr(px(8.))
+                            .child(div().flex_1().text_xs().child(format!("{count} selected")))
+                            .child(
+                                Button::new("select-all-tabs")
+                                    .small()
+                                    .ghost()
+                                    .label("All")
+                                    .on_click(cx.listener(|e, _, _, cx| e.select_all_videos(cx))),
+                            )
+                            .child(
+                                Button::new("rename-selection")
+                                    .small()
+                                    .ghost()
+                                    .label("Rename")
+                                    .on_click(cx.listener(move |e, _, w, c| {
+                                        e.start_rename(Target::Tabs(tabs.clone()), w, c)
+                                    })),
+                            )
+                            .child(
+                                Button::new("clear-selection")
+                                    .small()
+                                    .ghost()
+                                    .icon(icon("x"))
+                                    .on_click(cx.listener(|e, _, _, cx| {
+                                        e.clear_video_selection();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }),
         )
     }
 }

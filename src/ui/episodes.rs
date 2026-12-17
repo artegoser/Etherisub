@@ -1,3 +1,5 @@
+mod actions;
+mod drops;
 mod navigator;
 mod rename;
 mod strip;
@@ -78,6 +80,7 @@ pub(super) struct Episodes {
     pub library: StyleLibrary,
     groups: BTreeMap<usize, String>,
     titles: BTreeMap<usize, String>,
+    folders: BTreeSet<String>,
     rename: Option<rename::Rename>,
     navigator: Option<Navigator>,
     collapsed: BTreeSet<String>,
@@ -94,9 +97,12 @@ impl Episodes {
             others,
             groups,
             titles,
+            mut folders,
             library,
         } = Arc::unwrap_or_clone(workspace);
+        folders.extend(groups.values().cloned());
         Self {
+            folders,
             active,
             groups,
             titles,
@@ -115,6 +121,7 @@ impl Episodes {
             || self.changed
             || !self.groups.is_empty()
             || !self.titles.is_empty()
+            || !self.folders.is_empty()
             || self.library != StyleLibrary::default()
     }
 
@@ -131,6 +138,7 @@ impl Episodes {
         if !self.multiple()
             && self.groups.is_empty()
             && self.titles.is_empty()
+            && self.folders.is_empty()
             && self.library == StyleLibrary::default()
         {
             return None;
@@ -152,6 +160,7 @@ impl Episodes {
                         library: self.library.clone(),
                         groups: self.groups.clone(),
                         titles: self.titles.clone(),
+                        folders: self.folders.clone(),
                     })
                 })
                 .clone(),
@@ -168,7 +177,8 @@ impl Episodes {
             .unwrap_or_default();
         self.changed = self.library != saved.library
             || self.groups != saved.groups
-            || self.titles != saved.titles;
+            || self.titles != saved.titles
+            || self.folders != saved.folders;
         for (tab, mut project) in self.others.iter_mut().zip(saved.others) {
             project.playhead = None;
             tab.document.mark_saved(&project);
@@ -227,46 +237,7 @@ impl Editor {
     }
 
     pub(super) fn add_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_change_episode() {
-            return;
-        }
-        self.pick_files(
-            file_picker::Request {
-                title: "Add videos to project",
-                directory: self.file_directory(true),
-                filter: file_picker::Filter::Any,
-                output: None,
-            },
-            true,
-            window,
-            cx,
-            |editor, mut paths, window, cx| {
-                if paths.is_empty() || !editor.can_change_episode() {
-                    return;
-                }
-                paths.sort_by(|a, b| video_order(a, b));
-                let reuse = !editor.episodes.multiple()
-                    && editor.document.path.is_none()
-                    && *editor.document.project == Project::default()
-                    && !editor.document.dirty;
-                let first = reuse.then(|| paths.remove(0));
-                let next = editor.episodes.others.len() + 1;
-                for path in paths {
-                    let mut tab = Episode::from_project(Project {
-                        media: Some(path),
-                        ..Project::default()
-                    });
-                    tab.fresh_media = true;
-                    editor.episodes.others.push(tab);
-                    editor.episodes.changed();
-                }
-                if let Some(path) = first {
-                    editor.load_media(path, true, window, cx);
-                } else {
-                    editor.switch_episode(next, window, cx);
-                }
-            },
-        );
+        self.pick_videos(drops::Destination::Root, window, cx);
     }
 
     pub(super) fn new_episode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -294,31 +265,59 @@ impl Editor {
     }
 
     pub(super) fn confirm_remove_episode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.episodes.multiple() && self.can_change_episode() {
-            self.confirm_unsaved(unsaved::Target::RemoveEpisode, window, cx);
+        if self.episodes.multiple() {
+            self.confirm_remove_tabs([self.episodes.active].into(), window, cx);
         }
     }
 
-    pub(super) fn remove_episode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.episodes.active;
-        let sibling = self.episodes.adjacent(false);
-        let next = if sibling != index {
-            sibling
-        } else if index == self.episodes.others.len() {
-            index - 1
-        } else {
-            index + 1
-        };
-        self.switch_episode(next, window, cx);
-        if self.episodes.active == next {
+    fn confirm_remove_tabs(
+        &mut self,
+        tabs: BTreeSet<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_change_episode() && !tabs.is_empty() {
+            self.confirm_unsaved(unsaved::Target::RemoveEpisodes(tabs), window, cx);
+        }
+    }
+
+    pub(super) fn remove_episodes(
+        &mut self,
+        tabs: BTreeSet<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if tabs.contains(&self.episodes.active) {
+            let active = self.episodes.active;
+            let next = (0..=self.episodes.others.len())
+                .filter(|i| !tabs.contains(i))
+                .min_by_key(|&i| {
+                    (
+                        self.episodes.groups.get(&i) != self.episodes.groups.get(&active),
+                        i.abs_diff(active),
+                        i < active,
+                    )
+                });
+            if let Some(next) = next {
+                self.switch_episode(next, window, cx);
+            } else {
+                self.episodes.others.push(Episode::default());
+                self.switch_episode(self.episodes.others.len(), window, cx);
+            }
+        }
+        if tabs.contains(&self.episodes.active) {
+            return;
+        }
+        for index in tabs.into_iter().rev() {
             self.episodes
                 .others
                 .remove(self.episodes.inactive_index(index));
-            self.episodes.active = next - usize::from(next > index);
+            self.episodes.active -= usize::from(index < self.episodes.active);
             self.episodes.remove_membership(index);
-            self.episodes.reveal_group();
-            self.episodes.changed();
         }
+        self.episodes.reveal_group();
+        self.episodes.changed();
+        cx.notify();
     }
 
     fn switch_episode(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

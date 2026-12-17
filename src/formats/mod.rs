@@ -712,6 +712,7 @@ mod tests {
                 others: vec![episode(1), episode(3)],
                 groups: [(0, "Opening".into()), (1, "Opening".into())].into(),
                 titles: [(1, "Серия 02".into())].into(),
+                folders: ["Opening".into(), "Empty".into()].into(),
                 library,
             }
             .into(),

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -22,6 +22,8 @@ struct WorkspaceFile {
     groups: BTreeMap<usize, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     titles: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    folders: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +59,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
             library: workspace.library.clone(),
             groups: workspace.groups.clone(),
             titles: workspace.titles.clone(),
+            folders: workspace.folders.clone(),
         };
         out.write_all(&WORKSPACE.to_le_bytes())?;
         ciborium::into_writer(&file, out).context("Encode project tabs")?;
@@ -107,6 +110,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
                 mut tabs,
                 groups,
                 titles,
+                folders,
                 library,
             } = ciborium::from_reader(&mut payload).context("Decode project tabs")?;
             ensure!(active < tabs.len(), "Invalid active tab");
@@ -119,6 +123,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
                     others,
                     groups,
                     titles,
+                    folders,
                     library,
                 }
                 .into(),

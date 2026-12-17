@@ -5,7 +5,11 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use super::{Editor, Episodes, HEIGHT, rename::Target};
+use super::{
+    Editor, Episodes, HEIGHT,
+    drops::{Destination, Dragged},
+    rename::Target,
+};
 use crate::ui::{
     FONT,
     drawing::text_run,
@@ -17,7 +21,7 @@ fn group_title(name: &str) -> &str {
     if name.is_empty() { "Ungrouped" } else { name }
 }
 
-fn clipped(title: &str, width: f32, cx: &App) -> SharedString {
+pub(super) fn clipped(title: &str, width: f32, cx: &App) -> SharedString {
     let font = font(FONT);
     let mut runs = vec![text_run(
         title.len(),
@@ -109,7 +113,7 @@ impl Editor {
                 .collect();
             let selector = Selector::new(
                 "tab-groups",
-                "Group",
+                "Folder",
                 cx.entity().downgrade(),
                 |index, editor, window, cx| {
                     editor.switch_episode(index, window, cx);
@@ -118,7 +122,7 @@ impl Editor {
                 },
             )
             .icon("folder-open")
-            .group("Groups", choices)
+            .group("Folders", choices)
             .selected(selected)
             .width(px(width - 4.))
             .menu_width(px(320.))
@@ -138,7 +142,12 @@ impl Editor {
                     let title = group_title(&name).to_owned();
                     let short = clipped(&title, width - 63., cx);
                     let color = if active { p.accent_text() } else { p.muted };
-                    div()
+                    let dest = if name.is_empty() {
+                        Destination::Root
+                    } else {
+                        Destination::Folder(name.clone())
+                    };
+                    let row = div()
                         .id(("tab-group", key))
                         .flex()
                         .items_center()
@@ -167,12 +176,7 @@ impl Editor {
                             row.on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
-                                    editor.rename_menu(
-                                        Target::Group(name.clone()),
-                                        e.position,
-                                        window,
-                                        cx,
-                                    );
+                                    editor.folder_menu(name.clone(), e.position, window, cx);
                                 }),
                             )
                         })
@@ -187,7 +191,8 @@ impl Editor {
                                     }
                                 }),
                             )
-                        })
+                        });
+                    self.drop_target(row, dest, cx)
                 }),
         );
         (
@@ -237,7 +242,7 @@ impl Editor {
                 width - if current && count > 1 { 44. } else { 18. },
                 cx,
             );
-            div()
+            let row = div()
                 .id(("episode", i))
                 .flex()
                 .items_center()
@@ -263,15 +268,14 @@ impl Editor {
                         .child(div().min_w_0().truncate().child(short))
                         .when(enabled, |row| {
                             row.cursor_pointer()
+                                .on_drag(
+                                    Dragged(self.episodes.drag_indices(i)),
+                                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                )
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |editor, e: &MouseDownEvent, window, cx| {
-                                        editor.rename_menu(
-                                            Target::Tabs([i].into()),
-                                            e.position,
-                                            window,
-                                            cx,
-                                        );
+                                        editor.video_menu(i, e.position, window, cx);
                                     }),
                                 )
                                 .on_click(cx.listener(
@@ -301,7 +305,8 @@ impl Editor {
                                 editor.confirm_remove_episode(window, cx)
                             })),
                     )
-                })
+                });
+            self.drop_target(row, Destination::Tab(i), cx)
         }))
         .child(
             Button::new("new-episode")

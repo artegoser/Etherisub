@@ -13,7 +13,7 @@ use super::{Editor, Save, icon};
 
 pub(super) enum Target {
     NewProject,
-    RemoveEpisode,
+    RemoveEpisodes(std::collections::BTreeSet<usize>),
     OpenProject(PathBuf),
     OpenTrack(Track),
     NewTrack,
@@ -96,7 +96,7 @@ impl Editor {
         let Some(confirmation) = self.unsaved.as_mut() else {
             return;
         };
-        if matches!(confirmation.target, Target::RemoveEpisode) && !dirty {
+        if matches!(confirmation.target, Target::RemoveEpisodes(_)) && !dirty {
             return;
         }
         if confirmation.saving || self.media_job.is_some() {
@@ -124,7 +124,7 @@ impl Editor {
         cx.notify();
         if proceed {
             match confirmation.target {
-                Target::RemoveEpisode => self.remove_episode(window, cx),
+                Target::RemoveEpisodes(tabs) => self.remove_episodes(tabs, window, cx),
                 Target::NewProject => self.new_project(window, cx),
                 Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
@@ -162,7 +162,7 @@ impl Editor {
     ) -> Div {
         let p = palette(cx);
         let description = match &confirmation.target {
-            Target::RemoveEpisode => "The source video stays on disk.",
+            Target::RemoveEpisodes(_) => "The source files stay on disk.",
             Target::NewProject => "Save your changes before starting a new project.",
             Target::OpenProject(path) if Format::from_path(path).ok() == Some(Format::Project) => {
                 "Save your changes before opening another project."
@@ -173,7 +173,7 @@ impl Editor {
             Target::Recover => "Save your changes before opening the recovered project.",
             Target::Close => "Save your changes before closing the editor.",
         };
-        let removing = matches!(confirmation.target, Target::RemoveEpisode);
+        let removing = matches!(confirmation.target, Target::RemoveEpisodes(_));
         let saving = confirmation.saving;
         let busy = self.media_job.is_some();
         modal_backdrop(corners).child(
@@ -210,10 +210,14 @@ impl Editor {
                                         .text_color(rgb(p.text))
                                         .text_size(px(16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(if removing {
-                                            "Remove this tab?"
-                                        } else {
-                                            "Save project changes?"
+                                        .child(match &confirmation.target {
+                                            Target::RemoveEpisodes(tabs) if tabs.len() > 1 => {
+                                                format!("Remove {} tabs?", tabs.len())
+                                            }
+                                            Target::RemoveEpisodes(_) => {
+                                                "Remove this tab?".to_owned()
+                                            }
+                                            _ => "Save project changes?".to_owned(),
                                         }),
                                 )
                                 .child(

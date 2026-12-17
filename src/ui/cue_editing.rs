@@ -160,22 +160,27 @@ impl Editor {
         let merge = self.tab == Tab::Cues
             && self.cue_tools.selected.len() > 1
             && self.cue_tools.selected.contains(&id);
-        self.open_timeline_menu(position, window, cx, move |menu, editor| {
+        self.open_context_menu(position, window, cx, move |menu, editor, _, _| {
             Self::cue_menu(menu, editor, id, merge)
         });
     }
 
-    pub(super) fn open_timeline_menu(
+    pub(super) fn open_context_menu(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        build: impl FnOnce(PopupMenu, WeakEntity<Self>) -> PopupMenu,
+        build: impl FnOnce(
+            PopupMenu,
+            WeakEntity<Self>,
+            &mut Window,
+            &mut Context<PopupMenu>,
+        ) -> PopupMenu,
     ) {
         let editor = cx.entity().downgrade();
         let focus = self.focus.clone();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            build(menu.action_context(focus), editor)
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            build(menu.action_context(focus), editor, window, cx)
         });
         let dismiss = cx.subscribe_in(&menu, window, |editor, _, _: &DismissEvent, _, cx| {
             editor.cue_popup = None;

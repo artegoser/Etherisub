@@ -360,10 +360,31 @@ pub(crate) fn video_size(stream: &ff::format::stream::Stream<'_>) -> [u32; 2] {
     [width.max(1) as u32, height.max(1) as u32]
 }
 
+fn video_fps(stream: &ff::format::stream::Stream<'_>) -> f64 {
+    let average = f64::from(stream.avg_frame_rate());
+    let nominal = f64::from(stream.rate());
+    let fps = if (0.01..=480.0).contains(&nominal)
+        && (!(0.01..=480.0).contains(&average) || (nominal / average - 1.0).abs() < 0.1)
+    {
+        nominal
+    } else {
+        average
+    };
+    if (0.01..=480.0).contains(&fps) {
+        fps
+    } else {
+        24.0
+    }
+}
+
 pub(crate) fn probe_video_size(path: &Path) -> Result<Option<[u32; 2]>> {
+    Ok(probe_video(path)?.map(|(size, _)| size))
+}
+
+pub(crate) fn probe_video(path: &Path) -> Result<Option<([u32; 2], f64)>> {
     ff::init()?;
     let input = ff::format::input(path).with_context(|| format!("Open {}", path.display()))?;
-    Ok(video_stream(&input).map(|stream| video_size(&stream)))
+    Ok(video_stream(&input).map(|stream| (video_size(&stream), video_fps(&stream))))
 }
 
 impl Input {
@@ -391,24 +412,7 @@ impl Input {
         );
         let (width, height, fps) = if let Some(stream) = video.as_ref() {
             let [width, height] = video_size(stream);
-            let average = f64::from(stream.avg_frame_rate());
-            let nominal = f64::from(stream.rate());
-            let fps = if (0.01..=480.0).contains(&nominal)
-                && (!(0.01..=480.0).contains(&average) || (nominal / average - 1.0).abs() < 0.1)
-            {
-                nominal
-            } else {
-                average
-            };
-            (
-                width,
-                height,
-                if (0.01..=480.0).contains(&fps) {
-                    fps
-                } else {
-                    24.0
-                },
-            )
+            (width, height, video_fps(stream))
         } else {
             (1920, 1080, 24.0)
         };
