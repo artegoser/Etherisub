@@ -663,7 +663,6 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(p.panel))
             .border_color(rgb(p.line))
-            .border_r_1()
             .when(!open, |header| header.border_b_1())
             .child(
                 div()
@@ -692,7 +691,7 @@ impl Editor {
                 header.child(
                     div()
                         .flex_none()
-                        .w(px(WIDTH - TOGGLE_WIDTH - 1.))
+                        .w(px(WIDTH - TOGGLE_WIDTH))
                         .flex()
                         .items_center()
                         .gap(px(3.))
@@ -707,7 +706,7 @@ impl Editor {
                             Button::new("sidebar-add-videos")
                                 .small()
                                 .ghost()
-                                .icon(icon("video"))
+                                .icon(icon("plus"))
                                 .tooltip("Add videos")
                                 .disabled(!enabled)
                                 .on_click(cx.listener(|e, _, w, c| e.add_videos(w, c))),
@@ -716,7 +715,7 @@ impl Editor {
                             Button::new("sidebar-new-folder")
                                 .small()
                                 .ghost()
-                                .icon(icon("plus"))
+                                .icon(icon("folder-plus"))
                                 .tooltip("New folder")
                                 .disabled(!enabled)
                                 .on_click(
@@ -807,8 +806,6 @@ impl Editor {
                 .w(px(WIDTH))
                 .h_full()
                 .bg(rgb(p.panel))
-                .border_r_1()
-                .border_color(rgb(p.line))
                 .flex()
                 .flex_col()
                 .gap(px(7.))

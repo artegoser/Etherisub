@@ -137,6 +137,7 @@ impl Render for Editor {
                     .flex()
                     .flex_none()
                     .h(px(super::episodes::HEIGHT))
+                    .overflow_hidden()
                     .child(self.sidebar_header(cx))
                     .child(self.episode_bar(window, cx)),
             )

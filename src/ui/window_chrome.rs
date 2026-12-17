@@ -70,6 +70,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("file-text"),
     tabler!("filter"),
     tabler!("folder-open"),
+    tabler!("folder-plus"),
     tabler!("focus-2"),
     tabler!("italic"),
     tabler!("keyframe"),

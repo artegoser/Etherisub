@@ -680,21 +680,21 @@ impl Editor {
             window.request_animation_frame();
         }
         let enabled = self.can_change_episode();
+        let inset = 2.;
         let bar = div()
             .flex()
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
             .items_center()
             .h(px(HEIGHT))
-            .pl(px(FOOT))
+            .pl(px(inset))
             .pr(px(8.))
             .gap(px(4.))
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.panel));
         let available =
-            (f32::from(window.viewport_size().width) - self.episodes.header_width() - FOOT - 44.)
+            (f32::from(window.viewport_size().width) - self.episodes.header_width() - inset - 44.)
                 .max(120.);
         self.group_strip(bar, available, window, cx).child(
             Button::new("new-episode")
