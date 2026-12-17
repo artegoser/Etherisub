@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -16,7 +17,34 @@ use crate::ui::{
 
 const WIDTH: f32 = 250.;
 
+struct Slide {
+    open: bool,
+    started: Instant,
+    from: f32,
+    progress: f32,
+}
+
+impl Slide {
+    fn new(open: bool, from: f32) -> Self {
+        Self {
+            open,
+            started: Instant::now(),
+            from,
+            progress: from,
+        }
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        let target = if self.open { 1. } else { 0. };
+        let duration = if self.open { 0.22 } else { 0.17 };
+        let t = (now.duration_since(self.started).as_secs_f32() / duration).min(1.);
+        self.progress = target + (self.from - target) * (1. - t).powi(3);
+        t < 1.
+    }
+}
+
 pub(super) struct Navigator {
+    slide: Slide,
     query: Entity<InputState>,
     name: Entity<InputState>,
     _subscriptions: [Subscription; 2],
@@ -64,6 +92,7 @@ impl Navigator {
             }
         });
         Self {
+            slide: Slide::new(true, 0.),
             query,
             name,
             _subscriptions: [search, create],
@@ -91,9 +120,29 @@ impl Navigator {
 }
 
 impl Episodes {
+    pub(super) fn sidebar_open(&self) -> bool {
+        self.navigator.as_ref().is_some_and(|nav| nav.slide.open)
+    }
+
+    pub(in crate::ui) fn advance_sidebar(&mut self, window: &Window) {
+        if let Some(nav) = &mut self.navigator {
+            if nav.slide.advance(Instant::now()) {
+                window.request_animation_frame();
+            } else if !nav.slide.open {
+                self.navigator = None;
+            }
+        }
+    }
+
+    fn docked(window: &Window) -> bool {
+        window.viewport_size().width >= px(1140.)
+    }
+
     pub(in crate::ui) fn dock_width(&self, window: &Window) -> f32 {
-        if self.navigator.is_some() && window.viewport_size().width >= px(1140.) {
-            WIDTH
+        if let Some(nav) = &self.navigator
+            && Self::docked(window)
+        {
+            WIDTH * nav.slide.progress
         } else {
             0.
         }
@@ -176,7 +225,10 @@ impl Editor {
     }
 
     pub(super) fn toggle_navigator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.episodes.navigator.take().is_some() {
+        if let Some(nav) = &mut self.episodes.navigator
+            && nav.slide.open
+        {
+            nav.slide = Slide::new(false, nav.slide.progress);
             self.focus.focus(window);
             cx.notify();
         } else {
@@ -194,6 +246,9 @@ impl Editor {
             .episodes
             .navigator
             .get_or_insert_with(|| Navigator::new(window, cx));
+        if !nav.slide.open {
+            nav.slide = Slide::new(true, nav.slide.progress);
+        }
         nav.query.update(cx, |field, cx| {
             field.set_value("", window, cx);
             field.focus(window, cx);
@@ -214,7 +269,8 @@ impl Editor {
             .iter()
             .any(|e| e.read(cx).focus_handle(cx).is_focused(window));
         if key.key == "escape"
-            && (focused || self.episodes.dock_width(window) == 0. || nav.organizing)
+            && nav.slide.open
+            && (focused || !Episodes::docked(window) || nav.organizing)
         {
             if nav.organizing {
                 self.organize(false, window, cx);
@@ -256,8 +312,8 @@ impl Editor {
             }
         } else {
             self.switch_episode(index, window, cx);
-            if self.episodes.dock_width(window) == 0. {
-                self.episodes.navigator = None;
+            if !Episodes::docked(window) && self.episodes.sidebar_open() {
+                self.toggle_navigator(window, cx);
             }
             self.focus.focus(window);
         }
@@ -383,7 +439,7 @@ impl Editor {
         let p = palette(cx);
         let query = nav.query.read(cx).value();
         let matches = self.matching_episodes(query.trim());
-        let enabled = self.can_change_episode();
+        let enabled = self.can_change_episode() && nav.slide.open;
         let mut list = div()
             .id("episode-rows")
             .size_full()
@@ -476,7 +532,8 @@ impl Editor {
                 .gap(px(7.))
                 .pl(px(10.))
                 .py(px(8.))
-                .when(self.episodes.dock_width(window) == 0., |panel| {
+                .ml(px(WIDTH * (nav.slide.progress - 1.)))
+                .when(!Episodes::docked(window), |panel| {
                     panel.absolute().top_0().left_0().occlude()
                 })
                 .child(
@@ -487,7 +544,7 @@ impl Editor {
                             div()
                                 .flex_1()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Videos"),
+                                .child(format!("Videos · {}", self.episodes.others.len() + 1)),
                         )
                         .child(button(
                             "organize-episodes",
@@ -529,7 +586,22 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::Episodes;
+    use super::{Episodes, Slide};
+    use std::time::Duration;
+
+    #[test]
+    fn sidebar_reverses_from_the_current_position_and_settles() {
+        let mut slide = Slide::new(true, 0.);
+        assert!(slide.advance(slide.started + Duration::from_millis(70)));
+        assert!(slide.progress > 0. && slide.progress < 1.);
+        let mut closing = Slide::new(false, slide.progress);
+        assert!(closing.advance(closing.started));
+        assert_eq!(closing.progress, slide.progress);
+        assert!(!closing.advance(closing.started + Duration::from_millis(180)));
+        assert_eq!(closing.progress, 0.);
+        assert!(!slide.advance(slide.started + Duration::from_millis(230)));
+        assert_eq!(slide.progress, 1.);
+    }
 
     #[test]
     fn removing_a_tab_keeps_its_neighbors_in_their_groups() {

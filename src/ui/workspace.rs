@@ -109,6 +109,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.episodes.advance_sidebar(window);
         self.request_ass_preview(window, cx);
         let p = palette(cx);
         let client_title_bar = cfg!(target_os = "linux")
@@ -135,7 +136,7 @@ impl Render for Editor {
                 let docked = self.episodes.dock_width(window) > 0.;
                 let panel = self.episode_navigator(window, cx);
                 let workspace = self.workspace(window, cx);
-                let content = div().relative().flex().flex_1().min_h_0();
+                let content = div().relative().flex().flex_1().min_h_0().overflow_hidden();
                 if docked {
                     content.children(panel).child(workspace)
                 } else {

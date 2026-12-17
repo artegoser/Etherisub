@@ -77,6 +77,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("layout-align-bottom"),
     tabler!("layout-align-middle"),
     tabler!("layout-align-top"),
+    tabler!("layout-sidebar"),
     tabler!("letter-case"),
     tabler!("list-details"),
     tabler!("minus"),

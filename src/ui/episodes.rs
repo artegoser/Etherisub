@@ -378,7 +378,7 @@ impl Editor {
         let active = self.episodes.active;
         let count = self.episodes.others.len() + 1;
         let enabled = self.can_change_episode();
-        let available = f32::from(window.viewport_size().width) - 404.;
+        let available = f32::from(window.viewport_size().width) - 312.;
         let visible = ((available / 158.) as usize).clamp(1, count);
         let start = active.saturating_sub(visible / 2).min(count - visible);
         let width = (available / visible as f32).min(222.);
@@ -393,15 +393,16 @@ impl Editor {
             .border_color(rgb(p.line))
             .bg(rgb(p.panel));
         let bar = bar.child(
-            super::button(
+            super::icon_button(
                 "episode-list",
-                format!("Videos · {count}"),
-                self.episodes.navigator.is_some(),
+                "layout-sidebar",
+                super::IconLabel::Hint("Toggle video sidebar"),
+                self.episodes.sidebar_open(),
                 cx.listener(|editor, _, window, cx| editor.toggle_navigator(window, cx)),
                 cx,
             )
-            .icon(icon("list-details"))
-            .tooltip("Browse and group videos")
+            .w(px(28.))
+            .h(px(28.))
             .disabled(!enabled),
         );
         bar.children((start..start + visible).map(|i| {
@@ -409,22 +410,31 @@ impl Editor {
             let color = if current { p.accent_text() } else { p.muted };
             let label = self.episode_title(i);
             div()
+                .id(("episode", i))
                 .flex()
                 .items_center()
                 .w(px(width - 4.))
                 .h(px(28.))
                 .rounded(px(6.))
                 .when(current, |row| row.bg(rgb(p.selected())))
+                .when(!current && enabled, |row| row.hover(|s| s.bg(rgb(p.field))))
                 .child(
-                    super::button_base(("episode", i), current, p, color, cx)
+                    div()
+                        .id(("episode-title", i))
+                        .flex()
+                        .h_full()
+                        .items_center()
+                        .justify_center()
+                        .px(px(6.))
                         .flex_1()
                         .min_w_0()
-                        .disabled(!enabled)
-                        .tooltip(label.clone())
-                        .child(div().min_w_0().flex_1().truncate().child(label))
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            editor.switch_episode(i, window, cx)
-                        })),
+                        .text_color(rgb(color))
+                        .child(div().min_w_0().truncate().child(label))
+                        .when(enabled, |row| {
+                            row.cursor_pointer().on_click(cx.listener(
+                                move |editor, _, window, cx| editor.switch_episode(i, window, cx),
+                            ))
+                        }),
                 )
                 .when(current && count > 1, |row| {
                     row.child(
