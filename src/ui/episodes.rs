@@ -1,18 +1,18 @@
 mod navigator;
+mod strip;
 
-use std::{cmp::Ordering, collections::BTreeMap, path::Path, sync::Arc};
-
-use gpui::{prelude::*, *};
-use gpui_component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
 };
 
 use super::{
-    Editor, View, document::Document, file_picker, icon, palette, playback::Playback,
-    preview::Camera, unsaved,
+    Editor, View, document::Document, file_picker, playback::Playback, preview::Camera, unsaved,
 };
 use crate::model::{Project, StyleLibrary, Workspace};
+use gpui::{prelude::*, *};
 use navigator::Navigator;
 
 pub(super) const HEIGHT: f32 = 36.;
@@ -77,6 +77,8 @@ pub(super) struct Episodes {
     pub library: StyleLibrary,
     groups: BTreeMap<usize, String>,
     navigator: Option<Navigator>,
+    collapsed: BTreeSet<String>,
+    recent: Vec<usize>,
 }
 
 impl Episodes {
@@ -167,6 +169,8 @@ impl Episodes {
     fn exchange(&mut self, index: usize, mut outgoing: Episode) -> Episode {
         self.cached.take();
         let path = outgoing.document.path.take();
+        self.recent.retain(|&i| i != self.active);
+        self.recent.push(self.active);
         self.others.insert(self.active, outgoing);
         let mut incoming = self.others.remove(index);
         incoming.document.path = path;
@@ -178,6 +182,7 @@ impl Episodes {
             }
         }
         self.active = index;
+        self.reveal_group();
         incoming
     }
 }
@@ -254,6 +259,11 @@ impl Editor {
             return;
         }
         self.episodes.others.push(Episode::default());
+        if let Some(group) = self.episodes.groups.get(&self.episodes.active).cloned() {
+            self.episodes
+                .groups
+                .insert(self.episodes.others.len(), group);
+        }
         self.episodes.changed();
         self.switch_episode(self.episodes.others.len(), window, cx);
     }
@@ -264,8 +274,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.episodes.others.len() + 1;
-        let next = (self.episodes.active + if reverse { count - 1 } else { 1 }) % count;
+        let next = self.episodes.adjacent(reverse);
         self.switch_episode(next, window, cx);
     }
 
@@ -277,7 +286,10 @@ impl Editor {
 
     pub(super) fn remove_episode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.episodes.active;
-        let next = if index == self.episodes.others.len() {
+        let sibling = self.episodes.adjacent(false);
+        let next = if sibling != index {
+            sibling
+        } else if index == self.episodes.others.len() {
             index - 1
         } else {
             index + 1
@@ -287,8 +299,9 @@ impl Editor {
             self.episodes
                 .others
                 .remove(self.episodes.inactive_index(index));
-            self.episodes.active = index.min(self.episodes.others.len());
+            self.episodes.active = next - usize::from(next > index);
             self.episodes.remove_membership(index);
+            self.episodes.reveal_group();
             self.episodes.changed();
         }
     }
@@ -371,105 +384,6 @@ impl Editor {
         self.selected_layer = incoming.layer;
         self.sync_inspector(self.playback.time, true, window, cx);
         cx.notify();
-    }
-
-    pub(super) fn episode_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let p = palette(cx);
-        let active = self.episodes.active;
-        let count = self.episodes.others.len() + 1;
-        let enabled = self.can_change_episode();
-        let available = f32::from(window.viewport_size().width) - 312.;
-        let visible = ((available / 158.) as usize).clamp(1, count);
-        let start = active.saturating_sub(visible / 2).min(count - visible);
-        let width = (available / visible as f32).min(222.);
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(HEIGHT))
-            .px(px(8.))
-            .gap(px(4.))
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.panel));
-        let bar = bar.child(
-            super::icon_button(
-                "episode-list",
-                "layout-sidebar",
-                super::IconLabel::Hint("Toggle video sidebar"),
-                self.episodes.sidebar_open(),
-                cx.listener(|editor, _, window, cx| editor.toggle_navigator(window, cx)),
-                cx,
-            )
-            .w(px(28.))
-            .h(px(28.))
-            .disabled(!enabled),
-        );
-        bar.children((start..start + visible).map(|i| {
-            let current = active == i;
-            let color = if current { p.accent_text() } else { p.muted };
-            let label = self.episode_title(i);
-            div()
-                .id(("episode", i))
-                .flex()
-                .items_center()
-                .w(px(width - 4.))
-                .h(px(28.))
-                .rounded(px(6.))
-                .when(current, |row| row.bg(rgb(p.selected())))
-                .when(!current && enabled, |row| row.hover(|s| s.bg(rgb(p.field))))
-                .child(
-                    div()
-                        .id(("episode-title", i))
-                        .flex()
-                        .h_full()
-                        .items_center()
-                        .justify_center()
-                        .px(px(6.))
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(rgb(color))
-                        .child(div().min_w_0().truncate().child(label))
-                        .when(enabled, |row| {
-                            row.cursor_pointer().on_click(cx.listener(
-                                move |editor, _, window, cx| editor.switch_episode(i, window, cx),
-                            ))
-                        }),
-                )
-                .when(current && count > 1, |row| {
-                    row.child(
-                        Button::new("remove-episode")
-                            .small()
-                            .ghost()
-                            .icon(icon("x"))
-                            .tooltip("Remove tab from project")
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.confirm_remove_episode(window, cx)
-                            })),
-                    )
-                })
-        }))
-        .child(
-            Button::new("new-episode")
-                .small()
-                .ghost()
-                .icon(icon("plus"))
-                .tooltip("New empty tab")
-                .disabled(!enabled)
-                .on_click(cx.listener(|editor, _, window, cx| editor.new_episode(window, cx))),
-        )
-        .child(div().flex_1())
-        .child(
-            super::controls::form_button("styles-library", "squares", "Styles")
-                .disabled(!enabled)
-                .on_click(cx.listener(|editor, _, window, cx| editor.open_styles(window, cx))),
-        )
-        .child(
-            super::controls::form_button("add-videos", "video", "Add videos")
-                .disabled(!enabled)
-                .on_click(cx.listener(|editor, _, window, cx| editor.add_videos(window, cx))),
-        )
     }
 }
 

@@ -50,7 +50,6 @@ pub(super) struct Navigator {
     _subscriptions: [Subscription; 2],
     scroll: ScrollHandle,
     thumb: ScrollThumb,
-    collapsed: BTreeSet<String>,
     organizing: bool,
     selection: BTreeSet<usize>,
     anchor: Option<usize>,
@@ -98,7 +97,6 @@ impl Navigator {
             _subscriptions: [search, create],
             scroll: ScrollHandle::new(),
             thumb: ScrollThumb::default(),
-            collapsed: Default::default(),
             organizing: false,
             selection: Default::default(),
             anchor: None,
@@ -165,13 +163,20 @@ impl Episodes {
             .filter(|(index, _)| *index != removed)
             .map(|(index, name)| (index - usize::from(index > removed), name))
             .collect();
+        self.recent.retain_mut(|i| {
+            if *i == removed {
+                return false;
+            }
+            *i -= usize::from(*i > removed);
+            true
+        });
         if let Some(nav) = &mut self.navigator {
             nav.selection.clear();
             nav.anchor = None;
         }
     }
 
-    fn sections(&self, matching: &[usize]) -> Vec<(String, Vec<usize>)> {
+    pub(super) fn sections(&self, matching: &[usize]) -> Vec<(String, Vec<usize>)> {
         let mut sections = BTreeMap::<String, Vec<usize>>::new();
         for &i in matching {
             sections
@@ -303,7 +308,8 @@ impl Editor {
                 .sections(&matches)
                 .into_iter()
                 .filter(|(name, _)| {
-                    !nav.collapsed.contains(name) || !nav.query.read(cx).value().trim().is_empty()
+                    !self.episodes.collapsed.contains(name)
+                        || !nav.query.read(cx).value().trim().is_empty()
                 })
                 .flat_map(|(_, indices)| indices)
                 .collect::<Vec<_>>();
@@ -312,6 +318,7 @@ impl Editor {
             }
         } else {
             self.switch_episode(index, window, cx);
+            self.episodes.reveal_group();
             if !Episodes::docked(window) && self.episodes.sidebar_open() {
                 self.toggle_navigator(window, cx);
             }
@@ -360,7 +367,7 @@ impl Editor {
         nav.query
             .update(cx, |field, cx| field.set_value("", window, cx));
         if let Some(group) = group {
-            nav.collapsed.remove(group);
+            self.episodes.collapsed.remove(group);
         }
         self.episodes.assign_group(&selected, group);
         self.organize(false, window, cx);
@@ -458,7 +465,7 @@ impl Editor {
             self.episodes.sections(&matches).into_iter().enumerate()
         {
             if !self.episodes.groups.is_empty() {
-                let collapsed = nav.collapsed.contains(&name) && query.trim().is_empty();
+                let collapsed = self.episodes.collapsed.contains(&name) && query.trim().is_empty();
                 let title = if name.is_empty() {
                     "Ungrouped".to_owned()
                 } else {
@@ -471,6 +478,7 @@ impl Editor {
                         .small()
                         .ghost()
                         .w_full()
+                        .tooltip(label.clone())
                         .icon(icon(if collapsed {
                             "chevron-right"
                         } else {
@@ -485,11 +493,7 @@ impl Editor {
                         )
                         .disabled(!query.trim().is_empty())
                         .on_click(cx.listener(move |editor, _, _, cx| {
-                            if let Some(nav) = &mut editor.episodes.navigator
-                                && !nav.collapsed.remove(&name)
-                            {
-                                nav.collapsed.insert(name.clone());
-                            }
+                            editor.episodes.toggle_group(&name);
                             cx.notify();
                         })),
                 );
