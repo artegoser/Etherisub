@@ -34,6 +34,9 @@ impl Editor {
             .and_then(Path::parent)
             .unwrap_or_else(|| Path::new("."))
             .to_owned();
+        if !importing {
+            self.episodes = crate::ui::episodes::Episodes::from_project(&mut project);
+        }
         let playhead = project.playhead.take();
         self.color_sample = None;
         *self.document.project = if importing {
@@ -57,7 +60,11 @@ impl Editor {
         self.cue_list_rows.clear();
         self.cue_tools.reset(window, cx);
         self.close_karaoke();
-        self.document.path = path.filter(|_| !importing);
+        if !importing {
+            self.document.path = path;
+        } else if !self.episodes.is_workspace() {
+            self.document.path = None;
+        }
         self.document.embedded = None;
         self.document.dirty = importing;
         self.selected = None;
@@ -223,7 +230,7 @@ impl Editor {
         self.finish_layer_edit(false, window, cx);
         self.finish_history();
         let dirty = if Format::from_path(&path).ok() == Some(Format::Project) {
-            self.document.dirty
+            self.project_dirty()
         } else {
             self.document.subtitles_dirty()
         };
@@ -264,10 +271,14 @@ impl Editor {
                 if format != Format::Project && remove_unused {
                     project.retain_used_styles();
                 }
-                project.separate_layer_overlaps();
-                if format == Format::Project
-                    && let Some(media) = &mut project.media
-                {
+                let prepare = |project: &mut Project| {
+                    project.separate_layer_overlaps();
+                    if format != Format::Project {
+                        return;
+                    }
+                    let Some(media) = &mut project.media else {
+                        return;
+                    };
                     let linked = path
                         .parent()
                         .unwrap_or_else(|| Path::new("."))
@@ -276,6 +287,13 @@ impl Editor {
                         .canonicalize()
                         .or_else(|_| std::path::absolute(&linked))
                         .unwrap_or(linked);
+                };
+                prepare(&mut project);
+                if let Some(workspace) = &mut project.workspace {
+                    for tab in &mut std::sync::Arc::make_mut(workspace).others {
+                        *tab = formats::for_editing(std::mem::take(tab), Vec::new()).0;
+                        prepare(tab);
+                    }
                 }
                 Ok((project, format != Format::Project, warnings))
             });
@@ -297,9 +315,17 @@ impl Editor {
                         if !importing && editor.document.path.as_ref() != Some(&path) {
                             editor.remember_playhead();
                         }
-                        project.playhead = editor.session.playhead(&path).or(project.playhead);
+                        if project
+                            .workspace
+                            .as_ref()
+                            .is_none_or(|w| w.others.is_empty())
+                        {
+                            project.playhead = editor.session.playhead(&path).or(project.playhead);
+                        }
                         let playhead = project.playhead;
-                        editor.discard_current_recovery(cx);
+                        if !importing || !editor.episodes.is_workspace() {
+                            editor.discard_current_recovery(cx);
+                        }
                         editor.install_project(
                             project,
                             Some(path),
@@ -366,8 +392,11 @@ impl Editor {
         };
         let name = self
             .document
-            .path
+            .project
+            .media
             .as_deref()
+            .filter(|_| !kind.is_project() && self.episodes.multiple())
+            .or(self.document.path.as_deref())
             .or_else(|| {
                 self.document
                     .embedded
@@ -474,8 +503,11 @@ impl Editor {
             "Preparing export…"
         };
         self.media_job = Some(media_workflows::MediaJob::new(description));
-        let mut snapshot = self.document.project.clone();
-        snapshot.playhead = saving_project.then_some(self.playback.time);
+        let mut snapshot = if saving_project {
+            self.project_snapshot()
+        } else {
+            self.document.project.clone()
+        };
         if let Some(rate) = sampling
             && matches!(format, Format::Ass | Format::Ssa)
         {
@@ -500,7 +532,7 @@ impl Editor {
             (path, snapshot, playhead, result)
         });
         cx.spawn_in(window, async move |editor, cx| {
-            let (path, snapshot, playhead, result) = task.await;
+            let (path, mut snapshot, playhead, result) = task.await;
             let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.media_job = None;
                 match result {
@@ -512,8 +544,9 @@ impl Editor {
                     Ok(WriteOutcome::Saved(warnings)) => {
                         editor.document.path = Some(path.clone());
                         editor.remember_project(playhead);
+                        editor.episodes.mark_saved(&mut snapshot);
                         editor.document.mark_saved(&snapshot);
-                        if !editor.document.dirty {
+                        if !editor.project_dirty() {
                             editor.discard_current_recovery(cx);
                         }
                         let file = path

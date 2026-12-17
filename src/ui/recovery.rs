@@ -256,7 +256,7 @@ impl Editor {
         if self.recovery.restoring {
             return;
         }
-        if !self.document.dirty {
+        if !self.project_dirty() {
             self.discard_current_recovery(cx);
             return;
         }
@@ -266,15 +266,20 @@ impl Editor {
                 .as_ref()
                 .map(|track| track.path.as_path())
         });
-        if self.recovery.writing.is_some()
-            || self.recovery.last.as_ref().is_some_and(|last| {
-                last.project == *self.document.project && last.source.as_deref() == source
-            })
+        if self.recovery.writing.is_some() {
+            return;
+        }
+        let project = self.project_snapshot();
+        if self
+            .recovery
+            .last
+            .as_ref()
+            .is_some_and(|last| last.project == project && last.source.as_deref() == source)
         {
             return;
         }
         let draft = Draft {
-            project: self.document.project.clone(),
+            project,
             source: source.map(Path::to_owned),
         };
         let id = self.recovery.next_write;
@@ -442,7 +447,7 @@ impl Editor {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_layer_edit(false, window, cx);
         self.finish_history();
-        if self.document.dirty {
+        if self.project_dirty() {
             if self.unsaved.is_none() {
                 self.confirm_unsaved(unsaved::Target::Close, window, cx);
             }
@@ -513,7 +518,7 @@ impl Editor {
                             cx.listener(|editor, _, window, cx| {
                                 editor.reopen_after_recovery = false;
                                 editor.dismiss_recovery(window, cx);
-                                if editor.document.dirty {
+                                if editor.project_dirty() {
                                     editor.confirm_unsaved(unsaved::Target::Recover, window, cx);
                                 } else {
                                     editor.restore_recovery(window, cx);

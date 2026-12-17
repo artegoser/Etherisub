@@ -9,6 +9,7 @@ mod cue_tools;
 mod document;
 mod drawing;
 mod editor_input;
+mod episodes;
 mod file_picker;
 mod formatting;
 mod inline_text;
@@ -195,6 +196,7 @@ pub fn run(path: Option<PathBuf>) {
 struct Editor {
     focus: FocusHandle,
     document: document::Document,
+    episodes: episodes::Episodes,
     playback: playback::Playback,
     media_job: Option<media_workflows::MediaJob>,
     render_prefs: media_workflows::RenderPrefs,
@@ -314,6 +316,7 @@ impl Editor {
         let mut editor = Self {
             focus,
             document: Default::default(),
+            episodes: Default::default(),
             playback: Default::default(),
             media_job: None,
             render_prefs: Default::default(),

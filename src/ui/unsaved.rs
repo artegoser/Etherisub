@@ -13,6 +13,7 @@ use super::{Editor, Save, icon};
 
 pub(super) enum Target {
     NewProject,
+    RemoveEpisode,
     OpenProject(PathBuf),
     OpenTrack(Track),
     NewTrack,
@@ -35,7 +36,7 @@ impl Editor {
         self.finish_cue_list_edit(false, window, cx);
         self.finish_layer_edit(false, window, cx);
         self.finish_history();
-        if self.document.dirty {
+        if self.project_dirty() {
             self.confirm_unsaved(Target::NewProject, window, cx);
         } else {
             self.new_project(window, cx);
@@ -71,13 +72,14 @@ impl Editor {
     }
 
     pub(super) fn finish_confirmed_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = self.project_dirty();
         let Some(confirmation) = self.unsaved.as_mut() else {
             return;
         };
         if !std::mem::take(&mut confirmation.saving) {
             return;
         }
-        if !self.document.dirty {
+        if !dirty {
             self.resolve_unsaved(true, window, cx);
         } else {
             confirmation.error = self
@@ -90,9 +92,13 @@ impl Editor {
     }
 
     fn save_then_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = self.project_dirty();
         let Some(confirmation) = self.unsaved.as_mut() else {
             return;
         };
+        if matches!(confirmation.target, Target::RemoveEpisode) && !dirty {
+            return;
+        }
         if confirmation.saving || self.media_job.is_some() {
             return;
         }
@@ -118,6 +124,7 @@ impl Editor {
         cx.notify();
         if proceed {
             match confirmation.target {
+                Target::RemoveEpisode => self.remove_episode(window, cx),
                 Target::NewProject => self.new_project(window, cx),
                 Target::OpenProject(path) => self.open_subtitle_path(path, window, cx),
                 Target::OpenTrack(track) => self.open_track(track, window, cx),
@@ -155,6 +162,7 @@ impl Editor {
     ) -> Div {
         let p = palette(cx);
         let description = match &confirmation.target {
+            Target::RemoveEpisode => "The source video stays on disk.",
             Target::NewProject => "Save your changes before starting a new project.",
             Target::OpenProject(path) if Format::from_path(path).ok() == Some(Format::Project) => {
                 "Save your changes before opening another project."
@@ -165,6 +173,7 @@ impl Editor {
             Target::Recover => "Save your changes before opening the recovered project.",
             Target::Close => "Save your changes before closing the editor.",
         };
+        let removing = matches!(confirmation.target, Target::RemoveEpisode);
         let saving = confirmation.saving;
         let busy = self.media_job.is_some();
         modal_backdrop(corners).child(
@@ -201,7 +210,11 @@ impl Editor {
                                         .text_color(rgb(p.text))
                                         .text_size(px(16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Save project changes?"),
+                                        .child(if removing {
+                                            "Remove this tab?"
+                                        } else {
+                                            "Save project changes?"
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -233,7 +246,7 @@ impl Editor {
                         .child(div().flex_1())
                         .child(
                             Button::new("discard-subtitle-changes")
-                                .label("Discard")
+                                .label(if removing { "Remove" } else { "Discard" })
                                 .small()
                                 .custom(
                                     ButtonCustomVariant::new(cx)
@@ -247,20 +260,24 @@ impl Editor {
                                     this.resolve_unsaved(true, window, cx);
                                 })),
                         )
-                        .child(
-                            Button::new("save-and-continue")
-                                .label(if saving {
-                                    "Saving…"
-                                } else {
-                                    "Save and continue"
-                                })
-                                .small()
-                                .primary()
-                                .disabled(saving || busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_then_continue(window, cx);
-                                })),
-                        ),
+                        .when(!removing || self.project_dirty(), |row| {
+                            row.child(
+                                Button::new("save-and-continue")
+                                    .label(if saving {
+                                        "Saving…"
+                                    } else if removing {
+                                        "Save then remove"
+                                    } else {
+                                        "Save and continue"
+                                    })
+                                    .small()
+                                    .primary()
+                                    .disabled(saving || busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_then_continue(window, cx);
+                                    })),
+                            )
+                        }),
                 ),
         )
     }

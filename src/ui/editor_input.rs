@@ -184,6 +184,9 @@ impl Editor {
                 }
             }
             match key.key.as_str() {
+                "t" if !event.is_held => self.new_episode(window, cx),
+                "w" if !event.is_held => self.confirm_remove_episode(window, cx),
+                "tab" => self.cycle_episode(key.modifiers.shift, window, cx),
                 "n" => self.confirm_new_project(window, cx),
                 "m" if key.modifiers.shift
                     && self.tab == Tab::Cues

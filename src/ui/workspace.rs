@@ -130,6 +130,7 @@ impl Render for Editor {
         let surface = self
             .bind_editor_events(surface, cx)
             .child(self.window_bar(client_title_bar, corners, window, cx))
+            .child(self.episode_bar(window, cx))
             .child(self.workspace(window, cx))
             .child(self.status_bar(corners));
 
@@ -297,7 +298,8 @@ impl WorkspaceLayout {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width - paddings.left - paddings.right);
         let height = f32::from(viewport.height - paddings.top - paddings.bottom - TITLE_BAR_HEIGHT)
-            - STATUS_HEIGHT;
+            - STATUS_HEIGHT
+            - super::episodes::HEIGHT;
         let properties_width = (width * 0.30).clamp(
             MIN_PROPERTIES_WIDTH,
             (width - MIN_EDITOR_WIDTH).clamp(MIN_PROPERTIES_WIDTH, inspector::MAX_WIDTH),

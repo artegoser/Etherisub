@@ -104,7 +104,11 @@ impl Editor {
                                 project.fit_video_canvas([info.width, info.height]);
                             }
                         }
-                        editor.discard_current_recovery(cx);
+                        let workspace = editor.episodes.is_workspace();
+                        if !workspace {
+                            editor.discard_current_recovery(cx);
+                        }
+                        let path = editor.document.path.clone();
                         editor.document.switch_track(
                             project,
                             Some(Embedded {
@@ -113,6 +117,10 @@ impl Editor {
                                 format: track.format,
                             }),
                         );
+                        if workspace {
+                            editor.document.path = path;
+                            editor.episodes.changed();
+                        }
                         editor.reset_track_view(window, cx);
                         editor.playback.clock = None;
                         if let Some(id) = editor.document.project.sorted().first().map(|cue| cue.id)
@@ -178,7 +186,7 @@ impl Editor {
                             }
                             if editor.document.path.is_none() {
                                 editor.document.mark_saved(&snapshot);
-                                if !editor.document.dirty {
+                                if !editor.project_dirty() {
                                     editor.discard_current_recovery(cx);
                                 }
                             }
@@ -219,8 +227,14 @@ impl Editor {
 
     pub(super) fn new_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_layer_edit(false, window, cx);
-        self.discard_current_recovery(cx);
+        let path = self.document.path.clone();
         self.document.new_track();
+        if self.episodes.is_workspace() {
+            self.document.path = path;
+            self.episodes.changed();
+        } else {
+            self.discard_current_recovery(cx);
+        }
         self.reset_track_view(window, cx);
         self.status("New subtitle track. Add cues, then choose Add current as new track from the Project menu.", cx);
     }
@@ -486,8 +500,12 @@ impl Editor {
                                         index: track.index,
                                         format: track.format,
                                     });
-                                    editor.document.path = None;
-                                    if let Some(mut saved) = snapshot {
+                                    if !editor.episodes.is_workspace() {
+                                        editor.document.path = None;
+                                    }
+                                    if editor.document.path.is_none()
+                                        && let Some(mut saved) = snapshot
+                                    {
                                         saved.media = Some(path);
                                         editor.document.mark_saved(&saved);
                                     }
@@ -496,7 +514,7 @@ impl Editor {
                                 None => {}
                             }
                             editor.document.refresh_dirty();
-                            if !editor.document.dirty {
+                            if !editor.project_dirty() {
                                 editor.discard_current_recovery(cx);
                             }
                             editor.document.project.frames = Default::default();

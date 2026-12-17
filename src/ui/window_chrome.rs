@@ -666,7 +666,7 @@ impl Editor {
                     .text_color(rgb(p.muted))
                     .text_size(px(12.0))
                     .child(div().min_w_0().truncate().child(title))
-                    .when(self.document.dirty, |name| {
+                    .when(self.project_dirty(), |name| {
                         name.child(
                             div()
                                 .size(px(6.0))

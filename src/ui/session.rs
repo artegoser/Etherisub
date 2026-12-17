@@ -150,7 +150,8 @@ impl Editor {
     }
 
     pub(super) fn remember_playhead(&mut self) {
-        if self.document.has_saved_media()
+        if !self.episodes.multiple()
+            && self.document.has_saved_media()
             && let Some(path) = self.document.path.clone()
         {
             self.update_session(Update::Playhead(RecentProject {
