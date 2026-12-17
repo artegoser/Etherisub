@@ -28,7 +28,27 @@ pub(super) struct Settings {
     pub(super) remove_unused_styles_on_import: bool,
     pub(super) classic_sync: bool,
     pub(super) percent: std::collections::BTreeSet<super::number_input::Length>,
-    pub(super) library: std::collections::BTreeMap<String, crate::model::track_tools::CueStyle>,
+    #[serde(deserialize_with = "read_library")]
+    pub(super) library: crate::model::StyleLibrary,
+}
+
+fn read_library<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::model::StyleLibrary, D::Error> {
+    use crate::model::{StyleLibrary, track_tools::CueStyle};
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Library(StyleLibrary),
+        Flat(std::collections::BTreeMap<String, CueStyle>),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Library(library) => library,
+        Stored::Flat(styles) => StyleLibrary {
+            styles,
+            ..Default::default()
+        },
+    })
 }
 
 impl Global for Settings {}
@@ -151,7 +171,7 @@ impl Editor {
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Settings),
-    ) {
+    ) -> bool {
         let mut settings = cx.global::<Settings>().clone();
         edit(&mut settings);
         if let Err(error) = settings_path()
@@ -159,9 +179,11 @@ impl Editor {
             .and_then(|path| save_settings(&path, &settings))
         {
             self.report(error, cx);
+            return false;
         }
         cx.set_global(settings);
         cx.notify();
+        true
     }
 
     pub(super) fn open_settings(&mut self, window: &Window, cx: &mut Context<Self>) {

@@ -127,12 +127,20 @@ impl Project {
         }
     }
 
+    // A standalone style travels without its script's ScaledBorderAndShadow
+    // flag. Both ends must use the same units even when their flags differ.
+    fn portable_scale(&self, units: Units) -> CanvasScale {
+        let mut scale = self.track_scale(units);
+        scale.border = scale.pixels;
+        scale
+    }
+
     pub(crate) fn portable_style(
         &self,
         style: &super::track_tools::CueStyle,
     ) -> super::track_tools::CueStyle {
         let mut style = style.clone();
-        self.track_scale(Units::Normalize).style(&mut style);
+        self.portable_scale(Units::Normalize).style(&mut style);
         style
     }
 
@@ -141,7 +149,7 @@ impl Project {
         name: &str,
         mut style: super::track_tools::CueStyle,
     ) -> Option<String> {
-        self.track_scale(Units::Expand).style(&mut style);
+        self.portable_scale(Units::Expand).style(&mut style);
         self.insert_style_copy(name, style)
     }
 }

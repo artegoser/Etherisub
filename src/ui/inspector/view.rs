@@ -50,8 +50,10 @@ impl Editor {
                 form()
                     .child(
                         value_field::row().children(
-                            ["Project", "Shared styles"].into_iter().enumerate().map(
-                                |(i, name)| {
+                            ["Settings", "Styles"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, name)| {
                                     crate::ui::controls::form_button(
                                         if i == 0 {
                                             "settings-project"
@@ -73,8 +75,7 @@ impl Editor {
                                             cx.notify();
                                         },
                                     ))
-                                },
-                            ),
+                                }),
                         ),
                     )
                     .child(if self.cue_tools.managing_styles {
@@ -235,6 +236,8 @@ impl Editor {
                                 "Karaoke"
                             } else if self.managed_style_name().is_some() {
                                 "Edit shared style"
+                            } else if project_settings && self.cue_tools.managing_styles {
+                                "Style library"
                             } else if project_settings {
                                 "Subtitle settings"
                             } else {

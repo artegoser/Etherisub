@@ -55,3 +55,83 @@ impl StyleLibrary {
         Ok(())
     }
 }
+
+impl StyleLibrary {
+    pub fn folder(&self, path: &[String]) -> Option<&Self> {
+        path.iter()
+            .try_fold(self, |folder, name| folder.folders.get(name))
+    }
+
+    pub fn folder_mut(&mut self, path: &[String]) -> Option<&mut Self> {
+        path.iter()
+            .try_fold(self, |folder, name| folder.folders.get_mut(name))
+    }
+
+    pub fn paths(&self) -> Vec<Vec<String>> {
+        fn visit(folder: &StyleLibrary, path: &mut Vec<String>, paths: &mut Vec<Vec<String>>) {
+            paths.push(path.clone());
+            for (name, child) in &folder.folders {
+                path.push(name.clone());
+                visit(child, path, paths);
+                path.pop();
+            }
+        }
+        let mut paths = Vec::new();
+        visit(self, &mut Vec::new(), &mut paths);
+        paths
+    }
+
+    pub fn insert(&mut self, name: &str, style: CueStyle) -> String {
+        let name = super::track_tools::unique_style_name(&self.styles, name);
+        self.styles.insert(name.clone(), style);
+        name
+    }
+
+    pub fn move_style(&mut self, from: &[String], name: &str, to: &[String]) -> Option<String> {
+        self.folder(to)?;
+        let style = self.folder_mut(from)?.styles.remove(name)?;
+        Some(self.folder_mut(to)?.insert(name, style))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn copying_between_libraries_and_moving_preserve_both_versions() {
+        let mut video = Project::default();
+        let id = video.add(0., 1., "Hello");
+        video.save_style(id, "Dialogue", 0.);
+        let original = video.portable_style(&video.styles["Dialogue"]);
+        let mut global = StyleLibrary::default();
+        global.insert("Dialogue", original.clone());
+        let mut project = StyleLibrary::default();
+        project
+            .folders
+            .entry("Cast".into())
+            .or_default()
+            .folders
+            .entry("Leads".into())
+            .or_default();
+        let path = vec!["Cast".into(), "Leads".into()];
+        let nested = project.folder_mut(&path).unwrap();
+        nested.insert("Dialogue", global.styles["Dialogue"].clone());
+        nested.styles.get_mut("Dialogue").unwrap().font = "Inter".into();
+        assert_eq!(global.styles["Dialogue"], original);
+        project.insert("Dialogue", original.clone());
+        assert_eq!(
+            project.move_style(&path, "Dialogue", &[]).as_deref(),
+            Some("Dialogue 2")
+        );
+        assert!(project.folder(&path).unwrap().styles.is_empty());
+        assert_eq!(project.styles["Dialogue"], original);
+        assert!(
+            project
+                .move_style(&[], "Dialogue 2", &["Missing".into()])
+                .is_none()
+        );
+        let name = global.insert("Dialogue", project.styles["Dialogue 2"].clone());
+        assert_eq!(global.styles[&name].font, "Inter");
+        assert_eq!(global.styles["Dialogue"], original);
+    }
+}

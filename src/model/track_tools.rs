@@ -54,6 +54,16 @@ pub struct CueStyle {
     pub(super) values: BTreeMap<Property, Value>,
 }
 
+pub(super) fn unique_style_name(styles: &BTreeMap<String, CueStyle>, name: &str) -> String {
+    let mut candidate = name.to_owned();
+    let mut suffix = 2;
+    while styles.contains_key(&candidate) {
+        candidate = format!("{name} {suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
 pub(crate) fn valid_style_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
@@ -479,12 +489,7 @@ impl Project {
         if !valid_style_name(name) || !style.valid() {
             return None;
         }
-        let mut candidate = name.to_owned();
-        let mut suffix = 2;
-        while self.styles.contains_key(&candidate) {
-            candidate = format!("{name} {suffix}");
-            suffix += 1;
-        }
+        let candidate = unique_style_name(&self.styles, name);
         self.styles.insert(candidate.clone(), style);
         Some(candidate)
     }
@@ -645,6 +650,33 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_border_units_are_independent_of_the_source_and_destination_ass_flags() {
+        for scaled in [true, false] {
+            let mut source = Project::default();
+            source.fit_video_canvas([640, 360]);
+            std::sync::Arc::make_mut(&mut source.rendering).scale_outline_and_shadow = Some(scaled);
+            let id = source.add(0., 1., "Source");
+            source.cues[0].set_value(Property::Outline, 0., 2.);
+            source.cues[0].set_value(Property::ShadowX, 0., -3.);
+            source.save_style(id, "Body", 0.);
+            let style = source.portable_style(&source.styles["Body"]);
+            let mut target = Project::default();
+            target.fit_video_canvas([1280, 720]);
+            std::sync::Arc::make_mut(&mut target.rendering).scale_outline_and_shadow =
+                Some(!scaled);
+            let name = target.import_style("Body", style).unwrap();
+            assert_eq!(
+                target.styles[&name].value(Property::Outline),
+                Some(Value::Scalar(4.))
+            );
+            assert_eq!(
+                target.styles[&name].value(Property::ShadowX),
+                Some(Value::Scalar(-6.))
+            );
+        }
+    }
 
     #[test]
     fn portable_styles_resize_and_reset_fields_individually() {

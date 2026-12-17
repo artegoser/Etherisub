@@ -279,6 +279,9 @@ impl Editor {
         self.finish_layer_edit(false, window, cx);
         self.finish_property_scrub(cx);
         self.inspector.close_colors(window, cx);
+        let keep_styles = self.subtitle_settings_open
+            && self.cue_tools.managing_styles
+            && self.cue_tools.editing_from.is_none();
         self.close_subtitle_settings(window, cx);
         self.focus.focus(window);
         self.finish_history();
@@ -302,7 +305,9 @@ impl Editor {
             },
         );
         self.deselect(cx);
-        self.cue_tools.reset(window, cx);
+        self.cue_tools.reset_episode(window, cx);
+        self.subtitle_settings_open = keep_styles;
+        self.cue_tools.managing_styles = keep_styles;
         self.cue_list_rows.clear();
         self.cue_list_scroll = UniformListScrollHandle::new();
         self.cue_popup = None;
@@ -347,7 +352,7 @@ impl Editor {
         let active = self.episodes.active;
         let count = self.episodes.others.len() + 1;
         let enabled = self.can_change_episode();
-        let available = f32::from(window.viewport_size().width) - 330.;
+        let available = f32::from(window.viewport_size().width) - 380.;
         let visible = ((available / 158.) as usize).clamp(1, count);
         let start = active.saturating_sub(visible / 2).min(count - visible);
         let width = (available / visible as f32).min(222.);
@@ -441,6 +446,11 @@ impl Editor {
                 .on_click(cx.listener(|editor, _, window, cx| editor.new_episode(window, cx))),
         )
         .child(div().flex_1())
+        .child(
+            super::controls::form_button("styles-library", "squares", "Styles")
+                .disabled(!enabled)
+                .on_click(cx.listener(|editor, _, window, cx| editor.open_styles(window, cx))),
+        )
         .child(
             super::controls::form_button("add-videos", "video", "Add videos")
                 .disabled(!enabled)

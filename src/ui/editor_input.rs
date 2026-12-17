@@ -344,11 +344,6 @@ impl Editor {
             cx.stop_propagation();
             return true;
         }
-        if key.key == "escape" && self.subtitle_settings_open {
-            self.finish_style_edit(window, cx);
-            cx.stop_propagation();
-            return true;
-        }
         if self.recovery.open {
             if key.key == "escape" {
                 self.dismiss_recovery(window, cx);
@@ -379,6 +374,16 @@ impl Editor {
                 self.focus.focus(window);
                 cx.notify();
             }
+            return true;
+        }
+        if key.key == "escape" && self.subtitle_settings_open {
+            if self.cue_tools.cancel_library_edit() {
+                self.focus.focus(window);
+                cx.notify();
+            } else {
+                self.finish_style_edit(window, cx);
+            }
+            cx.stop_propagation();
             return true;
         }
         if key.key == "escape" && self.karaoke_open() {
