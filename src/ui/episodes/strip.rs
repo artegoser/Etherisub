@@ -696,7 +696,7 @@ impl Editor {
                         div()
                             .absolute()
                             .bottom_0()
-                            .left(px(-FOOT))
+                            .left_0()
                             .right_0()
                             .h(px(2.))
                             .rounded(px(1.))
