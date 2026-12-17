@@ -724,11 +724,14 @@ impl Editor {
             window.request_animation_frame();
         }
         let enabled = self.can_change_episode();
-        let inset = 2.;
+        // Keep the first curve and group underline inside the divider as the sidebar slides.
+        let sidebar_visible = self.episodes.navigator.is_some();
+        let inset = if sidebar_visible { 0. } else { 2. };
         let bar = div()
             .flex()
             .flex_1()
             .min_w_0()
+            .when(sidebar_visible, |bar| bar.overflow_hidden())
             .items_center()
             .h(px(HEIGHT))
             .pl(px(inset))

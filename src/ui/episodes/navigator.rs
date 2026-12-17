@@ -652,7 +652,6 @@ impl Editor {
     pub(in crate::ui) fn sidebar_header(&self, cx: &Context<Self>) -> Div {
         let p = palette(cx);
         let enabled = self.can_change_episode();
-        let open = self.episodes.sidebar_open();
         let width = self.episodes.header_width();
         div()
             .flex_none()
@@ -663,7 +662,11 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(p.panel))
             .border_color(rgb(p.line))
-            .when(!open, |header| header.border_b_1())
+            .when_else(
+                self.episodes.navigator.is_some(),
+                |header| header.border_r_1(),
+                |header| header.border_b_1(),
+            )
             .child(
                 div()
                     .flex_none()
@@ -691,7 +694,7 @@ impl Editor {
                 header.child(
                     div()
                         .flex_none()
-                        .w(px(WIDTH - TOGGLE_WIDTH))
+                        .w(px(WIDTH - TOGGLE_WIDTH - 1.))
                         .flex()
                         .items_center()
                         .gap(px(3.))
@@ -806,6 +809,8 @@ impl Editor {
                 .w(px(WIDTH))
                 .h_full()
                 .bg(rgb(p.panel))
+                .border_r_1()
+                .border_color(rgb(p.line))
                 .flex()
                 .flex_col()
                 .gap(px(7.))
