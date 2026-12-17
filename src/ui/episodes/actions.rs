@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use gpui::{prelude::*, *};
+use gpui::*;
 
 use super::{Editor, Episodes, drops::Destination, rename::Target};
-use crate::ui::{icon, window_chrome::menu_item};
+use crate::ui::window_chrome::menu_item;
 
 impl Episodes {
     pub(super) fn selected_or_active(&self) -> BTreeSet<usize> {
@@ -58,28 +58,26 @@ impl Editor {
             .collect::<BTreeSet<_>>();
         self.open_context_menu(at, window, cx, move |mut menu, editor, _, _| {
             menu = menu
-                .item(
-                    menu_item(&editor, "Add videos…", move |e, w, c| {
-                        e.pick_videos(Destination::Folder(add.clone()), w, c)
-                    })
-                    .icon(icon("video")),
-                )
-                .item(menu_item(&editor, "Rename folder…", move |e, w, c| {
+                .item(menu_item(&editor, "Add videos…", move |e, w, c| {
+                    e.pick_videos(Destination::Folder(add.clone()), w, c)
+                }))
+                .item(menu_item(&editor, "Rename folder", move |e, w, c| {
                     e.start_rename(Target::Group(rename.clone()), w, c)
                 }));
             if !indices.is_empty() {
-                menu = menu.item(menu_item(&editor, "Rename tabs…", move |e, w, c| {
+                menu = menu.item(menu_item(&editor, "Rename tabs", move |e, w, c| {
                     e.start_rename(Target::Tabs(indices.clone()), w, c)
                 }));
             }
-            menu.separator().item(
-                menu_item(&editor, "Delete folder, keep tabs", move |editor, _, cx| {
+            menu.separator().item(menu_item(
+                &editor,
+                "Delete folder, keep tabs",
+                move |editor, _, cx| {
                     editor.episodes.delete_folder(&name);
                     editor.clear_video_selection();
                     cx.notify();
-                })
-                .icon(icon("trash")),
-            )
+                },
+            ))
         });
     }
 
@@ -95,6 +93,7 @@ impl Editor {
         }
         let tabs = self.episodes.drag_indices(index);
         if let Some(nav) = &mut self.episodes.navigator {
+            nav.folder = None;
             nav.selection = tabs.clone();
             nav.anchor = Some(index);
         }
@@ -102,35 +101,20 @@ impl Editor {
         let single = tabs.len() == 1;
         self.open_context_menu(at, window, cx, move |mut menu, editor, window, cx| {
             if single {
-                menu = menu
-                    .item(
-                        menu_item(&editor, "Open", move |e, w, c| e.pick_episode(index, w, c))
-                            .icon(icon("player-play")),
-                    )
-                    .item(
-                        menu_item(&editor, "Replace video…", move |e, w, c| {
-                            e.pick_videos(Destination::Tab(index), w, c)
-                        })
-                        .icon(icon("video")),
-                    );
+                menu = menu.item(menu_item(&editor, "Replace video…", move |e, w, c| {
+                    e.pick_videos(Destination::Tab(index), w, c)
+                }));
             }
             let target = tabs.clone();
             menu = menu.item(menu_item(
                 &editor,
-                if single {
-                    "Rename tab…"
-                } else {
-                    "Rename selected…"
-                },
+                if single { "Rename" } else { "Rename selected" },
                 move |e, w, c| e.start_rename(Target::Tabs(target.clone()), w, c),
             ));
             let target = tabs.clone();
-            menu = menu.item(
-                menu_item(&editor, "Move to new folder…", move |e, w, c| {
-                    e.new_folder(target.clone(), w, c)
-                })
-                .icon(icon("folder-open")),
-            );
+            menu = menu.item(menu_item(&editor, "Move to new folder", move |e, w, c| {
+                e.new_folder(target.clone(), w, c)
+            }));
             if !folders.is_empty() {
                 let target = tabs.clone();
                 let owner = editor.clone();
@@ -149,18 +133,15 @@ impl Editor {
                         }))
                 });
             }
-            menu.separator().item(
-                menu_item(
-                    &editor,
-                    if single {
-                        "Remove tab…".to_owned()
-                    } else {
-                        format!("Remove {} tabs…", tabs.len())
-                    },
-                    move |e, w, c| e.confirm_remove_tabs(tabs.clone(), w, c),
-                )
-                .icon(icon("trash")),
-            )
+            menu.separator().item(menu_item(
+                &editor,
+                if single {
+                    "Remove tab…".to_owned()
+                } else {
+                    format!("Remove {} tabs…", tabs.len())
+                },
+                move |e, w, c| e.confirm_remove_tabs(tabs.clone(), w, c),
+            ))
         });
     }
 

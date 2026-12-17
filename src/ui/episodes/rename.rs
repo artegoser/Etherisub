@@ -2,16 +2,12 @@ use std::collections::BTreeSet;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    Sizable,
     input::{Input, InputEvent, InputState, SelectAll},
 };
 
 use super::{Editor, Episodes};
-use crate::ui::{
-    palette,
-    unsaved::{modal_backdrop, modal_panel},
-};
+use crate::ui::{icon, palette};
 
 #[derive(Clone)]
 pub(super) enum Target {
@@ -21,7 +17,9 @@ pub(super) enum Target {
 }
 
 pub(super) struct Rename {
-    target: Target,
+    pub(super) target: Target,
+    pub(super) in_strip: bool,
+    initial: String,
     input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -51,7 +49,7 @@ impl Episodes {
             if !matches!(target, Target::Group(old) if name == old)
                 && (self.folders.contains(name) || self.groups.values().any(|g| g == name))
             {
-                return Some("A folder with that name already exists.");
+                return Some("Folder name already in use.");
             }
         }
         None
@@ -113,16 +111,7 @@ impl Editor {
         }
         let value = match &target {
             Target::Group(name) => name.clone(),
-            Target::NewFolder(_) => (1..)
-                .map(|i| {
-                    if i == 1 {
-                        "New folder".into()
-                    } else {
-                        format!("New folder {i}")
-                    }
-                })
-                .find(|s| !self.episodes.folders.contains(s))
-                .unwrap(),
+            Target::NewFolder(_) => String::new(),
             Target::Tabs(tabs) if tabs.is_empty() => return,
             Target::Tabs(tabs) if tabs.len() > 1 => "Episode {n}".to_owned(),
             Target::Tabs(tabs) => {
@@ -134,7 +123,27 @@ impl Editor {
                     .unwrap_or_else(|| self.default_title(i))
             }
         };
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let in_strip = !self.episodes.sidebar_open()
+            && matches!(&target, Target::Tabs(tabs) if tabs.len() == 1);
+        if in_strip {
+            self.episodes.reveal_group();
+        } else {
+            if !self.episodes.sidebar_open() {
+                self.find_episode(window, cx);
+            }
+            self.reveal_rename_row(&target, window, cx);
+        }
+        let placeholder = if matches!(target, Target::Tabs(_)) {
+            "Original name"
+        } else {
+            "Folder name"
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(value.clone())
+        });
+        let initial = value;
         let subscription =
             cx.subscribe_in(&input, window, |editor, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => editor.finish_rename(true, window, cx),
@@ -155,6 +164,8 @@ impl Editor {
         });
         self.episodes.rename = Some(Rename {
             target,
+            in_strip,
+            initial,
             input,
             _subscription: subscription,
         });
@@ -210,113 +221,99 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|nav| nav.focus.is_focused(window)))
         {
-            let tabs = if self.focus.is_focused(window) {
-                [self.episodes.active].into()
+            let target = if self.focus.is_focused(window) {
+                Target::Tabs([self.episodes.active].into())
+            } else if let Some(folder) = self
+                .episodes
+                .navigator
+                .as_ref()
+                .and_then(|nav| nav.folder.clone())
+            {
+                Target::Group(folder)
             } else {
-                self.episodes.selected_or_active()
+                Target::Tabs(self.episodes.selected_or_active())
             };
-            self.start_rename(Target::Tabs(tabs), window, cx);
+            self.start_rename(target, window, cx);
             return true;
         }
         false
     }
 
-    pub(in crate::ui) fn rename_dialog(
-        &self,
-        corners: Corners<Pixels>,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let edit = self.episodes.rename.as_ref()?;
-        let p = palette(cx);
+    pub(super) fn name_field(&self, cx: &Context<Self>) -> Div {
+        let edit = self.episodes.rename.as_ref().unwrap();
         let value = edit.input.read(cx).value();
         let name = value.trim();
-        let error = self.episodes.rename_error(&edit.target, name);
-        let (heading, hint) = match &edit.target {
-            Target::NewFolder(indices) => (
-                "New folder".to_owned(),
-                if indices.is_empty() {
-                    "Drop videos here after creating the folder.".to_owned()
-                } else {
-                    format!("Move {} selected videos into this folder.", indices.len())
-                },
-            ),
-            Target::Group(_) => (
-                "Rename folder".to_owned(),
-                "All tabs stay in this folder.".to_owned(),
-            ),
-            Target::Tabs(tabs) => {
-                let count = tabs.len();
-                let heading = if count == 1 {
-                    "Rename tab".to_owned()
-                } else {
-                    format!("Rename {count} tabs")
-                };
-                let hint = if name.is_empty() {
-                    "Restore the original tab names.".to_owned()
-                } else if count > 1 {
-                    format!(
-                        "{{n}} uses the tab number.   {}  …  {}",
-                        numbered(name, *tabs.first().unwrap()),
-                        numbered(name, *tabs.last().unwrap())
-                    )
-                } else {
-                    "Clear the name to restore the default.".to_owned()
-                };
-                (heading, hint)
-            }
+        let p = palette(cx);
+        let batch = match &edit.target {
+            Target::Tabs(tabs) if tabs.len() > 1 => Some(tabs),
+            _ => None,
         };
-        Some(
-            modal_backdrop(corners).child(
-                modal_panel(410., cx)
-                    .gap(px(12.))
+        let error = self
+            .episodes
+            .rename_error(&edit.target, name)
+            .filter(|_| !value.is_empty());
+        let hint = error.map(str::to_owned).or_else(|| {
+            if matches!(edit.target, Target::Tabs(_)) && name.is_empty() {
+                return Some("Restore original names".to_owned());
+            }
+            batch.map(|tabs| {
+                format!(
+                    "{}  …  {}",
+                    numbered(name, *tabs.first().unwrap()),
+                    numbered(name, *tabs.last().unwrap())
+                )
+            })
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .when(!edit.in_strip, |row| {
+                        let video = matches!(edit.target, Target::Tabs(_));
+                        row.pl(px(if video { 27. } else { 20. })).child(
+                            icon(if video { "video" } else { "folder-open" })
+                                .small()
+                                .text_color(rgb(p.accent_text())),
+                        )
+                    })
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child(heading),
-                    )
-                    .child(Input::new(&edit.input))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(if error.is_some() { p.danger } else { p.muted }))
-                            .overflow_hidden()
-                            .max_h(px(48.))
-                            .child(error.map(str::to_owned).unwrap_or(hint)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                Button::new("rename-cancel")
-                                    .small()
-                                    .ghost()
-                                    .label("Cancel")
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.finish_rename(false, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("rename-apply")
-                                    .small()
-                                    .primary()
-                                    .disabled(error.is_some())
-                                    .label(if matches!(edit.target, Target::NewFolder(_)) {
-                                        "Create"
-                                    } else if name.is_empty() {
-                                        "Reset"
-                                    } else {
-                                        "Rename"
-                                    })
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.finish_rename(true, window, cx)
-                                    })),
-                            ),
+                            .min_w_0()
+                            .flex_1()
+                            .child(Input::new(&edit.input).small()),
                     ),
-            ),
-        )
+            )
+            .when(!edit.in_strip, |row| {
+                row.children(hint.map(|text| {
+                    div()
+                        .pl(px(20.))
+                        .w_full()
+                        .overflow_hidden()
+                        .text_xs()
+                        .text_color(rgb(if error.is_some() { p.danger } else { p.muted }))
+                        .child(super::strip::clipped(&text, 205., cx))
+                }))
+            })
+            .on_mouse_down_out(cx.listener(|editor, _, window, cx| {
+                let Some(edit) = &editor.episodes.rename else {
+                    return;
+                };
+                let value = edit.input.read(cx).value();
+                let apply = value.as_ref() != edit.initial
+                    && !value.trim().is_empty()
+                    && editor
+                        .episodes
+                        .rename_error(&edit.target, value.trim())
+                        .is_none();
+                editor.finish_rename(apply, window, cx);
+            }))
     }
 }
 

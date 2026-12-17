@@ -54,6 +54,7 @@ pub(super) struct Navigator {
     thumb: ScrollThumb,
     pub(super) selection: BTreeSet<usize>,
     pub(super) anchor: Option<usize>,
+    pub(super) folder: Option<String>,
 }
 
 impl Navigator {
@@ -94,10 +95,12 @@ impl Navigator {
             thumb: ScrollThumb::default(),
             selection: Default::default(),
             anchor: None,
+            folder: None,
         }
     }
 
     fn select(&mut self, index: usize, range: bool, visible: &[usize]) {
+        self.folder = None;
         if range
             && let Some(anchor) = self.anchor
             && let Some(a) = visible.iter().position(|&i| i == anchor)
@@ -172,6 +175,7 @@ impl Episodes {
         if let Some(nav) = &mut self.navigator {
             nav.selection.clear();
             nav.anchor = None;
+            nav.folder = None;
         }
     }
 
@@ -256,6 +260,7 @@ impl Editor {
             nav.slide = Slide::new(false, nav.slide.progress);
             nav.selection.clear();
             nav.anchor = None;
+            nav.folder = None;
             self.focus.focus(window);
             cx.notify();
         } else {
@@ -275,6 +280,7 @@ impl Editor {
             .get_or_insert_with(|| Navigator::new(window, cx));
         nav.selection.clear();
         nav.anchor = None;
+        nav.folder = None;
         if !nav.slide.open {
             nav.slide = Slide::new(true, nav.slide.progress);
         }
@@ -300,9 +306,12 @@ impl Editor {
         let focused = nav.query.read(cx).focus_handle(cx).is_focused(window);
         if key.key == "escape"
             && nav.slide.open
-            && (focused || !Episodes::docked(window) || !nav.selection.is_empty())
+            && (focused
+                || !Episodes::docked(window)
+                || !nav.selection.is_empty()
+                || nav.folder.is_some())
         {
-            if !nav.selection.is_empty() {
+            if !nav.selection.is_empty() || nav.folder.is_some() {
                 self.clear_video_selection();
                 cx.notify();
             } else {
@@ -361,6 +370,7 @@ impl Editor {
     pub(super) fn clear_video_selection(&mut self) {
         if let Some(nav) = &mut self.episodes.navigator {
             nav.anchor = None;
+            nav.folder = None;
             nav.selection.clear();
         }
     }
@@ -369,6 +379,7 @@ impl Editor {
         if let Some(nav) = &self.episodes.navigator {
             let matches = self.matching_episodes(nav.query.read(cx).value().trim());
             if let Some(nav) = &mut self.episodes.navigator {
+                nav.folder = None;
                 nav.selection = matches.into_iter().collect();
             }
             cx.notify();
@@ -390,6 +401,57 @@ impl Editor {
         }
         rows.extend(root);
         rows
+    }
+
+    pub(super) fn reveal_rename_row(
+        &mut self,
+        target: &Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(nav) = &self.episodes.navigator else {
+            return;
+        };
+        let scroll = nav.scroll.clone();
+        let query = nav.query.read(cx).value();
+        if matches!(target, Target::NewFolder(_)) {
+            self.reset_video_filter(window, cx);
+            return;
+        }
+        let (group, tab) = match target {
+            Target::Group(folder) => (folder.clone(), None),
+            Target::Tabs(tabs) if tabs.len() == 1 => {
+                let i = *tabs.first().unwrap();
+                (
+                    self.episodes.groups.get(&i).cloned().unwrap_or_default(),
+                    Some(i),
+                )
+            }
+            _ => return,
+        };
+        if tab.is_some() {
+            self.episodes.collapsed.remove(&group);
+        }
+        let filtered = !query.trim().is_empty();
+        let mut row = 0;
+        for (folder, indices) in self.folder_rows(query.trim()) {
+            if folder == group && tab.is_none_or(|i| indices.contains(&i)) {
+                if let Some(i) = tab {
+                    row += usize::from(!self.episodes.folders.is_empty())
+                        + indices.iter().position(|&n| n == i).unwrap();
+                }
+                scroll.scroll_to_item(row);
+                return;
+            }
+            row += 1;
+            if filtered || !self.episodes.collapsed.contains(&folder) {
+                row += indices.len();
+            }
+        }
+        if filtered {
+            self.reset_video_filter(window, cx);
+            self.reveal_rename_row(target, window, cx);
+        }
     }
 
     fn video_click(
@@ -422,10 +484,15 @@ impl Editor {
                 nav.focus.focus(window);
             }
             cx.notify();
-        } else if event.click_count() >= 2 {
-            self.pick_episode(i, window, cx);
         } else {
-            self.video_menu(i, event.position(), window, cx);
+            self.pick_episode(i, window, cx);
+            if let Some(nav) = &mut self.episodes.navigator
+                && nav.slide.open
+            {
+                nav.anchor = Some(i);
+                nav.selection.insert(i);
+                nav.focus.focus(window);
+            }
         }
     }
 
@@ -462,12 +529,11 @@ impl Editor {
             })
             .hover(move |r| r.bg(rgb(p.selected_hover())))
             .child(
-                icon(if active { "player-play" } else { "video" })
+                icon("video")
                     .xsmall()
                     .text_color(rgb(if active { color } else { p.muted })),
             )
             .child(div().min_w_0().flex_1().truncate().child(short.clone()))
-            .when(selected, |r| r.child(icon("check").small()))
             .when(short.as_ref() != title && self.cue_popup.is_none(), |r| {
                 r.tooltip(move |_, cx| cx.new(|_| Tooltip::new(title.clone())).into())
             })
@@ -552,12 +618,27 @@ impl Editor {
                     }),
                 )
             })
-            .on_click(cx.listener(move |editor, _, _, cx| {
+            .when(
+                self.episodes
+                    .navigator
+                    .as_ref()
+                    .and_then(|nav| nav.folder.as_ref())
+                    == Some(&name),
+                |row| row.bg(rgb(p.selected())),
+            )
+            .on_click(cx.listener(move |editor, _, window, cx| {
                 cx.stop_propagation();
+                editor.clear_video_selection();
+                if let Some(nav) = &mut editor.episodes.navigator
+                    && !name.is_empty()
+                {
+                    nav.folder = Some(name.clone());
+                    nav.focus.focus(window);
+                }
                 if !filtered {
                     editor.episodes.toggle_group(&name);
-                    cx.notify();
                 }
+                cx.notify();
             }));
         self.drop_target(row, dest, cx)
     }
@@ -581,6 +662,15 @@ impl Editor {
             .overflow_y_scroll()
             .track_scroll(&nav.scroll)
             .pr(px(9.));
+        let editing = self
+            .episodes
+            .rename
+            .as_ref()
+            .filter(|edit| !edit.in_strip)
+            .map(|edit| &edit.target);
+        if matches!(editing, Some(Target::NewFolder(_))) {
+            list = list.child(self.name_field(cx).min_h(px(30.)));
+        }
         let rows = self.folder_rows(query.trim());
         if rows.is_empty() {
             list = list.child(
@@ -593,21 +683,33 @@ impl Editor {
         for (index, (name, indices)) in rows.into_iter().enumerate() {
             if !self.episodes.folders.is_empty() {
                 let collapsed = self.episodes.collapsed.contains(&name) && !filtered;
-                list = list.child(self.folder_row(index, name, indices.len(), filtered, cx));
+                if matches!(editing, Some(Target::Group(folder)) if *folder == name) {
+                    list = list.child(self.name_field(cx).min_h(px(30.)));
+                } else {
+                    list = list.child(self.folder_row(index, name, indices.len(), filtered, cx));
+                }
                 if collapsed {
                     continue;
                 }
             }
-            list = list.children(indices.into_iter().map(|i| self.video_row(i, nav, cx)));
+            for i in indices {
+                if matches!(editing, Some(Target::Tabs(tabs)) if tabs.len() == 1 && tabs.contains(&i))
+                {
+                    list = list.child(self.name_field(cx).min_h(px(28.)));
+                } else {
+                    list = list.child(self.video_row(i, nav, cx));
+                }
+            }
         }
         let blank = div()
-            .id("new-folder-space")
+            .id("video-list-space")
             .flex_1()
             .min_h(px(46.))
             .w_full()
-            .cursor_pointer()
             .on_click(cx.listener(|editor, _, window, cx| {
-                editor.new_folder(Default::default(), window, cx)
+                editor.clear_video_selection();
+                editor.focus.focus(window);
+                cx.notify();
             }));
         list = list.child(blank);
         let list = self.drop_target(list, Destination::Root, cx);
@@ -674,6 +776,10 @@ impl Editor {
                         ),
                 )
                 .child(div().pr(px(10.)).child(Input::new(&nav.query).small()))
+                .when(
+                    matches!(editing, Some(Target::Tabs(tabs)) if tabs.len() > 1),
+                    |panel| panel.child(self.name_field(cx).pr(px(10.))),
+                )
                 .child(
                     div()
                         .relative()
@@ -685,7 +791,7 @@ impl Editor {
                                 .vertical(nav.scroll.clone(), cx.entity_id(), |_| {}),
                         ),
                 )
-                .when(count > 0, |panel| {
+                .when(count > 1 && editing.is_none(), |panel| {
                     panel.child(
                         div()
                             .flex()

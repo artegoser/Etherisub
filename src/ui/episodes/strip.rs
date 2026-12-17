@@ -234,6 +234,11 @@ impl Editor {
         let indices = self.episodes.visible_tabs(available);
         let width = (available / indices.len().max(1) as f32).min(202.);
         bar.children(indices.into_iter().map(|i| {
+            if self.episodes.rename.as_ref().is_some_and(|edit| {
+                edit.in_strip && matches!(&edit.target, Target::Tabs(tabs) if tabs.contains(&i))
+            }) {
+                return self.name_field(cx).w(px(width - 4.)).into_any_element();
+            }
             let current = active == i;
             let color = if current { p.accent_text() } else { p.muted };
             let label = self.episode_title(i);
@@ -307,6 +312,7 @@ impl Editor {
                     )
                 });
             self.drop_target(row, Destination::Tab(i), cx)
+                .into_any_element()
         }))
         .child(
             Button::new("new-episode")

@@ -277,7 +277,6 @@ impl Editor {
             .when_some(self.video_render.as_ref(), |editor, render| {
                 editor.child(self.render_progress_dialog(render, corners, cx))
             })
-            .children(self.rename_dialog(corners, cx))
             .when_some(self.cue_popup.as_ref(), |editor, popup| {
                 editor.child(popup.element())
             })
