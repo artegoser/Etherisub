@@ -265,6 +265,7 @@ impl Editor {
             .when_some(self.track_settings.as_ref(), |editor, settings| {
                 editor.child(self.track_settings_dialog(settings, corners, cx))
             })
+            .children(self.style_dialog(corners, cx))
             .children(self.font_confirmation(corners, cx))
             .when(self.mux_settings_open, |editor| {
                 editor.child(self.mux_options(corners, cx))

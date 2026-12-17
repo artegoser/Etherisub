@@ -224,7 +224,7 @@ impl Editor {
             .h(px(28.))
             .disabled(!enabled),
         );
-        let available = (f32::from(window.viewport_size().width) - 300.).max(120.);
+        let available = (f32::from(window.viewport_size().width) - 88.).max(120.);
         let (bar, available) = self.group_strip(bar, available, cx);
         let indices = self.episodes.visible_tabs(available);
         let width = (available / indices.len().max(1) as f32).min(202.);
@@ -311,17 +311,6 @@ impl Editor {
                 .tooltip("New empty tab")
                 .disabled(!enabled)
                 .on_click(cx.listener(|editor, _, window, cx| editor.new_episode(window, cx))),
-        )
-        .child(div().flex_1())
-        .child(
-            crate::ui::controls::form_button("styles-library", "squares", "Styles")
-                .disabled(!enabled)
-                .on_click(cx.listener(|editor, _, window, cx| editor.open_styles(window, cx))),
-        )
-        .child(
-            crate::ui::controls::form_button("add-videos", "video", "Add videos")
-                .disabled(!enabled)
-                .on_click(cx.listener(|editor, _, window, cx| editor.add_videos(window, cx))),
         )
     }
 }

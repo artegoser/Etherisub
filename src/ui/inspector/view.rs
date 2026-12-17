@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::{Disableable, Selectable, Sizable};
+use gpui_component::{Disableable, Sizable};
 
 use crate::model::{Cue, Property};
 use crate::ui::formatting::Section as FormatSection;
@@ -18,7 +18,7 @@ use super::{
 impl Editor {
     pub(in crate::ui) fn inspector_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let project_settings = self.subtitle_settings_open;
+        let project_settings = self.subtitle_settings_open && !self.style_popup_open();
         let selected = if project_settings { None } else { self.cue() };
         let vector = selected.is_some_and(crate::model::Cue::is_drawing);
         let tab = self.inspector.tab;
@@ -31,59 +31,16 @@ impl Editor {
             &self.inspector.scroll[tab as usize]
         };
         let header = self.inspector_header(selected, project_settings, cx);
-        let editing_style = self.managed_style_name();
         let style_list_visible = !karaoke
-            && if project_settings {
-                self.cue_tools.managing_styles && editing_style.is_none()
-            } else {
-                selected.is_some()
-                    && !vector
-                    && tab == InspectorTab::Style
-                    && !self.has_selected_text()
-            };
+            && selected.is_some()
+            && !vector
+            && tab == InspectorTab::Style
+            && !self.has_selected_text()
+            && !self.style_popup_open();
         let fields = if karaoke {
             selected.map(|cue| form().child(self.karaoke_controls(cue, cx)))
-        } else if let Some(name) = editing_style {
-            Some(form().child(self.style_editor(name, &self.document.project.styles[name], cx)))
         } else if project_settings {
-            Some(
-                form()
-                    .child(
-                        value_field::row().children(
-                            ["Settings", "Styles"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, name)| {
-                                    crate::ui::controls::form_button(
-                                        if i == 0 {
-                                            "settings-project"
-                                        } else {
-                                            "settings-styles"
-                                        },
-                                        if i == 0 { "file-text" } else { "squares" },
-                                        name,
-                                    )
-                                    .flex_1()
-                                    .selected(self.cue_tools.managing_styles == (i == 1))
-                                    .on_click(cx.listener(
-                                        move |editor, _, window, cx| {
-                                            editor
-                                                .subtitle_settings_scroll
-                                                .set_offset(Point::default());
-                                            editor.cue_tools.managing_styles = i == 1;
-                                            editor.set_font_picker_open(false, window, cx);
-                                            cx.notify();
-                                        },
-                                    ))
-                                }),
-                        ),
-                    )
-                    .child(if self.cue_tools.managing_styles {
-                        self.style_library(None, cx)
-                    } else {
-                        self.subtitle_settings_panel(cx)
-                    }),
-            )
+            Some(form().child(self.subtitle_settings_panel(cx)))
         } else {
             selected.map(|cue| match tab {
                 InspectorTab::Caption => self.caption_controls(cue, cx),
@@ -92,10 +49,24 @@ impl Editor {
                         form.child(self.style_text_input(cue, cx))
                             .when(!self.has_selected_text(), |form| {
                                 form.children(self.formatting_section(cue, FormatSection::Text, cx))
-                                    .child(
-                                        section("Shared styles", p)
-                                            .child(self.style_library(Some(cue), cx)),
-                                    )
+                                    .when(!self.style_popup_open(), |form| {
+                                        form.child(
+                                            section("Shared styles", p)
+                                                .child(self.style_library(Some(cue), cx))
+                                                .child(
+                                                    crate::ui::controls::form_button(
+                                                        "open-style-library",
+                                                        "squares",
+                                                        "Style library",
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        |editor, _, window, cx| {
+                                                            editor.open_styles(window, cx)
+                                                        },
+                                                    )),
+                                                ),
+                                        )
+                                    })
                             })
                             .children(self.animate_selection(cue, cx))
                             .when(self.has_selected_text(), |row| {
@@ -234,10 +205,6 @@ impl Editor {
                             .text_size(px(14.0))
                             .child(if karaoke {
                                 "Karaoke"
-                            } else if self.managed_style_name().is_some() {
-                                "Edit shared style"
-                            } else if project_settings && self.cue_tools.managing_styles {
-                                "Style library"
                             } else if project_settings {
                                 "Subtitle settings"
                             } else {

@@ -566,6 +566,15 @@ impl Editor {
                         move |mut menu, _, _| {
                             menu = menu
                                 .item(
+                                    menu_item(&project, "Add videos…", Editor::add_videos)
+                                        .icon(icon("video")),
+                                )
+                                .item(
+                                    menu_item(&project, "Style library…", Editor::open_styles)
+                                        .icon(icon("squares")),
+                                )
+                                .separator()
+                                .item(
                                     menu_item(&project, "Add cue", Editor::add_cue)
                                         .icon(icon("plus")),
                                 )

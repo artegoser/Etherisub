@@ -15,6 +15,7 @@ use crate::ui::{
     controls::form_button,
     icon, palette,
     settings::Settings,
+    unsaved::{modal_backdrop, modal_panel},
     value_field::{label, row},
     window_chrome::menu_item,
 };
@@ -94,6 +95,91 @@ fn path_label(path: &[String]) -> String {
 }
 
 impl Editor {
+    pub(in crate::ui) fn style_popup_open(&self) -> bool {
+        self.subtitle_settings_open && self.cue_tools.managing_styles
+    }
+
+    pub(in crate::ui) fn style_dialog(
+        &self,
+        corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !self.style_popup_open() {
+            return None;
+        }
+        let editing = self.managed_style_name();
+        let fields = if let Some(name) = editing {
+            self.style_editor(name, &self.document.project.styles[name], cx)
+        } else {
+            self.style_library(None, cx)
+        };
+        let scroll = &self.subtitle_settings_scroll;
+        let title = if editing.is_some() {
+            "Edit shared style"
+        } else {
+            "Style library"
+        };
+        Some(
+            modal_backdrop(corners).child(
+                modal_panel(552., cx)
+                    .h(px(if editing.is_some() { 700. } else { 540. }))
+                    .max_h(relative(0.9))
+                    .gap(px(14.))
+                    .child(
+                        row()
+                            .flex_none()
+                            .items_center()
+                            .child(icon("squares").text_color(rgb(palette(cx).accent_text())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                form_button("close-style-library", "check", "Done")
+                                    .primary()
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.finish_style_edit(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .child(
+                                self.wheel_scroll.scrollable_except(
+                                    scroll.clone(),
+                                    cx.entity_id(),
+                                    |_| {},
+                                    editing
+                                        .is_none()
+                                        .then(|| self.cue_tools.style_scroll.clone()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .id("style-library-scroll")
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(scroll)
+                                    .pr(px(10.))
+                                    .child(fields),
+                            )
+                            .child(self.cue_tools.library_thumb.vertical(
+                                scroll.clone(),
+                                cx.entity_id(),
+                                |_| {},
+                            )),
+                    ),
+            ),
+        )
+    }
+
     pub(in crate::ui) fn open_styles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_subtitle_settings(window, cx);
         self.cue_tools.managing_styles = true;

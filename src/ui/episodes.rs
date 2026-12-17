@@ -213,7 +213,8 @@ impl Editor {
     }
 
     fn can_change_episode(&self) -> bool {
-        self.episodes.rename.is_none()
+        !self.style_popup_open()
+            && self.episodes.rename.is_none()
             && self.media_job.is_none()
             && self.file_picker.is_none()
             && self.track_sync.is_none()
@@ -225,7 +226,7 @@ impl Editor {
             && !self.audio_timeline.editing()
     }
 
-    fn add_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_change_episode() {
             return;
         }
@@ -332,9 +333,6 @@ impl Editor {
         self.finish_layer_edit(false, window, cx);
         self.finish_property_scrub(cx);
         self.inspector.close_colors(window, cx);
-        let keep_styles = self.subtitle_settings_open
-            && self.cue_tools.managing_styles
-            && self.cue_tools.editing_from.is_none();
         self.close_subtitle_settings(window, cx);
         self.focus.focus(window);
         self.finish_history();
@@ -359,8 +357,6 @@ impl Editor {
         );
         self.deselect(cx);
         self.cue_tools.reset_episode(window, cx);
-        self.subtitle_settings_open = keep_styles;
-        self.cue_tools.managing_styles = keep_styles;
         self.cue_list_rows.clear();
         self.cue_list_scroll = UniformListScrollHandle::new();
         self.cue_popup = None;

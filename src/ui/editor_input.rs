@@ -19,6 +19,7 @@ impl Editor {
             .on_action(cx.listener(|this, _: &FindCues, window, cx| {
                 if this.unsaved.is_none()
                     && !this.episodes.renaming()
+                    && !this.style_popup_open()
                     && this.export_review.is_none()
                     && this.ass_source.is_none()
                     && this.file_picker.is_none()
@@ -378,9 +379,6 @@ impl Editor {
             }
             return true;
         }
-        if self.episode_input(key, window, cx) {
-            return true;
-        }
         if key.key == "escape" && self.subtitle_settings_open {
             if self.cue_tools.cancel_library_edit() {
                 self.focus.focus(window);
@@ -389,6 +387,9 @@ impl Editor {
                 self.finish_style_edit(window, cx);
             }
             cx.stop_propagation();
+            return true;
+        }
+        if self.style_popup_open() || self.episode_input(key, window, cx) {
             return true;
         }
         if key.key == "escape" && self.karaoke_open() {

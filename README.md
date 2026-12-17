@@ -22,7 +22,7 @@
 
 ## Editing a season
 
-Select multiple files with **Add videos**. Save once to keep every tab in one `.ether` project. Each tab keeps its own playhead and undo history while you work. Export uses the active tab.
+Select multiple files with **Project → Add videos**. Save once to keep every tab in one `.ether` project. Each tab keeps its own playhead and undo history while you work. Export uses the active tab.
 
 Open the video sidebar with the top-left sidebar icon or `Ctrl+P`. Search by number, name or group and press Enter. Under **Organize**, click the first episode and Shift-click the last to group a range.
 
@@ -30,7 +30,7 @@ The top strip shows tabs from the active group. Click its name to collapse it, o
 
 Double-click a tab or press `F2` to rename it. Right-click a group to rename the group. For multiple tabs, choose **Organize → Select all → Rename** and enter a pattern such as `Episode {n}`. The number follows the tab’s position in the project. Renaming leaves the media files unchanged.
 
-Open **Styles** to copy a video style into **Project** or **Global**. Both libraries support nested folders and copying in either direction. Add a copy to a video to edit it independently.
+Open **Project → Style library** to copy a video style into **Project** or **Global**. Both libraries support nested folders and copying in either direction. Add a copy to a video to edit it independently.
 
 ## Build from source
 
