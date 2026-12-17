@@ -41,35 +41,31 @@ pub(super) fn clipped(title: &str, width: f32, cx: &App) -> SharedString {
 }
 
 const FOOT: f32 = 14.;
+const GROUP_GAP: f32 = 4.;
 
-// Curves belong to the outside of a continuous run. As the selection slides
-// away from a neighbor, each side gets half the space available for its foot.
-fn paint_tab(window: &mut Window, bounds: Bounds<Pixels>, color: u32, left: f32, right: f32) {
+enum FolderJoin {
+    Before(u32),
+    After,
+    Separate,
+}
+
+fn paint_tab(window: &mut Window, bounds: Bounds<Pixels>, color: u32) {
     let bounds = snap_bounds(window, bounds);
     let x = bounds.left();
     let end = bounds.right();
     let top = bounds.top() + px(3.);
     let bottom = bounds.bottom();
-    let l = px(left);
-    let r = px(right);
+    let foot = px(FOOT);
+    let radius = foot / 2.;
     let mut path = PathBuilder::fill();
-    path.move_to(point(x - l, bottom));
-    if left > 0. {
-        path.curve_to(point(x, bottom - l), point(x, bottom));
-        path.line_to(point(x, top + l / 2.));
-        path.curve_to(point(x + l / 2., top), point(x, top));
-    } else {
-        path.line_to(point(x, top));
-    }
-    if right > 0. {
-        path.line_to(point(end - r / 2., top));
-        path.curve_to(point(end, top + r / 2.), point(end, top));
-        path.line_to(point(end, bottom - r));
-        path.curve_to(point(end + r, bottom), point(end, bottom));
-    } else {
-        path.line_to(point(end, top));
-        path.line_to(point(end, bottom));
-    }
+    path.move_to(point(x - foot, bottom));
+    path.curve_to(point(x, bottom - foot), point(x, bottom));
+    path.line_to(point(x, top + radius));
+    path.curve_to(point(x + radius, top), point(x, top));
+    path.line_to(point(end - radius, top));
+    path.curve_to(point(end, top + radius), point(end, top));
+    path.line_to(point(end, bottom - foot));
+    path.curve_to(point(end + foot, bottom), point(end, bottom));
     path.close();
     if let Ok(path) = path.build() {
         window.paint_path(path, rgb(color));
@@ -98,22 +94,28 @@ impl Run {
         self.step * self.visible as f32 + FOOT
     }
 
-    fn edges(self, slot: f32, grouped: bool, neighbor: Option<f32>) -> (f32, f32) {
-        let mut left = if grouped {
-            (slot * self.step * 0.5).min(FOOT)
-        } else {
-            FOOT
+    // Paint from right to left, regardless of which tab is selected. Extend
+    // the background under the preceding curve without moving the hit targets.
+    fn layers(
+        self,
+        grouped: bool,
+        selected: u32,
+        hovered: Option<(f32, u32)>,
+    ) -> impl Iterator<Item = (f32, f32, u32)> {
+        let active = (self.position.slot, selected);
+        let (left, right) = match hovered {
+            Some(h) if h.0 < active.0 => (h, Some(active)),
+            _ => (active, hovered),
         };
-        let mut right = FOOT;
-        if let Some(other) = neighbor {
-            let room = ((slot - other).abs() - 1.).max(0.) * self.step * 0.5;
-            if other < slot {
-                left = left.min(room);
-            } else {
-                right = right.min(room);
-            }
-        }
-        (left, right)
+        let mut previous_end = if grouped { 0. } else { -FOOT };
+        let mut layer = |(slot, color): (f32, u32)| {
+            let start = slot * self.step;
+            let overlap = (FOOT - (start - previous_end)).clamp(0., FOOT);
+            previous_end = start + self.step;
+            (start - overlap, self.step + overlap, color)
+        };
+        let front = layer(left);
+        right.map(layer).into_iter().chain([front])
     }
 }
 
@@ -305,6 +307,7 @@ impl Editor {
         name: String,
         indices: &[usize],
         width: f32,
+        join: FolderJoin,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = palette(cx);
@@ -349,7 +352,31 @@ impl Editor {
                         |_, _, _| (),
                         move |mut bounds, _, window, _| {
                             if hoverable && bounds.contains(&window.mouse_position()) {
-                                paint_tab(window, bounds, hover, FOOT, FOOT);
+                                match join {
+                                    FolderJoin::Before(tone) => {
+                                        // Continue the next folder's fill beneath this corner.
+                                        let radius = px(FOOT / 2.);
+                                        let bridge = Bounds::from_corners(
+                                            point(bounds.right() - radius, bounds.top() + px(3.)),
+                                            point(
+                                                bounds.right() + px(GROUP_GAP) + radius,
+                                                bounds.bottom(),
+                                            ),
+                                        );
+                                        window.paint_quad(fill(
+                                            snap_bounds(window, bridge),
+                                            rgb(tone),
+                                        ));
+                                    }
+                                    FolderJoin::After => {
+                                        // Cross the last tab's foot and the inter-group gap.
+                                        let inset = px(FOOT * 2. + GROUP_GAP);
+                                        bounds.origin.x -= inset;
+                                        bounds.size.width += inset;
+                                    }
+                                    FolderJoin::Separate => {}
+                                }
+                                paint_tab(window, bounds, hover);
                             } else {
                                 bounds.origin.y += (bounds.size.height - px(24.)) / 2.;
                                 bounds.size.height = px(24.);
@@ -435,23 +462,18 @@ impl Editor {
                 clip.origin.x -= px(FOOT);
                 clip.size.width += px(FOOT);
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                    let grouped = tint.is_some();
+                    for (left, width, color) in
+                        run.layers(tint.is_some(), selected, hovered.map(|h| (h, p.field)))
+                    {
+                        let mut tab = bounds;
+                        tab.origin.x = start + px(left);
+                        tab.size.width = px(width);
+                        paint_tab(window, tab, color);
+                    }
                     if let Some(tone) = tint {
-                        let nearest = hovered.map_or(active, |h| h.min(active));
                         let mut label = bounds;
                         label.size.width = px(label_width);
-                        paint_tab(window, label, tone, FOOT, run.edges(nearest, true, None).0);
-                    }
-                    let mut paint = |slot: f32, other: Option<f32>, color| {
-                        let (left, right) = run.edges(slot, grouped, other);
-                        let mut tab = bounds;
-                        tab.origin.x = start + px(slot * run.step);
-                        tab.size.width = px(run.step);
-                        paint_tab(window, tab, color, left, right);
-                    };
-                    paint(active, hovered, selected);
-                    if let Some(h) = hovered {
-                        paint(h, Some(active), p.field);
+                        paint_tab(window, label, tone);
                     }
                 });
             },
@@ -510,11 +532,11 @@ impl Editor {
     ) -> Div {
         let tabs = &self.episodes;
         let sections = tabs.sections(&(0..=tabs.others.len()).collect::<Vec<_>>());
-        let active_indices = &sections
+        let active_key = sections
             .iter()
-            .find(|(_, indices)| indices.contains(&tabs.active))
-            .unwrap()
-            .1;
+            .position(|(_, indices)| indices.contains(&tabs.active))
+            .unwrap();
+        let active_indices = &sections[active_key].1;
         let limit = ((available - 260.) / sections.len() as f32).min(214.);
         if tabs.groups.is_empty() || limit < 122. {
             let (bar, available) = if tabs.groups.is_empty() {
@@ -578,13 +600,23 @@ impl Editor {
         let space = available - widths.iter().sum::<f32>() - sections.len() as f32 * 6.;
         let active_run = self.episodes.active_run(active_indices, space, window);
         let tabs = &self.episodes;
-        bar.children(sections.into_iter().zip(widths).enumerate().map(
+        let groups = sections.into_iter().zip(widths).enumerate().rev().map(
             |(key, ((name, indices), width))| {
                 let active = indices.contains(&tabs.active);
                 let expanded = active && !tabs.collapsed.contains(&name);
                 let fraction = tabs.reveal.fraction(&name, expanded);
                 let tone = p.tab_group(key);
-                let label = self.folder_label(key, name, &indices, width, cx);
+                let join = if tabs.expanded() && key + 1 == active_key && fraction <= 0. {
+                    FolderJoin::Before(p.tab_group(active_key))
+                } else if tabs.expanded()
+                    && key == active_key + 1
+                    && active_run.position.slot == (active_run.visible - 1) as f32
+                {
+                    FolderJoin::After
+                } else {
+                    FolderJoin::Separate
+                };
+                let label = self.folder_label(key, name, &indices, width, join, cx);
                 let group = div()
                     .relative()
                     .flex_none()
@@ -628,7 +660,17 @@ impl Editor {
                             .opacity(fraction),
                     )
             },
-        ))
+        );
+        // Keep the visual order while painting left-hand curves last.
+        bar.child(
+            div()
+                .flex()
+                .flex_row_reverse()
+                .flex_none()
+                .h_full()
+                .gap(px(GROUP_GAP))
+                .children(groups),
+        )
     }
 
     pub(in crate::ui) fn episode_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -681,15 +723,22 @@ mod tests {
     }
 
     #[test]
-    fn adjoining_folder_and_tab_edges_are_flush_only_where_they_touch() {
-        let run = Run::new(&[0, 1, 2, 3], 0, 620.);
+    fn left_tab_overlaps_the_right_tab_regardless_of_hover_direction() {
+        let mut run = Run::new(&[0, 1, 2, 3], 0, 620.);
+        let width = run.step;
         let foot = super::FOOT;
-        assert_eq!(run.edges(0., true, None), (0., foot));
-        assert_eq!(run.edges(0., false, None), (foot, foot));
-        assert_eq!(run.edges(0., true, Some(1.)), (0., 0.));
-        assert_eq!(run.edges(1., true, Some(0.)), (0., foot));
-        assert_eq!(run.edges(2., true, Some(0.)), (foot, foot));
-        assert_eq!(run.edges(10. / run.step, true, None), (5., foot));
+        let expected = [(width - foot, width + foot, 2), (-foot, width + foot, 1)];
+        assert!(run.layers(true, 1, Some((1., 2))).eq(expected));
+        run.position.slot = 1.;
+        assert!(run.layers(true, 2, Some((0., 1))).eq(expected));
+        assert!(
+            run.layers(false, 2, Some((0., 1)))
+                .eq([(width - foot, width + foot, 2), (0., width, 1),])
+        );
+        assert!(
+            run.layers(true, 2, Some((3., 3)))
+                .eq([(3. * width, width, 3), (width, width, 2),])
+        );
     }
 
     #[test]
