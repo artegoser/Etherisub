@@ -522,7 +522,9 @@ impl Editor {
         let enabled = self.can_change_episode();
         let bar = div()
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .h(px(HEIGHT))
             .px(px(8.))
@@ -530,20 +532,9 @@ impl Editor {
             .border_b_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.panel));
-        let bar = bar.child(
-            crate::ui::icon_button(
-                "episode-list",
-                "layout-sidebar",
-                crate::ui::IconLabel::Hint("Toggle video sidebar"),
-                self.episodes.sidebar_open(),
-                cx.listener(|editor, _, window, cx| editor.toggle_navigator(window, cx)),
-                cx,
-            )
-            .w(px(28.))
-            .h(px(28.))
-            .disabled(!enabled),
-        );
-        let available = (f32::from(window.viewport_size().width) - 88.).max(120.);
+        let available =
+            (f32::from(window.viewport_size().width) - self.episodes.header_width() - 52.)
+                .max(120.);
         self.group_strip(bar, available, window, cx).child(
             Button::new("new-episode")
                 .small()

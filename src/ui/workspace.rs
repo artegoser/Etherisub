@@ -132,7 +132,14 @@ impl Render for Editor {
             .bind_editor_events(surface, cx)
             .on_drop(cx.listener(Self::drop_files))
             .child(self.window_bar(client_title_bar, corners, window, cx))
-            .child(self.episode_bar(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h(px(super::episodes::HEIGHT))
+                    .child(self.sidebar_header(cx))
+                    .child(self.episode_bar(window, cx)),
+            )
             .child({
                 let docked = self.episodes.dock_width(window) > 0.;
                 let panel = self.episode_navigator(window, cx);

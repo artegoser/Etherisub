@@ -18,6 +18,7 @@ use super::{
 use crate::ui::{icon, palette, scrolling::ScrollThumb};
 
 const WIDTH: f32 = 250.;
+const TOGGLE_WIDTH: f32 = 42.;
 
 struct Slide {
     open: bool,
@@ -131,6 +132,12 @@ impl Episodes {
 
     fn docked(window: &Window) -> bool {
         window.viewport_size().width >= px(1140.)
+    }
+
+    pub(in crate::ui) fn header_width(&self) -> f32 {
+        self.navigator.as_ref().map_or(TOGGLE_WIDTH, |nav| {
+            (WIDTH * nav.slide.progress).max(TOGGLE_WIDTH)
+        })
     }
 
     pub(in crate::ui) fn dock_width(&self, window: &Window) -> f32 {
@@ -642,6 +649,87 @@ impl Editor {
         self.drop_target(row, dest, cx)
     }
 
+    pub(in crate::ui) fn sidebar_header(&self, cx: &Context<Self>) -> Div {
+        let p = palette(cx);
+        let enabled = self.can_change_episode();
+        let open = self.episodes.sidebar_open();
+        let width = self.episodes.header_width();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .w(px(width))
+            .h_full()
+            .overflow_hidden()
+            .bg(rgb(p.panel))
+            .border_color(rgb(p.line))
+            .border_r_1()
+            .when(!open, |header| header.border_b_1())
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(TOGGLE_WIDTH))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        crate::ui::icon_button(
+                            "episode-list",
+                            "layout-sidebar",
+                            crate::ui::IconLabel::Hint("Toggle video sidebar"),
+                            false,
+                            cx.listener(|editor, _, window, cx| {
+                                editor.toggle_navigator(window, cx)
+                            }),
+                            cx,
+                        )
+                        .w(px(28.))
+                        .h(px(28.))
+                        .disabled(!enabled),
+                    ),
+            )
+            .when(width > TOGGLE_WIDTH, |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .w(px(WIDTH - TOGGLE_WIDTH - 1.))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .pr(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("Videos · {}", self.episodes.others.len() + 1)),
+                        )
+                        .child(
+                            Button::new("sidebar-add-videos")
+                                .small()
+                                .ghost()
+                                .icon(icon("video"))
+                                .tooltip("Add videos")
+                                .disabled(!enabled)
+                                .on_click(cx.listener(|e, _, w, c| e.add_videos(w, c))),
+                        )
+                        .child(
+                            Button::new("sidebar-new-folder")
+                                .small()
+                                .ghost()
+                                .icon(icon("plus"))
+                                .tooltip("New folder")
+                                .disabled(!enabled)
+                                .on_click(
+                                    cx.listener(|e, _, w, c| {
+                                        e.new_folder(Default::default(), w, c)
+                                    }),
+                                ),
+                        )
+                        .opacity((width - TOGGLE_WIDTH) / (WIDTH - TOGGLE_WIDTH)),
+                )
+            })
+    }
+
     pub(in crate::ui) fn episode_navigator(
         &self,
         window: &Window,
@@ -651,7 +739,6 @@ impl Editor {
         let p = palette(cx);
         let query = nav.query.read(cx).value();
         let filtered = !query.trim().is_empty();
-        let enabled = self.can_change_episode() && nav.slide.open;
         let mut list = div()
             .id("episode-rows")
             .track_focus(&nav.focus)
@@ -731,49 +818,6 @@ impl Editor {
                 .when(!Episodes::docked(window), |panel| {
                     panel.absolute().top_0().left_0().occlude()
                 })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.))
-                        .pr(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("Videos · {}", self.episodes.others.len() + 1)),
-                        )
-                        .child(
-                            Button::new("sidebar-add-videos")
-                                .small()
-                                .ghost()
-                                .icon(icon("video"))
-                                .tooltip("Add videos")
-                                .disabled(!enabled)
-                                .on_click(cx.listener(|e, _, w, c| e.add_videos(w, c))),
-                        )
-                        .child(
-                            Button::new("sidebar-new-folder")
-                                .small()
-                                .ghost()
-                                .icon(icon("plus"))
-                                .tooltip("New folder")
-                                .disabled(!enabled)
-                                .on_click(
-                                    cx.listener(|e, _, w, c| {
-                                        e.new_folder(Default::default(), w, c)
-                                    }),
-                                ),
-                        )
-                        .child(
-                            Button::new("close-episodes")
-                                .small()
-                                .ghost()
-                                .icon(icon("x"))
-                                .tooltip("Close sidebar")
-                                .on_click(cx.listener(|e, _, w, c| e.toggle_navigator(w, c))),
-                        ),
-                )
                 .child(div().pr(px(10.)).child(Input::new(&nav.query).small()))
                 .when(
                     matches!(editing, Some(Target::Tabs(tabs)) if tabs.len() > 1),
