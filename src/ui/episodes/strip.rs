@@ -15,7 +15,7 @@ use super::{
 };
 use crate::ui::{
     FONT,
-    drawing::text_run,
+    drawing::{snap_bounds, text_run},
     icon, palette,
     selector::{Choice, Selector},
     theme::mix,
@@ -41,39 +41,39 @@ pub(super) fn clipped(title: &str, width: f32, cx: &App) -> SharedString {
 }
 
 const FOOT: f32 = 14.;
-const GAP: f32 = 6.;
-const RUN_PADDING: f32 = 2. * FOOT - GAP;
 
-// The bottom corners bend out into the edge beneath the tab.
-fn tab_shape(left: f32, width: f32, color: u32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let x = bounds.left() + px(left);
-            let right = x + px(width);
-            let top = bounds.top() + px(3.);
-            let bottom = bounds.bottom();
-            let r = px(7.);
-            let foot = px(FOOT);
-            let mut path = PathBuilder::fill();
-            path.move_to(point(x - foot, bottom));
-            path.curve_to(point(x, bottom - foot), point(x, bottom));
-            path.line_to(point(x, top + r));
-            path.curve_to(point(x + r, top), point(x, top));
-            path.line_to(point(right - r, top));
-            path.curve_to(point(right, top + r), point(right, top));
-            path.line_to(point(right, bottom - foot));
-            path.curve_to(point(right + foot, bottom), point(right, bottom));
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(color));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+// Curves belong to the outside of a continuous run. As the selection slides
+// away from a neighbor, each side gets half the space available for its foot.
+fn paint_tab(window: &mut Window, bounds: Bounds<Pixels>, color: u32, left: f32, right: f32) {
+    let bounds = snap_bounds(window, bounds);
+    let x = bounds.left();
+    let end = bounds.right();
+    let top = bounds.top() + px(3.);
+    let bottom = bounds.bottom();
+    let l = px(left);
+    let r = px(right);
+    let mut path = PathBuilder::fill();
+    path.move_to(point(x - l, bottom));
+    if left > 0. {
+        path.curve_to(point(x, bottom - l), point(x, bottom));
+        path.line_to(point(x, top + l / 2.));
+        path.curve_to(point(x + l / 2., top), point(x, top));
+    } else {
+        path.line_to(point(x, top));
+    }
+    if right > 0. {
+        path.line_to(point(end - r / 2., top));
+        path.curve_to(point(end, top + r / 2.), point(end, top));
+        path.line_to(point(end, bottom - r));
+        path.curve_to(point(end + r, bottom), point(end, bottom));
+    } else {
+        path.line_to(point(end, top));
+        path.line_to(point(end, bottom));
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -90,12 +90,30 @@ impl Run {
         Self {
             position: Position::centered(rank, tabs.len(), visible),
             visible,
-            step: ((available - RUN_PADDING) / visible as f32).min(202.),
+            step: ((available - FOOT) / visible as f32).min(202.),
         }
     }
 
     fn width(self) -> f32 {
-        self.step * self.visible as f32 + RUN_PADDING
+        self.step * self.visible as f32 + FOOT
+    }
+
+    fn edges(self, slot: f32, grouped: bool, neighbor: Option<f32>) -> (f32, f32) {
+        let mut left = if grouped {
+            (slot * self.step * 0.5).min(FOOT)
+        } else {
+            FOOT
+        };
+        let mut right = FOOT;
+        if let Some(other) = neighbor {
+            let room = ((slot - other).abs() - 1.).max(0.) * self.step * 0.5;
+            if other < slot {
+                left = left.min(room);
+            } else {
+                right = right.min(room);
+            }
+        }
+        (left, right)
     }
 }
 
@@ -207,12 +225,8 @@ impl Editor {
             .items_center()
             .w(px(width))
             .flex_none()
-            .h(px(28.))
-            .rounded(px(6.))
-            .when(
-                !current && enabled && !self.episodes.slide.moving(),
-                |row| row.hover(|s| s.bg(rgb(p.field))),
-            )
+            .h_full()
+            .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
             .child(
                 div()
                     .id(("episode-title", i))
@@ -322,11 +336,35 @@ impl Editor {
             .px(px(7.))
             .w(px(width))
             .relative()
-            .when(expanded, |row| {
-                row.h_full().child(tab_shape(0., width, tone))
-            })
+            .h_full()
             .when(!expanded, |row| {
-                row.h(px(24.)).rounded(px(5.)).bg(rgb(background))
+                let hoverable = enabled && self.cue_popup.is_none();
+                let hover = if active {
+                    mix(tone, p.text, 18)
+                } else {
+                    mix(p.panel, tone, 18)
+                };
+                row.on_hover(cx.listener(|_, _, _, cx| cx.notify())).child(
+                    canvas(
+                        |_, _, _| (),
+                        move |mut bounds, _, window, _| {
+                            if hoverable && bounds.contains(&window.mouse_position()) {
+                                paint_tab(window, bounds, hover, FOOT, FOOT);
+                            } else {
+                                bounds.origin.y += (bounds.size.height - px(24.)) / 2.;
+                                bounds.size.height = px(24.);
+                                window.paint_quad(
+                                    fill(snap_bounds(window, bounds), rgb(background))
+                                        .corner_radii(px(5.)),
+                                );
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
             })
             .text_color(rgb(color))
             .child(
@@ -353,13 +391,7 @@ impl Editor {
                 )
             })
             .when(enabled, |row| {
-                let hover = if active {
-                    mix(tone, p.text, 18)
-                } else {
-                    mix(p.panel, tone, 18)
-                };
                 row.cursor_pointer()
-                    .when(!expanded, |row| row.hover(move |s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         if active {
                             editor.episodes.toggle_group(&name);
@@ -375,43 +407,97 @@ impl Editor {
         self.drop_target(row, dest, cx)
     }
 
-    fn tab_run(&self, indices: &[usize], run: Run, tint: Option<u32>, cx: &Context<Self>) -> Div {
+    fn tab_background(
+        &self,
+        run: Run,
+        label_width: f32,
+        tint: Option<u32>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let p = palette(cx);
+        let selected = tint.map_or(p.selected(), |tone| mix(p.panel, tone, 20));
+        let hoverable =
+            self.can_change_episode() && self.cue_popup.is_none() && !self.episodes.slide.moving();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let start = bounds.left() + px(label_width);
+                let pointer = window.mouse_position();
+                let slot = (f32::from(pointer.x - start) / run.step).floor();
+                let active = run.position.slot;
+                let hovered = (hoverable
+                    && bounds.contains(&pointer)
+                    && slot >= 0.
+                    && slot < run.visible as f32
+                    && slot != active)
+                    .then_some(slot);
+                let mut clip = bounds;
+                clip.origin.x -= px(FOOT);
+                clip.size.width += px(FOOT);
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    let grouped = tint.is_some();
+                    if let Some(tone) = tint {
+                        let nearest = hovered.map_or(active, |h| h.min(active));
+                        let mut label = bounds;
+                        label.size.width = px(label_width);
+                        paint_tab(window, label, tone, FOOT, run.edges(nearest, true, None).0);
+                    }
+                    let mut paint = |slot: f32, other: Option<f32>, color| {
+                        let (left, right) = run.edges(slot, grouped, other);
+                        let mut tab = bounds;
+                        tab.origin.x = start + px(slot * run.step);
+                        tab.size.width = px(run.step);
+                        paint_tab(window, tab, color, left, right);
+                    };
+                    paint(active, hovered, selected);
+                    if let Some(h) = hovered {
+                        paint(h, Some(active), p.field);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    fn tab_run(&self, indices: &[usize], run: Run, tint: Option<u32>, cx: &Context<Self>) -> Div {
         let first = run.position.first.floor() as usize;
         let end = (run.position.first.ceil() as usize + run.visible).min(indices.len());
-        let offset = FOOT - run.position.first.fract() * run.step;
+        let offset = -run.position.first.fract() * run.step;
         let active = indices.contains(&self.episodes.active);
-        let color = tint.map_or(p.selected(), |tone| mix(p.panel, tone, 20));
         div()
             .relative()
             .flex_none()
             .w(px(run.width()))
             .h_full()
-            .overflow_hidden()
-            .when(active, |row| {
-                row.child(tab_shape(
-                    FOOT + run.position.slot * run.step,
-                    run.step - GAP,
-                    color,
-                ))
+            .when(tint.is_none(), |row| {
+                row.child(self.tab_background(run, 0., None, cx))
             })
             .child(
                 div()
-                    .absolute()
-                    .left(px(offset))
-                    .top_0()
+                    .relative()
+                    .w(px(run.width() - FOOT))
                     .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(GAP))
-                    .children(indices[first..end].iter().enumerate().map(|(index, &i)| {
-                        let extent = if active {
-                            self.episodes.slide.close_extent(first + index)
-                        } else {
-                            0.
-                        };
-                        self.episode_tab(i, run.step - GAP, extent, tint, cx)
-                    })),
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(offset))
+                            .top_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .children(indices[first..end].iter().enumerate().map(|(index, &i)| {
+                                let extent = if active {
+                                    self.episodes.slide.close_extent(first + index)
+                                } else {
+                                    0.
+                                };
+                                self.episode_tab(i, run.step, extent, tint, cx)
+                            })),
+                    ),
             )
     }
 
@@ -497,6 +583,7 @@ impl Editor {
                 let active = indices.contains(&tabs.active);
                 let expanded = active && !tabs.collapsed.contains(&name);
                 let fraction = tabs.reveal.fraction(&name, expanded);
+                let tone = p.tab_group(key);
                 let label = self.folder_label(key, name, &indices, width, cx);
                 let group = div()
                     .relative()
@@ -504,6 +591,9 @@ impl Editor {
                     .flex()
                     .items_center()
                     .h_full()
+                    .when(expanded, |row| {
+                        row.child(self.tab_background(active_run, width, Some(tone), cx))
+                    })
                     .child(label);
                 if fraction <= 0. {
                     return group;
@@ -513,7 +603,6 @@ impl Editor {
                 } else {
                     Run::new(&indices, tabs.resume_index(&indices), space)
                 };
-                let tone = p.tab_group(key);
                 // Clip a run of full-size tabs so labels never reflow as the group opens.
                 group
                     .child(
@@ -589,6 +678,18 @@ mod tests {
         let run = Run::new(&indices, tabs.active, available);
         let start = run.position.first as usize;
         indices[start..start + run.visible].to_vec()
+    }
+
+    #[test]
+    fn adjoining_folder_and_tab_edges_are_flush_only_where_they_touch() {
+        let run = Run::new(&[0, 1, 2, 3], 0, 620.);
+        let foot = super::FOOT;
+        assert_eq!(run.edges(0., true, None), (0., foot));
+        assert_eq!(run.edges(0., false, None), (foot, foot));
+        assert_eq!(run.edges(0., true, Some(1.)), (0., 0.));
+        assert_eq!(run.edges(1., true, Some(0.)), (0., foot));
+        assert_eq!(run.edges(2., true, Some(0.)), (foot, foot));
+        assert_eq!(run.edges(10. / run.step, true, None), (5., foot));
     }
 
     #[test]
