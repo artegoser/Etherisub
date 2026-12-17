@@ -7,6 +7,8 @@ use track_tools::CueStyle;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Arc<Workspace>>,
     #[serde(
         default = "default_canvas_width",
         skip_serializing_if = "is_default_canvas_width"
@@ -329,6 +331,7 @@ impl From<Project> for Document {
     fn from(p: Project) -> Self {
         Self {
             version: p.version,
+            workspace: p.workspace,
             width: p.width,
             height: p.height,
             fps: p.fps,
@@ -352,6 +355,7 @@ impl TryFrom<Document> for Project {
     fn try_from(p: Document) -> Result<Self> {
         Ok(Self {
             version: p.version,
+            workspace: p.workspace,
             width: p.width,
             height: p.height,
             fps: p.fps,

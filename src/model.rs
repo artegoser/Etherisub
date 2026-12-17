@@ -6,6 +6,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod canvas;
+mod workspace;
+pub(crate) use workspace::{StyleLibrary, Workspace};
 pub(crate) mod channels;
 pub(crate) mod cue_search;
 pub(crate) mod cue_tools;
@@ -1033,6 +1035,7 @@ pub(crate) fn horizontal_anchor(alignment: u8) -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(into = "document::Document", try_from = "document::Document")]
 pub struct Project {
+    pub(crate) workspace: Option<Arc<Workspace>>,
     pub version: u32,
     pub width: u32,
     pub height: u32,
@@ -1070,6 +1073,7 @@ fn is_default_canvas_height(height: &u32) -> bool {
 impl Default for Project {
     fn default() -> Self {
         Self {
+            workspace: None,
             version: 1,
             width: default_canvas_width(),
             height: default_canvas_height(),
@@ -1154,6 +1158,9 @@ impl Project {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(workspace) = &self.workspace {
+            workspace.validate()?;
+        }
         ensure!(
             self.version == 1,
             "Unsupported project version {}",

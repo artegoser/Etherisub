@@ -36,13 +36,19 @@ impl Project {
     }
 
     pub(crate) fn with_storage_canvas(&self) -> Cow<'_, Self> {
+        let mut project = Cow::Borrowed(self);
         if self.canvas_from_video && self.media.is_some() && self.canvas_size() != DEFAULT_CANVAS {
-            let mut project = self.clone();
-            project.resize_canvas(DEFAULT_CANVAS);
-            Cow::Owned(project)
-        } else {
-            Cow::Borrowed(self)
+            project.to_mut().resize_canvas(DEFAULT_CANVAS);
         }
+        if self.workspace.is_some() {
+            let workspace = project.to_mut().workspace.as_mut().unwrap();
+            for tab in &mut Arc::make_mut(workspace).others {
+                if let Cow::Owned(scaled) = tab.with_storage_canvas() {
+                    *tab = scaled;
+                }
+            }
+        }
+        project
     }
 
     pub(crate) fn canvas_size(&self) -> [u32; 2] {

@@ -677,6 +677,59 @@ mod tests {
     }
 
     #[test]
+    fn project_tabs_and_nested_styles_survive_save_but_stay_out_of_exports() -> Result<()> {
+        use crate::model::{StyleLibrary, Workspace};
+        let directory = tempfile::tempdir()?;
+        let episode = |number| {
+            let mut project = Project {
+                media: Some(format!("episode-{number}.mkv").into()),
+                playhead: Some(f64::from(number)),
+                markers: vec![f64::from(number)],
+                ..Project::default()
+            };
+            project.add(0., 4., format!("Episode {number}"));
+            project
+        };
+        let mut active = episode(2);
+        active.save_style(1, "Dialogue", 0.);
+        active.assign_style(&[1].into(), Some("Dialogue"));
+        let mut library = StyleLibrary::default();
+        library
+            .folders
+            .entry("Cast".into())
+            .or_default()
+            .folders
+            .entry("Leads".into())
+            .or_default()
+            .styles
+            .insert(
+                "Dialogue".into(),
+                active.portable_style(&active.styles["Dialogue"]),
+            );
+        active.workspace = Some(
+            Workspace {
+                active: 1,
+                others: vec![episode(1), episode(3)],
+                library,
+            }
+            .into(),
+        );
+        for extension in ["ether", "json"] {
+            let path = directory.path().join(format!("season.{extension}"));
+            write(&active, &path)?;
+            assert_eq!(read(&path)?.0, active);
+        }
+        let path = directory.path().join("episode.eths");
+        write(&active, &path)?;
+        let track = read(&path)?.0;
+        assert!(track.workspace.is_none());
+        assert_eq!(track.cues, active.cues);
+        std::sync::Arc::make_mut(active.workspace.as_mut().unwrap()).active = 3;
+        assert!(active.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn native_project_and_json_keep_the_media_reference() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("native.ether");
@@ -699,12 +752,12 @@ mod tests {
         assert_eq!(read(&path)?.0, project);
         bytes.push(0);
         assert!(decode_bytes(Format::Project, &bytes).is_err());
-        bytes[4] = 2;
+        bytes[4] = 3;
         assert!(
             decode_bytes(Format::Project, &bytes)
                 .unwrap_err()
                 .to_string()
-                .contains("format version 2")
+                .contains("format version 3")
         );
         Ok(())
     }

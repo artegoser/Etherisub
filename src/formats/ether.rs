@@ -6,10 +6,19 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
-use crate::model::Project;
+use crate::model::{Project, StyleLibrary, Workspace};
 
 const MAGIC: &[u8; 4] = b"ETHP";
-const VERSION: u16 = 1;
+const SINGLE: u16 = 1;
+const WORKSPACE: u16 = 2;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceFile {
+    active: usize,
+    tabs: Vec<ProjectFile>,
+    library: StyleLibrary,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,9 +38,35 @@ struct ProjectFile {
 }
 
 pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'static str>> {
+    out.write_all(MAGIC)?;
+    if let Some(workspace) = &project.workspace {
+        workspace.validate()?;
+        let mut tabs = workspace
+            .others
+            .iter()
+            .map(encode_tab)
+            .collect::<Result<Vec<_>>>()?;
+        tabs.insert(workspace.active, encode_tab(project)?);
+        let file = WorkspaceFile {
+            active: workspace.active,
+            tabs,
+            library: workspace.library.clone(),
+        };
+        out.write_all(&WORKSPACE.to_le_bytes())?;
+        ciborium::into_writer(&file, out).context("Encode project tabs")?;
+    } else {
+        out.write_all(&SINGLE.to_le_bytes())?;
+        ciborium::into_writer(&encode_tab(project)?, out).context("Encode Etherisub project")?;
+    }
+    Ok(Vec::new())
+}
+
+fn encode_tab(project: &Project) -> Result<ProjectFile> {
     let mut subtitles = Vec::new();
-    super::eths::write_track(project.clone(), &mut subtitles)?;
-    let file = ProjectFile {
+    let mut track = project.clone();
+    track.workspace = None;
+    super::eths::write_track(track, &mut subtitles)?;
+    Ok(ProjectFile {
         subtitles: ByteBuf::from(subtitles),
         placements: project
             .cues
@@ -45,11 +80,7 @@ pub(super) fn write(project: &Project, out: &mut impl Write) -> Result<Vec<&'sta
         canvas: (!project.canvas_from_video
             && project.canvas_size() != crate::model::DEFAULT_CANVAS)
             .then(|| project.canvas_size()),
-    };
-    out.write_all(MAGIC)?;
-    out.write_all(&VERSION.to_le_bytes())?;
-    ciborium::into_writer(&file, out).context("Encode Etherisub project")?;
-    Ok(Vec::new())
+    })
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Project> {
@@ -60,13 +91,37 @@ pub(super) fn read(bytes: &[u8]) -> Result<Project> {
         .split_first_chunk::<2>()
         .context("Truncated Etherisub project header")?;
     let version = u16::from_le_bytes(*version);
-    ensure!(
-        version == VERSION,
-        "Unsupported Etherisub project format version {version}"
-    );
-    let mut file: ProjectFile =
-        ciborium::from_reader(&mut payload).context("Decode Etherisub project")?;
+    let project = match version {
+        SINGLE => {
+            decode_tab(ciborium::from_reader(&mut payload).context("Decode Etherisub project")?)?
+        }
+        WORKSPACE => {
+            let WorkspaceFile {
+                active,
+                mut tabs,
+                library,
+            } = ciborium::from_reader(&mut payload).context("Decode project tabs")?;
+            ensure!(active < tabs.len(), "Invalid active tab");
+            library.validate()?;
+            let mut project = decode_tab(tabs.remove(active))?;
+            let others = tabs.into_iter().map(decode_tab).collect::<Result<_>>()?;
+            project.workspace = Some(
+                Workspace {
+                    active,
+                    others,
+                    library,
+                }
+                .into(),
+            );
+            project
+        }
+        _ => anyhow::bail!("Unsupported Etherisub project format version {version}"),
+    };
     ensure!(payload.is_empty(), "Trailing data in Etherisub project");
+    Ok(project)
+}
+
+fn decode_tab(mut file: ProjectFile) -> Result<Project> {
     let mut project = super::eths::read_at(
         &file.subtitles,
         file.canvas.unwrap_or(crate::model::DEFAULT_CANVAS),
