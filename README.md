@@ -20,20 +20,6 @@
 - Import and export ETHS, ASS, SSA, SRT, WebVTT, Enhanced LRC and TTML. Save editable projects as `.ether`.
 - Preview exports, manage embedded tracks or render subtitles into the video.
 
-## Editing a season
-
-Drop videos and subtitles on the empty editor to start a project, or drop an `.ether` file to open it. One video and one subtitle file can have different names. For batches, use matching filenames such as `02.mkv` and `02.ru.ass`. You can also use **Project → Add videos**. Save once to keep every tab in one `.ether` project. Each tab keeps its own playhead and undo history while you work. Export uses the active tab.
-
-Open the video sidebar with the top-left icon or `Ctrl+P`. Search by number, name or folder and press Enter. Click a video to open it or right-click for its menu. Click **+** in the sidebar and type a folder name. Clicking empty space clears the selection.
-
-Ctrl-click videos to select them or Shift-click to extend a range. Drag the selection to a folder, onto another video to place it before that video, or to blank space to ungroup it. Drop files from your file manager on a folder or blank space to add tabs. Drop a video on an existing tab to replace its media and keep its subtitles. Drop a subtitle file there to import a new track.
-
-The top strip shows tabs from the active folder. Click its name to collapse it, or click another folder to return to its last active tab. `Ctrl+Tab` and `Ctrl+Shift+Tab` cycle within the folder.
-
-Press `F2` on a video or folder to edit its name in place. Press Enter to apply or Escape to cancel. Right-click a folder to rename all its tabs. To rename every tab, click a video in the unfiltered sidebar, press `Ctrl+A` then `F2`, and enter a pattern such as `Episode {n}`. The number follows the tab’s position in the project. Renaming or removing tabs leaves the source files unchanged.
-
-Open **Project → Style library** to copy a video style into **Project** or **Global**. Both libraries support nested folders and copying in either direction. Add a copy to a video to edit it independently.
-
 ## Build from source
 
 You’ll need stable Rust, FFmpeg development libraries, and libass.
