@@ -3,14 +3,14 @@ use std::{io::Read, sync::OnceLock};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
+use gpui_component::list::{ListDelegate, ListEvent, ListItem, ListState};
 use gpui_component::popover::Popover;
 use gpui_component::{IndexPath, Sizable};
 
 use crate::model::inline::Emphasis;
 use crate::model::{Project, formatting::FontResource};
 
-use super::selector::SelectorTrigger;
+use super::selector::{SelectorTrigger, picker_list};
 use super::settings::Settings;
 use super::unsaved::{modal_backdrop, modal_panel};
 use super::{Editor, palette};
@@ -116,6 +116,7 @@ impl FontPicker {
     pub(super) fn view(&self, family: &str, height: Pixels, cx: &mut Context<Editor>) -> Popover {
         let p = palette(cx);
         let list = self.list.clone();
+        let editor = cx.entity().downgrade();
         let trigger = SelectorTrigger::new(
             Button::new("font-family")
                 .small()
@@ -137,16 +138,15 @@ impl FontPicker {
             .track_focus(&self.list.focus_handle(cx))
             .open(self.open)
             .on_open_change(cx.listener(|editor, open, window, cx| {
-                editor.set_font_picker_open(*open, window, cx);
+                if editor.cue_popup.is_none() {
+                    editor.set_font_picker_open(*open, window, cx);
+                }
             }))
             .p(px(4.0))
-            .content(move |_, _, _| {
-                div().w(px(380.0)).child(
-                    List::new(&list)
-                        .small()
-                        .search_placeholder("Find a font")
-                        .max_h(px(260.0)),
-                )
+            .content(move |_, _, cx| {
+                div()
+                    .w(px(380.0))
+                    .child(picker_list(&list, "Find a font", editor.clone(), cx))
             })
     }
 }

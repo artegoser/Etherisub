@@ -2,8 +2,9 @@ use std::rc::Rc;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, IndexPath, Selectable, Sizable,
+    Disableable, IndexPath, Selectable, Sizable, Size as ControlSize, StyleSized, WindowExt,
     button::Button,
+    input,
     list::{List, ListDelegate, ListEvent, ListItem, ListState},
     popover::Popover,
 };
@@ -329,6 +330,61 @@ impl<V: Clone + Eq + 'static> Selector<V> {
     }
 }
 
+pub(super) fn picker_list<D: ListDelegate>(
+    list: &Entity<ListState<D>>,
+    placeholder: &'static str,
+    editor: WeakEntity<Editor>,
+    cx: &App,
+) -> impl IntoElement {
+    let focus = list.focus_handle(cx);
+    div()
+        .relative()
+        .child(
+            List::new(list)
+                .small()
+                .max_h(px(260.0))
+                .search_placeholder(placeholder),
+        )
+        // Popover is already deferred. Route the search input's menu through the
+        // editor instead of letting Input defer another draw inside the popover.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .input_h(ControlSize::Small)
+                .capture_any_mouse_down(move |event, window, cx| {
+                    if event.button != MouseButton::Right {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let focus = focus.clone();
+                    let selected = window
+                        .focused_input(cx)
+                        .filter(|input| input.focus_handle(cx) == focus)
+                        .and_then(|input| super::text_input::selection(&input, window, cx))
+                        .is_some_and(|range| !range.is_empty());
+                    let paste = cx.read_from_clipboard().is_some();
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.open_context_menu(
+                            event.position,
+                            window,
+                            cx,
+                            move |menu, _, _, _| {
+                                menu.action_context(focus)
+                                    .menu_with_enable("Cut", Box::new(input::Cut), selected)
+                                    .menu_with_enable("Copy", Box::new(input::Copy), selected)
+                                    .menu_with_enable("Paste", Box::new(input::Paste), paste)
+                                    .separator()
+                                    .menu("Select All", Box::new(input::SelectAll))
+                            },
+                        );
+                    });
+                }),
+        )
+}
+
 impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
@@ -375,6 +431,7 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
         let enabled = !self.disabled && !self.groups.is_empty();
         let groups = self.groups;
         let selected = self.selected;
+        let editor = self.target.clone();
         let target = self.target;
         let on_select = self.on_select;
         let show = {
@@ -424,6 +481,12 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
                         ..trigger
                     })
                     .open(open)
+                    .overlay_closable(
+                        !open
+                            || editor
+                                .read_with(cx, |editor, _| editor.cue_popup.is_none())
+                                .unwrap_or(true),
+                    )
                     .on_open_change(move |open, window, cx| {
                         if *open {
                             show(window, cx);
@@ -435,13 +498,11 @@ impl<V: Clone + Eq + 'static> RenderOnce for Selector<V> {
                         }
                     })
                     .p(px(4.0))
-                    .content(move |_, _, _| {
-                        div().w(width_menu).children(list.as_ref().map(|list| {
-                            List::new(list)
-                                .small()
-                                .max_h(px(260.0))
-                                .search_placeholder("Search…")
-                        }))
+                    .content(move |_, _, cx| {
+                        div().w(width_menu).children(
+                            list.as_ref()
+                                .map(|list| picker_list(list, "Search…", editor.clone(), cx)),
+                        )
                     }),
             )
     }

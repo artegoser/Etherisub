@@ -25,16 +25,14 @@ pub(super) struct CuePopup {
 impl CuePopup {
     pub(super) fn element(&self) -> impl IntoElement {
         deferred(
-            anchored().child(
-                div().size_full().occlude().child(
-                    anchored()
-                        .position(self.position)
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(self.view.clone()),
-                ),
+            div().absolute().inset_0().occlude().child(
+                anchored()
+                    .position(self.position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(self.view.clone()),
             ),
         )
-        .with_priority(1)
+        .with_priority(2)
     }
 }
 
