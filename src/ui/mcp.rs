@@ -1,3 +1,4 @@
+mod controls;
 mod sync;
 
 use std::collections::BTreeSet;
@@ -220,6 +221,19 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
+        if matches!(
+            name,
+            "playback"
+                | "get_ui_state"
+                | "set_ui_state"
+                | "focus_subtitle"
+                | "step_frame"
+                | "play_range"
+                | "timeline_view"
+                | "edit_markers"
+        ) {
+            return self.controls(name, args, window, cx);
+        }
         if matches!(
             name,
             "video_stream"

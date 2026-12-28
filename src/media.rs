@@ -274,6 +274,10 @@ impl Media {
         }
     }
 
+    pub fn set_speed(&self, speed: f64) {
+        self.audio.lock().unwrap().speed = Some(speed);
+    }
+
     pub fn request(&self, time: f64, playing: bool, seek: Seek) -> u64 {
         let mut request = self.control.request.lock().unwrap();
         request.sequence += 1;
@@ -1354,6 +1358,8 @@ impl AudioReader {
 
 #[derive(Default)]
 struct AudioBuffer {
+    speed: Option<f64>,
+    fraction: f64,
     epoch: u64,
     cursor: i64,
     playing: bool,
@@ -1365,6 +1371,7 @@ struct AudioBuffer {
 impl AudioBuffer {
     fn reset(&mut self, epoch: u64, time: f64, playing: bool) {
         self.epoch = epoch;
+        self.fraction = 0.;
         self.cursor = (time * f64::from(self.rate)).round() as i64;
         self.playing = playing;
         self.queue.clear();
@@ -1415,7 +1422,10 @@ impl AudioBuffer {
                 {
                     sample = chunk[index];
                 }
-                self.cursor += 1;
+                self.fraction += self.speed.unwrap_or(1.);
+                let advance = self.fraction as i64;
+                self.cursor += advance;
+                self.fraction -= advance as f64;
             }
             if channels == 1 {
                 frame[0] = T::from_sample((sample[0] + sample[1]) * 0.5);
@@ -1887,6 +1897,25 @@ mod tests {
         assert_eq!(buffer.cursor, 150);
         assert_eq!(request.time, 0.1);
         assert_eq!(request.epoch, 0);
+    }
+
+    #[test]
+    fn playback_speed_advances_audio_in_media_time() {
+        let mut b = AudioBuffer {
+            playing: true,
+            rate: 8,
+            speed: Some(0.5),
+            ..Default::default()
+        };
+        b.queue
+            .push_back((0, (0..8).map(|i| [i as f32 / 8.; 2]).collect()));
+        let mut out = [0f32; 4];
+        b.render(&mut out, 1);
+        assert_eq!(out, [0., 0., 0.125, 0.125]);
+        b.speed = Some(2.);
+        b.render(&mut out, 1);
+        assert_eq!(out, [0.25, 0.5, 0.75, 0.]);
+        assert_eq!(b.cursor, 10);
     }
 
     #[test]

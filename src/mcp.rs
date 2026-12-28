@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod authoring;
 mod bridge;
+mod controls;
 pub mod edit;
 mod files;
 pub mod inspect;
@@ -96,6 +97,7 @@ pub fn tools() -> Vec<Value> {
             "Save all changes to the current .ether project. For untitled projects use Save As in the editor first.",
         ),
     ];
+    list.extend(controls::tools());
     list.extend(inspect::tools());
     list.extend(authoring::tools());
     list.extend(media::tools());
@@ -129,9 +131,9 @@ fn response(request: Value) -> Option<Value> {
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "Missing tool name"));
             };
-            if !tools().iter().any(|tool| tool["name"] == name) {
+            let Some(tool) = tools().into_iter().find(|tool| tool["name"] == name) else {
                 return Some(error(id, -32602, "Unknown tool"));
-            }
+            };
             let args = params
                 .get("arguments")
                 .cloned()
@@ -139,7 +141,16 @@ fn response(request: Value) -> Option<Value> {
             if !args.is_object() {
                 return Some(error(id, -32602, "Expected an arguments object"));
             }
-            bridge::call(name, args).unwrap_or_else(|e| failure(format!("{e:#}")))
+            let schema = &tool["inputSchema"];
+            if let Some(key) = args
+                .as_object()?
+                .keys()
+                .find(|k| schema["properties"].get(*k).is_none())
+            {
+                failure(format!("Unknown argument: {key}"))
+            } else {
+                bridge::call(name, args).unwrap_or_else(|e| failure(format!("{e:#}")))
+            }
         }
         _ => return Some(error(id, -32601, "Method not found")),
     };

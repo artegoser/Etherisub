@@ -356,6 +356,11 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert project()["cues"] == moved["cues"]
     assert tool("restore_checkpoint", revision=project()["revision"], checkpoint=pin)["isError"]
     print("Restart, query, seek, selection, undo, redo, save and reopen passed", flush=True)
+    import sys
+    sys.path.insert(0,"tests")
+    sys.dont_write_bytecode = True
+    import mcp_controls
+    mcp_controls.controls(invoke, tool, project)
 
     blocks = tool("audio_clip", start=2, duration=1)["content"]
     sound = rendered(blocks, ".wav")

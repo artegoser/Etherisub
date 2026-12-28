@@ -12,6 +12,8 @@ use super::{Editor, TimelineDrag, View, media_workflows, preview};
 #[derive(Default)]
 pub(super) struct Playback {
     pub(super) time: f64,
+    pub(super) speed: Option<f64>,
+    pub(super) range: Option<(f64, f64, bool)>,
     pub(super) clock: Option<(Instant, f64)>,
     pub(super) media: Option<Media>,
     pub(super) info: Option<media::Info>,
@@ -125,6 +127,7 @@ impl Editor {
     }
 
     pub(super) fn seek(&mut self, time: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.playback.range = None;
         self.playback.clamp_restored_playhead = false;
         self.set_time(
             self.timeline_position(time),
@@ -214,6 +217,8 @@ impl Editor {
             self.resume_cue_follow();
             self.leave_vector_edit();
             self.playback.clock = Some((Instant::now(), self.playback.time));
+        } else {
+            self.playback.range = None;
         }
         self.set_time(self.playback.time, media::Seek::Position, window, cx);
         self.ensure_task(window, cx);
@@ -243,6 +248,7 @@ impl Editor {
         if self.cue().is_none() {
             return;
         }
+        self.playback.range = None;
         self.playback.loop_cue = !self.playback.loop_cue;
         if let Some((start, end)) = self.loop_bounds()
             && !(start..end).contains(&self.playback.time)
@@ -309,8 +315,23 @@ impl Editor {
         if !self.scrubbing()
             && let Some((start, from)) = self.playback.clock
         {
-            let time = from + start.elapsed().as_secs_f64();
-            if let Some((start, end)) = self.loop_bounds() {
+            let time = from + start.elapsed().as_secs_f64() * self.playback.speed.unwrap_or(1.);
+            if let Some((start, end, repeat)) = self.playback.range {
+                if time < end {
+                    self.set_time(time, media::Seek::Continue, window, cx);
+                } else if repeat {
+                    self.set_time(
+                        start + (time - start) % (end - start),
+                        media::Seek::Position,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.playback.range = None;
+                    self.playback.clock = None;
+                    self.set_time(end, media::Seek::Position, window, cx);
+                }
+            } else if let Some((start, end)) = self.loop_bounds() {
                 if (start..end).contains(&time) {
                     self.set_time(time, media::Seek::Continue, window, cx);
                 } else {
@@ -582,6 +603,9 @@ impl Editor {
             self.playback.indexing_frames,
             cached,
         ));
+        if let Some(media) = &self.playback.media {
+            media.set_speed(self.playback.speed.unwrap_or(1.));
+        }
         self.update_preview_audio(cx);
         self.audio_timeline.reset(window);
         self.playback.auto_open_track = false;
@@ -599,6 +623,8 @@ impl Editor {
         self.ass_preview.borrow_mut().finish_hold(false, window);
         self.track_sync = None;
         self.playback.clock = None;
+        self.playback.range = None;
+        self.playback.speed = None;
         self.playback.media = None;
         self.playback.info = None;
         self.playback.waveform = Default::default();
@@ -644,6 +670,7 @@ impl Editor {
         self.playback.waveform = Default::default();
         self.audio_timeline.reset(window);
         self.clear_picture(window);
+        self.playback.speed = None;
         self.playback.media = Some(Media::open(path, None, true, None));
         self.playback.loading = true;
         self.playback.indexing_frames = true;
