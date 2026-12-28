@@ -114,6 +114,10 @@ impl Episodes {
         }
     }
 
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
     pub fn multiple(&self) -> bool {
         !self.others.is_empty()
     }

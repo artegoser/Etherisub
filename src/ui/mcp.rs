@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Editor;
-use crate::mcp::{Access, Request};
+use crate::mcp::{Access, Request, edit::Batch};
 use crate::model::Project;
 
 #[derive(Default)]
@@ -60,19 +60,28 @@ fn snapshot(project: &Project, args: Value) -> Result<Value> {
 impl Editor {
     pub(super) fn watch_mcp(&self, window: &Window, cx: &mut Context<Self>) {
         cx.set_global(Session::default());
-        cx.observe_global_in::<Session>(window,|_,window,cx|{
-            let Some((_,receiver))=&cx.global::<Session>().0 else {return;};
-            let receiver=receiver.clone();
-            cx.spawn_in(window,async move |editor,cx|{
-                while let Ok(request)=receiver.recv().await {
-                    if receiver.is_closed(){ break; }
-                    if editor.update_in(cx,|editor,window,cx|{
-                        let result=editor.call_mcp(&request.name, request.args, window, cx);
-                        let _=request.reply.send(result.map(|value|json!({"content":[{"type":"text","text":value.to_string()}]})));
-                    }).is_err(){break;}
+        cx.observe_global_in::<Session>(window, |_, window, cx| {
+            let Some((_, receiver)) = &cx.global::<Session>().0 else {
+                return;
+            };
+            let receiver = receiver.clone();
+            cx.spawn_in(window, async move |editor, cx| {
+                while let Ok(request) = receiver.recv().await {
+                    if receiver.is_closed() {
+                        break;
+                    }
+                    let result = editor.update_in(cx, |editor, window, cx| {
+                        editor.call_mcp(&request.name, request.args, window, cx)
+                    });
+                    let Ok(reply) = result else { break };
+                    let _ = request.reply.send(reply.map(
+                        |value| json!({"content":[{"type":"text","text":value.to_string()}]}),
+                    ));
                 }
-            }).detach();
-        }).detach();
+            })
+            .detach();
+        })
+        .detach();
     }
 
     fn revision(&self) -> String {
@@ -80,6 +89,12 @@ impl Editor {
         let mut hash = DefaultHasher::new();
         self.document.path.hash(&mut hash);
         project.media.hash(&mut hash);
+        self.episodes.active_index().hash(&mut hash);
+        self.document
+            .embedded
+            .as_ref()
+            .map(|t| t.index)
+            .hash(&mut hash);
         for cue in &project.cues {
             (
                 cue.id,
@@ -99,9 +114,13 @@ impl Editor {
         &mut self,
         name: &str,
         args: Value,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Result<Value> {
+        if name == "edit_subtitles" {
+            let batch: Batch = serde_json::from_value(args)?;
+            return self.edit_subtitles(batch, window, cx);
+        }
         ensure!(name == "project", "Unknown tool");
         let mut state = snapshot(&self.document.project, args)?;
         state["revision"] = json!(self.revision());
@@ -112,6 +131,56 @@ impl Editor {
             "width":info.width,"height":info.height
         })));
         Ok(state)
+    }
+
+    fn edit_subtitles(
+        &mut self,
+        batch: Batch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value> {
+        let busy = self.unsaved.is_some()
+            || self.recovery.open
+            || self.episodes.renaming()
+            || self.export_review.is_some()
+            || self.ass_source.is_some()
+            || self.file_picker.is_some()
+            || self.video_render.is_some()
+            || self.track_sync.is_some()
+            || self.media_job.is_some()
+            || self.inspector.font.confirming()
+            || self.inspector.has_focus(window, cx)
+            || self.inspector.scrubbing()
+            || self.inspector.dragging_color(cx)
+            || self.inline_edit.is_some()
+            || self.cue_list_edit.is_some()
+            || self.preview_drag.is_some()
+            || self.vector_gesture.is_some()
+            || self.timeline_drag.is_some()
+            || self.audio_timeline.editing()
+            || self.cue_range.is_some()
+            || self.formatting_editor.drag.is_some()
+            || self.formatting_editor.dragging_color;
+        ensure!(!busy, "Finish the current editor interaction and retry");
+        let (draft, ids) = batch.apply(&self.document.project, &self.revision())?;
+        let focus = ids
+            .iter()
+            .rev()
+            .flatten()
+            .find(|id| draft.cues.iter().any(|cue| cue.id == **id))
+            .copied();
+        self.document.finish_caption_edit();
+        self.finish_history();
+        self.deselect(cx);
+        *self.document.project = draft;
+        self.note_change(cx);
+        if let Some(id) = focus {
+            self.select(id, false, window, cx);
+        } else {
+            self.sync_inspector(self.playback.time, true, window, cx);
+        }
+        self.status("Agent edited subtitles · Undo to revert", cx);
+        Ok(json!({"revision":self.revision(),"ids":ids,"selected":self.selected}))
     }
 }
 

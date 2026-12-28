@@ -1,5 +1,6 @@
 pub mod agents;
 mod bridge;
+pub mod edit;
 
 use std::io::{self, Write};
 
@@ -12,7 +13,7 @@ fn tools() -> Value {
     json!([{
         "name":"project", "description":"Inspect the active Etherisub project. Times are seconds.",
         "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}
-    }])
+    }, edit::tool()])
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
