@@ -149,6 +149,7 @@ config_path = Path.home() / ".codex/config.toml"
 wait_for(lambda: "etherisub" in config_path.read_text(), "MCP registration failed")
 config = tomllib.loads(config_path.read_text())
 server = config["mcp_servers"]["etherisub"]
+assert server["env"]["XDG_CONFIG_HOME"] == os.environ["XDG_CONFIG_HOME"]
 tap(1)
 
 

@@ -136,6 +136,18 @@ impl Agent {
             let mut server = Table::new();
             server["command"] = value(command);
             server["args"] = value(Array::from_iter(["mcp"]));
+            // Codex filters the environment when starting stdio servers.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Some(root) = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+                && root.is_absolute()
+            {
+                let mut vars = toml_edit::InlineTable::new();
+                vars.insert(
+                    "XDG_CONFIG_HOME",
+                    root.to_str().context("Unsupported XDG_CONFIG_HOME")?.into(),
+                );
+                server["env"] = value(vars);
+            }
             servers["etherisub"] = server.into();
             config.to_string()
         } else {
