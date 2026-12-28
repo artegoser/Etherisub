@@ -323,13 +323,25 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert tool("project")["isError"]
     tap(1)
     close_editor()
-    app = launch("demo.mp4")
+    # High-entropy RGB exercises 4K PNGs larger than the normal RPC envelope.
+    rgb = os.urandom(3840 * 2160 * 3)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                    "-s", "3840x2160", "-framerate", "1", "-i", "pipe:0",
+                    "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "png", "-threads:v", "2",
+                    "-c:a", "pcm_s16le", temp / "large.mkv"], input=rgb, check=True)
+    app = launch("large.mkv")
     assert not endpoint.exists() and tool("project")["isError"]
     open_settings()
     click(545, 400)
     wait_for(endpoint.exists, "Session-only access did not start")
     unbound = tool("save", revision=project()["revision"])
     assert unbound["isError"] and "Save As" in unbound["content"][0]["text"], unbound
+    blocks = tool("video_frame", time=0)["content"]
+    large = rendered(blocks, ".png")
+    assert large.stat().st_size > 16 * 1024 * 1024
+    assert base64.b64decode(blocks[1]["data"]) == large.read_bytes()
+    assert pixels(large, 0, "0:v") == rgb
+    print("4K native image and file matched original pixels", flush=True)
     click(545, 400)
     wait_for(lambda: not endpoint.exists(), "Session-only access did not stop")
     # The untitled project has no destination and would prompt on normal close.

@@ -46,7 +46,7 @@ pub fn tools() -> [Value; 4] {
         ),
         json!({
             "name":"video_frame",
-            "description":"Extract a full-resolution PNG from the active video at time in seconds. Returns a temporary local path and image. Requires ffmpeg.",
+            "description":"Extract a full-resolution PNG at time in seconds. Returns a temporary local path plus an inline image up to 45 MiB. Requires ffmpeg.",
             "inputSchema":{"type":"object","required":["time"],"properties":{"time":{"type":"number","minimum":0}},"additionalProperties":false}
         }),
         json!({
@@ -159,14 +159,16 @@ impl Source {
                 let output = files.create(if duration.is_some() { ".mp4" } else { ".png" })?;
                 render(&self.path, video, self.audio, start, duration, &output)?;
                 if duration.is_none() {
-                    let bytes = std::fs::read(&output)?;
-                    ensure!(
-                        bytes.starts_with(b"\x89PNG") && bytes.len() < 11 * 1024 * 1024,
-                        "No frame or PNG too large for inline delivery"
-                    );
-                    extra = Some(
-                        json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)}),
-                    );
+                    // Leave room for base64 expansion and metadata in the 64 MiB response.
+                    let size = output.metadata()?.len();
+                    ensure!(size > 0, "No frame at this time");
+                    if size <= 45 * 1024 * 1024 {
+                        let bytes = std::fs::read(&output)?;
+                        extra = Some(
+                            json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)}),
+                        );
+                    }
+                    info["inline"] = json!(extra.is_some());
                 } else {
                     info["has_audio"] = json!(self.audio.is_some());
                 }

@@ -49,8 +49,9 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
     socket.write_all(&endpoint.token)?;
     serde_json::to_writer(&socket, &(std::process::id(), name, args))?;
     writeln!(socket)?;
+    let limit = if name == "video_frame" { 64 } else { 16 };
     let bytes =
-        line(&mut BufReader::new(socket), 16 * 1024 * 1024)?.context("Editor disconnected")?;
+        line(&mut BufReader::new(socket), limit * 1024 * 1024)?.context("Editor disconnected")?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
