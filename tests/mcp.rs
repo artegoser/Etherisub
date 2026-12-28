@@ -43,6 +43,13 @@ fn stdio_discovery_works_without_an_open_editor() {
     for guidance in [
         "background by default",
         "video_frame",
+        "if you can read video",
+        "synchronized audio when supported",
+        "optional tiled previews",
+        "audio_clip for separate listening",
+        "text-only review",
+        "get_context, audio_activity",
+        "limitations",
         "render_preview",
         "explicitly requests",
         "only when requested",
@@ -158,6 +165,20 @@ fn stdio_discovery_works_without_an_open_editor() {
                 schema["properties"].get(key.as_str().unwrap()).is_some(),
                 "{name}: {key}"
             );
+        }
+    }
+    for name in ["video_frame", "video_clip"] {
+        let tiled = &schemas[name]["properties"]["tiled"];
+        assert_eq!(tiled["type"], "boolean");
+        assert_eq!(tiled["default"], false);
+        let tool = list.iter().find(|t| t["name"] == name).unwrap();
+        let description = tool["description"].as_str().unwrap();
+        if name == "video_clip" {
+            assert!(description.contains("synchronized audio when supported"));
+            assert!(description.contains("video_frame, audio_clip or get_context"));
+        } else {
+            assert!(description.contains("up to 12"));
+            assert!(description.contains("video_clip if supported"));
         }
     }
     for (name, fields) in [

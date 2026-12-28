@@ -22,6 +22,7 @@ const AUDIO_MAX: u32 = 30;
 
 pub fn tools() -> [Value; 6] {
     let subtitles = json!({"type":"boolean","default":false,"description":"Burn in current editor subtitles, including unsaved edits. Requires FFmpeg with libass."});
+    let tiled = json!({"type":"boolean","default":false,"description":"Return a PNG overview with absolute times in row-major order. For clips this adds a preview alongside the MP4 at roughly one frame per second. For stills it combines the requested frames."});
     let clip = |name: &str, description: &str, maximum: u32| {
         let mut properties = json!({
             "start":{"type":"number","minimum":0},
@@ -37,6 +38,7 @@ pub fn tools() -> [Value; 6] {
             properties["quality"] = json!({"type":"integer","minimum":0,"maximum":51,"default":23,"description":"H.264 CRF. Lower values retain more detail."});
             properties["audio"] = json!({"type":"boolean","default":true});
             properties["subtitles"] = subtitles.clone();
+            properties["tiled"] = tiled.clone();
         }
         json!({
             "name":name,"description":description,
@@ -57,18 +59,18 @@ pub fn tools() -> [Value; 6] {
         ),
         clip(
             "video_clip",
-            "Render a timed MP4 with selected sound if present. Returns an absolute local path for a video reader. Seconds. Read before disconnect or expiry. Requires ffmpeg.",
+            "Render an MP4 (seconds). If you can read video, open the path directly for scene timing, with synchronized audio when supported. Otherwise use video_frame, audio_clip or get_context according to your capabilities. Read before disconnect or expiry. Requires ffmpeg.",
             VIDEO_MAX,
         ),
         clip(
             "audio_clip",
-            "Extract the selected audio to a temporary mono 16 kHz WAV file. Times in seconds.",
+            "Extract selected audio to a temporary mono 16 kHz WAV file. For timing without audio input, use audio_activity. Times in seconds.",
             AUDIO_MAX,
         ),
         json!({
             "name":"video_frame",
-            "description":"Extract PNGs at time or times (seconds) in request order. Each path is followed by its image if it fits the shared 45 MiB inline budget. Requires ffmpeg.",
-            "inputSchema":{"type":"object","oneOf":[{"required":["time"]},{"required":["times"]}],"properties":{"times":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"number","minimum":0}},"time":{"type":"number","minimum":0},"subtitles":subtitles},"additionalProperties":false}
+            "description":"Request a still at time or up to 12 PNGs at times (seconds) in request order. Use tiled for an overview or when you can read images but not video. For timing prefer video_clip if supported. Images inline up to 45 MiB total. Requires ffmpeg.",
+            "inputSchema":{"type":"object","oneOf":[{"required":["time"]},{"required":["times"]}],"properties":{"times":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"number","minimum":0}},"time":{"type":"number","minimum":0},"subtitles":subtitles,"tiled":tiled},"additionalProperties":false}
         }),
         json!({
             "name":"video_stream",
@@ -94,11 +96,13 @@ struct Range {
 struct Frame {
     time: Option<f64>,
     times: Option<Vec<f64>>,
+    #[serde(default)]
+    tiled: bool,
 }
 
 impl Frame {
-    fn parse(args: Value, duration: f64) -> Result<Vec<f64>> {
-        let Self { time, times } = serde_json::from_value(args)?;
+    fn parse(args: Value, duration: f64) -> Result<(Vec<f64>, bool)> {
+        let Self { time, times, tiled } = serde_json::from_value(args)?;
         let times = match (time, times) {
             (Some(at), None) => vec![at],
             (None, Some(times)) => times,
@@ -108,7 +112,7 @@ impl Frame {
             (1..=12).contains(&times.len()) && times.iter().all(|t| (0.0..duration).contains(t)),
             "Expected 1 to 12 timestamps within media"
         );
-        Ok(times)
+        Ok((times, tiled))
     }
 }
 
@@ -123,8 +127,14 @@ struct Clip {
     fps: Option<f64>,
     quality: Option<u8>,
     audio: Option<bool>,
+    #[serde(default)]
+    tiled: bool,
 }
 impl Clip {
+    fn tile_stride(&self) -> u32 {
+        self.fps.unwrap_or(24.).round() as u32
+    }
+
     fn filter(&self) -> Result<String> {
         let width = self.width.unwrap_or(640);
         let height = self.height.unwrap_or(360);
@@ -168,6 +178,7 @@ pub fn capture_subtitles(
     }
     let ranges = if name == "video_frame" {
         Frame::parse(args.clone(), media.duration)?
+            .0
             .into_iter()
             .map(|t| (t, None))
             .collect()
@@ -236,9 +247,20 @@ impl Source {
         if name == "video_frame" {
             let video = self.video.context("No video loaded")?;
             let mut budget = 45 * 1024 * 1024;
-            for start in Frame::parse(args, self.duration)? {
+            let (times, tiled) = Frame::parse(args, self.duration)?;
+            if tiled {
                 let output = files.create(".png")?;
-                self.render(video, start, None, &output, deadline)?;
+                let tiles = tempfile::tempfile()?;
+                for &start in &times {
+                    self.render(video, start, None, &output, Some(&tiles), deadline)?;
+                }
+                let (info, inline) = self.sheet(tiles, &output, video, &times)?;
+                keep(output, info, Some(inline))?;
+                return Ok(json!({"content":content}));
+            }
+            for start in times {
+                let output = files.create(".png")?;
+                self.render(video, start, None, &output, None, deadline)?;
                 let size = output.metadata()?.len();
                 ensure!(size > 0, "No frame at this time");
                 let inline = if size <= budget {
@@ -279,7 +301,8 @@ impl Source {
                     && clip.fps.is_none()
                     && clip.width.is_none()
                     && clip.height.is_none()
-                    && clip.quality.is_none()),
+                    && clip.quality.is_none()
+                    && !clip.tiled),
             "Options require video_clip"
         );
         clip.duration = clip.duration.min(self.duration - start);
@@ -310,12 +333,21 @@ impl Source {
                     return super::Reply::Text(info).content(files, client);
                 }
                 let output = files.create(".mp4")?;
-                self.render(video, start, Some(&clip), &output, deadline)?;
+                let tiles = clip.tiled.then(tempfile::tempfile).transpose()?;
+                self.render(video, start, Some(&clip), &output, tiles.as_ref(), deadline)?;
                 let audio = self.audio.filter(|_| clip.audio.unwrap_or(true));
                 info["audio_track"] = json!(audio);
                 info["has_audio"] = json!(audio.is_some());
                 info["subtitles"] = json!(self.subtitles.is_some());
                 keep(output, info, None)?;
+                if let Some(tiles) = tiles {
+                    let output = files.create(".png")?;
+                    let count = tiles.metadata()?.len() as usize / TILE_BYTES;
+                    let step = f64::from(clip.tile_stride()) / clip.fps.unwrap_or(24.);
+                    let times: Vec<_> = (0..count).map(|i| start + i as f64 * step).collect();
+                    let (info, inline) = self.sheet(tiles, &output, video, &times)?;
+                    keep(output, info, Some(inline))?;
+                }
             }
             _ => bail!("Unknown media tool"),
         }
@@ -471,13 +503,57 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
     bytes
 }
 
+const TILE_WIDTH: usize = 320;
+const TILE_HEIGHT: usize = 180;
+const TILE_BYTES: usize = TILE_WIDTH * TILE_HEIGHT * 3;
+
 impl Source {
+    fn sheet(
+        &self,
+        mut tiles: File,
+        output: &Path,
+        video: usize,
+        times: &[f64],
+    ) -> Result<(Value, Value)> {
+        let count = times.len();
+        ensure!(
+            count > 0 && tiles.metadata()?.len() == (count * TILE_BYTES) as u64,
+            "Missing preview frames"
+        );
+        let columns = (count as f64).sqrt().ceil() as usize;
+        let rows = count.div_ceil(columns);
+        let width = columns * TILE_WIDTH;
+        let height = rows * TILE_HEIGHT;
+        let mut pixels = vec![0; width * height * 3];
+        tiles.rewind()?;
+        for i in 0..count {
+            let x = i % columns * TILE_WIDTH;
+            let y = i / columns * TILE_HEIGHT;
+            for row in y..y + TILE_HEIGHT {
+                let start = (row * width + x) * 3;
+                tiles.read_exact(&mut pixels[start..start + TILE_WIDTH * 3])?;
+            }
+        }
+        image::save_buffer(
+            output,
+            &pixels,
+            width as u32,
+            height as u32,
+            image::ColorType::Rgb8,
+        )?;
+        let info = json!({"tiled":true,"columns":columns,"rows":rows,"times":times,
+            "video_track":video,"subtitles":self.subtitles.is_some(),"inline":true});
+        let inline = json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(std::fs::read(output)?)});
+        Ok((info, inline))
+    }
+
     fn render(
         &self,
         video: usize,
         start: f64,
         clip: Option<&Clip>,
         output: &Path,
+        tiles: Option<&File>,
         deadline: Instant,
     ) -> Result<()> {
         let mut command = Command::new("ffmpeg");
@@ -540,16 +616,37 @@ impl Source {
                 "-i",
             ])
             .arg(std::path::absolute(&self.path)?)
-            .args([
+            .args(["-map_metadata", "-1", "-map_chapters", "-1"]);
+        let scale = format!(
+            "scale={TILE_WIDTH}:{TILE_HEIGHT}:force_original_aspect_ratio=decrease,pad={TILE_WIDTH}:{TILE_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+        );
+        if let Some(tiles) = tiles {
+            command.stdout(tiles.try_clone()?);
+        }
+        if let (Some(clip), Some(_)) = (clip, tiles) {
+            // Share decoding and subtitle rendering with the MP4. Only scale sampled frames.
+            let graph = format!(
+                "[0:{video}]{},split[main][sample];[sample]trim=duration={},select='not(mod(n,{}))',{scale}[tiles]",
+                filters.join(","),
+                clip.duration,
+                clip.tile_stride()
+            );
+            command.args([
+                "-filter_complex_threads",
+                "2",
+                "-filter_complex",
+                &graph,
                 "-map",
-                &format!("0:{video}"),
-                "-map_metadata",
-                "-1",
-                "-map_chapters",
-                "-1",
+                "[main]",
             ]);
-        if !filters.is_empty() {
-            command.args(["-vf", &filters.join(",")]);
+        } else {
+            command.args(["-map", &format!("0:{video}")]);
+            if tiles.is_some() {
+                filters.push(scale);
+            }
+            if !filters.is_empty() {
+                command.args(["-vf", &filters.join(",")]);
+            }
         }
         if let Some(clip) = clip {
             command.args(["-t", &clip.duration.to_string()]);
@@ -577,13 +674,33 @@ impl Source {
                 "-movflags",
                 "+faststart",
             ]);
+            command.args(["-threads", "2"]).arg(output);
+            if tiles.is_some() {
+                command.args(["-map", "[tiles]"]);
+            }
         } else {
-            command.args(["-frames:v", "1", "-c:v", "png", "-update", "1"]);
+            command.args(["-frames:v", "1"]);
+            if tiles.is_none() {
+                command
+                    .args(["-c:v", "png", "-update", "1", "-threads", "2"])
+                    .arg(output);
+            }
         }
-        command
-            .args(["-threads", "2"])
-            .arg(output)
-            .stdout(Stdio::null());
+        if tiles.is_some() {
+            command.args([
+                "-fps_mode",
+                "passthrough",
+                "-pix_fmt",
+                "rgb24",
+                "-threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]);
+        } else {
+            command.stdout(Stdio::null());
+        }
         run_ffmpeg(command, deadline)?;
         if clip.is_some() {
             ensure!(

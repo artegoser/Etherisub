@@ -208,6 +208,7 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert schemas["video_clip"]["properties"]["duration"]["maximum"] >= 15
     for name in ("video_clip", "video_frame"):
         assert schemas[name]["properties"]["subtitles"]["default"] is False
+        assert schemas[name]["properties"]["tiled"]["default"] is False
     state = project()
     assert state["total"] == 2
     assert set(state["capabilities"]) == schemas.keys()
@@ -481,6 +482,39 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert changed(*rendered_clips, 2.5) < 100
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", rendered_clips[1],
                     "-map", "0:v", "-map", "0:a", "-f", "null", "-"], check=True)
+    for name, args, times in [
+        ("video_frame", dict(times=[4.5, 3, 4.5]), [4.5, 3, 4.5]),
+        ("video_clip", dict(start=3.5, duration=3), [3.5, 4.5, 5.5]),
+    ]:
+        assert tool(name, **args, tiled="false")["isError"]
+        sheets = []
+        for enabled in (False, True):
+            blocks = tool(name, **args, tiled=True, subtitles=enabled)["content"]
+            if name == "video_clip":
+                movie = rendered(blocks, ".mp4")
+                assert streams(movie) == streams(clip)
+                blocks = blocks[1:]
+            assert len(blocks) == 2
+            info = json.loads(blocks[0]["text"])
+            assert info["times"] == times and info["rows"] == info["columns"] == 2
+            assert info["tiled"] and info["subtitles"] is enabled
+            sheet = rendered(blocks, ".png")
+            assert sheet.read_bytes() == base64.b64decode(blocks[1]["data"])
+            rgb = pixels(sheet, 0, "0:v")
+            assert len(rgb) == 640 * 360 * 3
+
+            def tile(i):
+                offset = 3 * (i // 2 * 180 * 640 + i % 2 * 320)
+                return b"".join(rgb[x:x + 960] for x in range(offset, offset + 180 * 1920, 1920))
+
+            assert not any(tile(3))
+            if name == "video_frame":
+                assert tile(0) == tile(2) == pixels(burned if enabled else raw, 0, "0:v")
+                assert tile(1) == expected
+            sheets.append([tile(i) for i in range(3)])
+        if name == "video_clip":
+            assert [a != b for a, b in zip(*sheets)] == [False, True, False]
+    print("Tiled frame order, clip audio, sampling and unsaved subtitles passed", flush=True)
     assert not list(clip.parent.rglob("*.ass"))
     invoke("undo", revision=project()["revision"])
     assert not project()["dirty"]

@@ -54,7 +54,15 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
-const INSTRUCTIONS: &str = "Work in the background by default. Inspect and edit the requested content without moving the user's playhead, changing playback, selection, zoom, scroll, tabs or panels. Use get_context, video_frame, video_clip, audio_clip or render_preview to check your work. Use editor controls and screenshots only when the user explicitly requests that interaction. Apply only the requested action. Manage projects, change media or tracks, save, undo, redo or restore a checkpoint only when requested. Preserve unsaved work and never discard or overwrite it without explicit permission.";
+const INSTRUCTIONS: &str = concat!(
+    "Work in the background by default. Inspect and edit the requested content without moving the user's playhead, changing playback, selection, zoom, scroll, tabs or panels. ",
+    "For scene timing and dialogue, if you can read video, open the video_clip MP4 directly with synchronized audio when supported. ",
+    "For stills or when video input is unavailable, use video_frame with optional tiled previews if you can read images. ",
+    "Use audio_clip for separate listening if supported. For text-only review, use get_context, audio_activity and detect_scene_changes. ",
+    "Use render_preview to check layout. State any limitations that affect your conclusions. ",
+    "Use editor controls and screenshots only when the user explicitly requests that interaction. Apply only the requested action. ",
+    "Manage projects, change media or tracks, save, undo, redo or restore a checkpoint only when requested. Preserve unsaved work and never discard or overwrite it without explicit permission.",
+);
 
 pub fn tools() -> Vec<Value> {
     let revision =
