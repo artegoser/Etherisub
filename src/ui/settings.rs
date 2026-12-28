@@ -11,10 +11,12 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::{Disableable, Root, Sizable};
 use serde::{Deserialize, Serialize};
 
+use super::mcp::Session;
 use super::scrolling::{ScrollThumb, WheelScroll};
 use super::theme::{Appearance, Palette, Radii, ThemeStyle, palette, radii};
 use super::window_chrome::{client_frame, client_title_bar, round_surface, window_corners};
 use super::{APP_ID, Editor, button_label, icon};
+use crate::mcp::agents::Agent;
 use custom_theme::ThemeDraft;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -228,6 +230,9 @@ impl Editor {
                     focus,
                     error: None,
                     saving: false,
+                    agents: Agent::installed(),
+                    adding: None,
+                    feedback: None,
                     draft: None,
                     scroll: ScrollHandle::new(),
                     scroll_thumb: ScrollThumb::default(),
@@ -246,6 +251,9 @@ struct SettingsView {
     focus: FocusHandle,
     error: Option<String>,
     saving: bool,
+    agents: Vec<Agent>,
+    adding: Option<usize>,
+    feedback: Option<(String, bool)>,
     draft: Option<ThemeDraft>,
     scroll: ScrollHandle,
     scroll_thumb: ScrollThumb,
@@ -319,6 +327,88 @@ impl Render for SettingsView {
 }
 
 impl SettingsView {
+    fn agent_options(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        theme_group("Local agents · MCP", p)
+            .border_y_1()
+            .border_color(rgb(p.line))
+            .py(px(12.0))
+            .gap(px(8.0))
+            .child(
+                Checkbox::new("agent-access")
+                    .label("Allow access for this session")
+                    .checked(Session::enabled(cx))
+                    .on_click(cx.listener(|view, enabled, _, cx| {
+                        view.feedback = Session::set(*enabled, cx)
+                            .err()
+                            .map(|e| (format!("Couldn’t change access. {e:#}"), true));
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_color(rgb(p.muted)).child(
+                "Local agents can read video and audio and edit subtitles in the open project.",
+            ))
+            .when(self.agents.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("No supported agents found. Run etherisub mcp for manual setup."),
+                )
+            })
+            .children(self.agents.iter().enumerate().map(|(index, agent)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(agent.name())
+                    .child(
+                        Button::new(("add-agent", index))
+                            .small()
+                            .outline()
+                            .disabled(self.adding.is_some())
+                            .child(button_label(
+                                if self.adding == Some(index) {
+                                    "Adding…"
+                                } else {
+                                    "Add MCP"
+                                },
+                                p.text,
+                            ))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.add_agent(index, window, cx)
+                            })),
+                    )
+            }))
+            .children(self.feedback.as_ref().map(|(text, failed)| {
+                div()
+                    .text_color(rgb(if *failed { p.danger } else { p.text }))
+                    .child(text.clone())
+            }))
+    }
+
+    fn add_agent(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let agent = self.agents[index].clone();
+        let name = agent.name();
+        self.adding = Some(index);
+        self.feedback = None;
+        let task = cx.background_spawn(async move { agent.register() });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.adding = None;
+                view.feedback = Some(match result {
+                    Ok(()) => (
+                        format!("Added to {name}. Restart the agent to load Etherisub."),
+                        false,
+                    ),
+                    Err(error) => (format!("Couldn’t add to {name}. {error:#}"), true),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn theme_list(&self, p: Palette, corner: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = cx.global::<Settings>().clone();
         let is_custom = matches!(settings.theme, ThemeSelection::Custom { .. });
@@ -349,6 +439,7 @@ impl SettingsView {
                         view.commit_settings(settings, false, window, cx);
                     })),
             )
+            .child(self.agent_options(p, cx))
             .child(
                 div()
                     .flex()

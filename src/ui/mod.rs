@@ -18,6 +18,7 @@ mod inspector_font;
 mod key_tools;
 mod keyframes;
 mod layers;
+mod mcp;
 mod media_workflows;
 mod number_input;
 mod pane_cursor;
@@ -407,6 +408,7 @@ impl Editor {
             editor.open_recent_project(window, cx);
         }
         editor.start_recovery_timer(cx);
+        editor.watch_mcp(window, cx);
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |editor, cx| editor.close_with_recovery(window, cx))
