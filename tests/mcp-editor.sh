@@ -35,6 +35,7 @@ for _ in {1..100}; do
     [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
     sleep 0.1
 done
+gdbus wait --session --timeout 10 org.gnome.Mutter.RemoteDesktop
 python3 - <<'PY'
 import atexit
 import array

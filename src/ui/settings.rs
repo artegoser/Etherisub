@@ -16,7 +16,7 @@ use super::scrolling::{ScrollThumb, WheelScroll};
 use super::theme::{Appearance, Palette, Radii, ThemeStyle, palette, radii};
 use super::window_chrome::{client_frame, client_title_bar, round_surface, window_corners};
 use super::{APP_ID, Editor, button_label, icon};
-use crate::mcp::agents::Agent;
+use crate::mcp::agents::{Agent, Registration};
 use custom_theme::ThemeDraft;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -234,8 +234,14 @@ impl Editor {
                     focus,
                     error: None,
                     saving: false,
-                    agents: Agent::installed(),
-                    adding: None,
+                    agents: Agent::installed()
+                        .into_iter()
+                        .map(|agent| {
+                            let status = agent.registration();
+                            (agent, status)
+                        })
+                        .collect(),
+                    registering: None,
                     feedback: None,
                     draft: None,
                     scroll: ScrollHandle::new(),
@@ -255,8 +261,8 @@ struct SettingsView {
     focus: FocusHandle,
     error: Option<String>,
     saving: bool,
-    agents: Vec<Agent>,
-    adding: Option<usize>,
+    agents: Vec<(Agent, Registration)>,
+    registering: Option<usize>,
     feedback: Option<(String, bool)>,
     draft: Option<ThemeDraft>,
     scroll: ScrollHandle,
@@ -378,30 +384,41 @@ impl SettingsView {
                         .child("No supported agents found. Run etherisub mcp for manual setup."),
                 )
             })
-            .children(self.agents.iter().enumerate().map(|(index, agent)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(agent.name())
-                    .child(
-                        Button::new(("add-agent", index))
-                            .small()
-                            .outline()
-                            .disabled(self.adding.is_some())
-                            .child(button_label(
-                                if self.adding == Some(index) {
-                                    "Adding…"
-                                } else {
-                                    "Add MCP"
-                                },
-                                p.text,
-                            ))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.add_agent(index, window, cx)
-                            })),
-                    )
-            }))
+            .children(
+                self.agents
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (agent, status))| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(agent.name())
+                            .child(
+                                Button::new(("add-agent", index))
+                                    .small()
+                                    .outline()
+                                    .disabled(
+                                        self.registering.is_some()
+                                            || *status == Registration::Current,
+                                    )
+                                    .child(button_label(
+                                        match (status, self.registering == Some(index)) {
+                                            (Registration::Add, false) => "Add MCP",
+                                            (Registration::Add, true) => "Adding…",
+                                            (Registration::Update(_), false) => "Update MCP",
+                                            (Registration::Update(_), true) => "Updating…",
+                                            (Registration::Current, _) => "Up to date",
+                                            (Registration::Unavailable, _) => "Check MCP",
+                                        },
+                                        p.text,
+                                    ))
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.register_agent(index, window, cx)
+                                    })),
+                            )
+                    }),
+            )
             .children(self.feedback.as_ref().map(|(text, failed)| {
                 div()
                     .text_color(rgb(if *failed { p.danger } else { p.text }))
@@ -409,22 +426,30 @@ impl SettingsView {
             }))
     }
 
-    fn add_agent(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        let agent = self.agents[index].clone();
+    fn register_agent(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let (agent, status) = self.agents[index].clone();
+        let updating = matches!(status, Registration::Update(_));
         let name = agent.name();
-        self.adding = Some(index);
+        self.registering = Some(index);
         self.feedback = None;
-        let task = cx.background_spawn(async move { agent.register() });
+        let task = cx.background_spawn(async move {
+            let result = agent.register(&status);
+            (agent.registration(), result)
+        });
         cx.spawn_in(window, async move |view, cx| {
-            let result = task.await;
+            let (status, result) = task.await;
             let _ = view.update(cx, |view, cx| {
-                view.adding = None;
+                view.agents[index].1 = status;
+                view.registering = None;
                 view.feedback = Some(match result {
+                    Ok(()) if updating => {
+                        (format!("Path updated. Restart {name} to apply."), false)
+                    }
                     Ok(()) => (
                         format!("Added to {name}. Restart the agent to load Etherisub."),
                         false,
                     ),
-                    Err(error) => (format!("Couldn’t add to {name}. {error:#}"), true),
+                    Err(error) => (format!("{name} MCP. {error:#}"), true),
                 });
                 cx.notify();
             });
