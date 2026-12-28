@@ -15,9 +15,15 @@ use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
 pub(super) const HEIGHT: f32 = 90.0;
 
 #[derive(Clone, Copy)]
-struct BoundaryDrag {
+enum DragMode {
+    Edge { left: bool },
+    Move { grab: f64, duration: f64 },
+}
+
+#[derive(Clone, Copy)]
+struct AudioDrag {
     id: u64,
-    left: bool,
+    mode: DragMode,
     origin: Pixels,
     changed: bool,
 }
@@ -65,7 +71,7 @@ fn boundary_at(axis: Axis, cue: &Cue, x: Pixels) -> Option<bool> {
 pub(super) struct AudioTimeline {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     cache: Rc<RefCell<Option<SpectrumTexture>>>,
-    drag: Option<BoundaryDrag>,
+    drag: Option<AudioDrag>,
     show_spectrum: bool,
     renderer: Rc<RefCell<super::waveform::Renderer>>,
 }
@@ -463,16 +469,40 @@ impl Editor {
         }
         let signal = signal_bounds(axis);
         if signal.contains(&event.position) {
-            if event.modifiers.control || event.modifiers.platform {
+            if event.modifiers.shift {
                 self.begin_cue_range(event, axis, RangePane::Audio, window, cx);
+                return;
+            }
+            if event.modifiers.control || event.modifiers.platform {
+                match audio_hit(&self.document.project, axis, click, self.selected) {
+                    AudioHit::Cue(id) => {
+                        self.view_transition = None;
+                        self.select(id, false, window, cx);
+                        if let Some(cue) = self.cue() {
+                            self.audio_timeline.drag = Some(AudioDrag {
+                                id,
+                                mode: DragMode::Move {
+                                    grab: click - cue.start,
+                                    duration: cue.end - cue.start,
+                                },
+                                origin: event.position.x,
+                                changed: false,
+                            });
+                        }
+                    }
+                    AudioHit::Empty => {
+                        self.begin_cue_range(event, axis, RangePane::Audio, window, cx)
+                    }
+                    AudioHit::Compact => {}
+                }
                 return;
             }
             if let Some(cue) = self.cue()
                 && let Some(left) = boundary_at(axis, cue, event.position.x)
             {
-                self.audio_timeline.drag = Some(BoundaryDrag {
+                self.audio_timeline.drag = Some(AudioDrag {
                     id: cue.id,
-                    left,
+                    mode: DragMode::Edge { left },
                     origin: event.position.x,
                     changed: false,
                 });
@@ -541,19 +571,36 @@ impl Editor {
             return;
         }
         let axis = self.audio_timeline.axis(self.view);
-        let at = self
-            .document
-            .project
-            .snap(axis.time(event.position.x.clamp(axis.start_x(), axis.end_x())));
-        let BoundaryDrag {
+        let pointer = axis.time(event.position.x.clamp(axis.start_x(), axis.end_x()));
+        let AudioDrag {
             id,
-            left,
             origin,
             changed,
+            mode,
         } = drag;
         if !changed && (event.position.x - origin).abs() < px(4.0) {
             return;
         }
+        let left = match mode {
+            DragMode::Edge { left } => left,
+            DragMode::Move { grab, duration } => {
+                let start = self.document.project.snap((pointer - grab).max(0.0));
+                if let Some(layer) = self.document.project.cue(id).map(|cue| cue.layer)
+                    && let Ok(true) =
+                        self.document
+                            .project
+                            .place_cue(id, layer, start, start + duration)
+                {
+                    self.audio_timeline.drag = Some(AudioDrag {
+                        changed: true,
+                        ..drag
+                    });
+                    self.note_change(cx);
+                }
+                return;
+            }
+        };
+        let at = self.document.project.snap(pointer);
         if let Some(index) = self.document.project.index(id) {
             let cue = &self.document.project.cues[index];
             let time = if self.document.project.frames.starts().is_empty() {
@@ -580,11 +627,9 @@ impl Editor {
             let edge = if left { &mut cue.start } else { &mut cue.end };
             if *edge != time {
                 *edge = time;
-                self.audio_timeline.drag = Some(BoundaryDrag {
-                    id,
-                    left,
-                    origin,
+                self.audio_timeline.drag = Some(AudioDrag {
                     changed: true,
+                    ..drag
                 });
                 self.note_change(cx);
             }
@@ -592,7 +637,7 @@ impl Editor {
     }
 
     pub(super) fn finish_audio_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(BoundaryDrag {
+        if let Some(AudioDrag {
             id, changed: false, ..
         }) = self.audio_timeline.drag.take()
         {

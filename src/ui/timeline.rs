@@ -423,6 +423,7 @@ pub(super) struct CueRangeDrag {
     start: f64,
     end: f64,
     layer: i32,
+    create_on_click: bool,
     jump_to: Option<(u64, Instant)>,
 }
 
@@ -856,6 +857,7 @@ impl Editor {
             origin,
             start,
             end: start,
+            create_on_click: pane == RangePane::Audio && event.modifiers.shift,
             jump_to,
         });
         cx.stop_propagation();
@@ -882,6 +884,9 @@ impl Editor {
         if let Some(mut range) = self.cue_range.take() {
             let now = Instant::now();
             range.update(x, &self.document.project, now);
+            if range.create_on_click && range.start == range.end {
+                range.end = range.start + 2.0;
+            }
             if range.start != range.end {
                 let id = self.add_empty_cue(
                     range.start.min(range.end),
