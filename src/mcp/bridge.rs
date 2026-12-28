@@ -4,7 +4,7 @@ use std::{
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::PathBuf,
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::files::Files;
@@ -47,21 +47,29 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
     let endpoint: Endpoint = serde_json::from_slice(
         &fs::read(path()?).context("Open Etherisub and enable MCP in Settings")?,
     )?;
-    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port))
-        .context("Enable MCP in the open editor")?;
-    socket.set_read_timeout(Some(timeout(name) + Duration::from_secs(5)))?;
-    socket.write_all(&endpoint.token)?;
-    serde_json::to_writer(&socket, &(std::process::id(), name, args))?;
-    writeln!(socket)?;
+    let socket = send(&endpoint, name, args, timeout(name))?;
     let limit = if name == "video_frame" { 64 } else { 16 };
     let bytes =
         line(&mut BufReader::new(socket), limit * 1024 * 1024)?.context("Editor disconnected")?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+// The editor serializes calls. Include time spent waiting for a previous
+// client in the listener backlog, before the editor can accept this socket.
+fn send(endpoint: &Endpoint, name: &str, args: Value, wait: Duration) -> Result<TcpStream> {
+    let expires = SystemTime::now() + wait;
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port))
+        .context("Enable MCP in the open editor")?;
+    socket.set_read_timeout(Some(wait + Duration::from_secs(5)))?;
+    socket.write_all(&endpoint.token)?;
+    serde_json::to_writer(&socket, &(std::process::id(), name, args, expires))?;
+    writeln!(socket)?;
+    Ok(socket)
+}
+
 pub struct Request {
     pub name: String,
-    pub deadline: std::time::Instant,
+    pub deadline: Instant,
     pub args: Value,
     pub reply: mpsc::Sender<Result<super::Reply>>,
 }
@@ -132,15 +140,28 @@ fn handle(
     socket.read_exact(&mut provided)?;
     ensure!(provided == *token, "Access denied");
     let bytes = line(&mut BufReader::new(&socket), 1024 * 1024)?.context("Missing tool call")?;
-    let (client, name, args): (u32, String, Value) = serde_json::from_slice(&bytes)?;
+    let (client, name, args, expires): (u32, String, Value, SystemTime) =
+        serde_json::from_slice(&bytes)?;
     if name == "disconnect" {
         files.disconnect(client);
         writeln!(socket, "null")?;
         return Ok(());
     }
+    let now = Instant::now();
+    let wait = expires
+        .duration_since(SystemTime::now())
+        .unwrap_or_default()
+        .min(timeout(&name));
+    if wait.is_zero() {
+        serde_json::to_writer(
+            &socket,
+            &super::failure("Request expired before dispatch".into()),
+        )?;
+        writeln!(socket)?;
+        return Ok(());
+    }
+    let deadline = now + wait;
     let (reply, result) = mpsc::channel();
-    let wait = timeout(&name);
-    let deadline = std::time::Instant::now() + wait;
     sender
         .send_blocking(Request {
             name,
@@ -157,4 +178,70 @@ fn handle(
     serde_json::to_writer(&socket, &value)?;
     writeln!(socket)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io;
+
+    #[test]
+    fn edit_expiring_behind_another_clients_preview_is_never_dispatched() -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = Endpoint {
+            port: listener.local_addr()?.port(),
+            token: [7; 32],
+        };
+        let (_dir, files) = Files::start()?;
+        let (sender, receiver) = async_channel::bounded(1);
+        let token = endpoint.token;
+        let worker = std::thread::spawn(move || -> Result<()> {
+            for _ in 0..2 {
+                handle(listener.accept()?.0, &token, &sender, &files)?;
+            }
+            Ok(())
+        });
+        let preview = send(
+            &endpoint,
+            "sync_subtitles",
+            json!({"revision":"r"}),
+            Duration::from_secs(5),
+        )?;
+        let request = receiver.recv_blocking()?;
+        assert_eq!(request.name, "sync_subtitles");
+        let mut edit = send(
+            &endpoint,
+            "edit_subtitles",
+            json!({"revision":"r","operations":[{"op":"add","start":1,"end":2,"text":"Late"}]}),
+            Duration::from_millis(20),
+        )?;
+        edit.set_read_timeout(Some(Duration::from_millis(50)))?;
+        let error = edit.read(&mut [0]).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
+        edit.set_read_timeout(Some(Duration::from_secs(5)))?;
+        request
+            .reply
+            .send(Ok(super::super::Reply::Text(json!({"applied":false}))))
+            .unwrap();
+        assert!(line(&mut BufReader::new(preview), 1024)?.is_some());
+        // The channel closes when the worker has handled both sockets. Any
+        // second message here would be an edit with a still-valid revision.
+        assert!(receiver.recv_blocking().is_err());
+        worker.join().unwrap()?;
+        let reply: Value = serde_json::from_slice(
+            &line(&mut BufReader::new(edit), 1024)?.context("Missing expiry reply")?,
+        )?;
+        assert_eq!(reply["isError"], true);
+        assert!(
+            reply["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("expired")
+        );
+        Ok(())
+    }
 }
