@@ -226,6 +226,7 @@ fn main() -> Result<()> {
                     quality,
                     audio: !no_audio,
                     use_gpu: !cpu,
+                    ..Default::default()
                 },
                 None,
                 |update| {

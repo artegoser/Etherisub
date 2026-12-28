@@ -5,6 +5,7 @@ mod controls;
 pub mod edit;
 mod files;
 pub mod inspect;
+pub mod jobs;
 pub mod media;
 mod projects;
 pub mod screenshot;
@@ -18,6 +19,8 @@ pub use bridge::{Access, Request};
 
 pub enum Reply {
     Text(Value),
+    Job(jobs::Export),
+    JobStatus(u64, bool),
     Screenshot(screenshot::Capture),
     Media(media::Source, String, Value),
     Export(Box<crate::model::Project>, authoring::Export),
@@ -27,6 +30,12 @@ pub enum Reply {
 impl Reply {
     fn content(self, files: &files::Files, client: u32) -> Result<Value> {
         match self {
+            Self::Job(export) => {
+                Self::Text(files.jobs.start(export, files, client)?).content(files, client)
+            }
+            Self::JobStatus(id, cancel) => {
+                Self::Text(files.jobs.status(id, cancel, client)?).content(files, client)
+            }
             Self::Screenshot(capture) => capture.read(files, client),
             Self::Text(value) => Ok(json!({"content":[{"type":"text","text":value.to_string()}]})),
             Self::Media(source, name, args) => source.read(&name, args, files, client),
@@ -112,6 +121,7 @@ pub fn tools() -> Vec<Value> {
     list.extend(inspect::tools());
     list.extend(authoring::tools());
     list.extend(media::tools());
+    list.extend(jobs::tools());
     list
 }
 

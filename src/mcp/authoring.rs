@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const FORMATS: [&str; 8] = ["srt", "ass", "ssa", "vtt", "webvtt", "ttml", "lrc", "eths"];
+pub(super) const FORMATS: [&str; 8] = ["srt", "ass", "ssa", "vtt", "webvtt", "ttml", "lrc", "eths"];
 
 pub fn tools() -> Vec<Value> {
     let revision = json!({"type":"string"});
@@ -52,8 +52,8 @@ pub fn tools() -> Vec<Value> {
         ),
         super::tool(
             "export_subtitles",
-            "Encode current unsaved subtitles to a temporary file. Returns local path and conversion warnings. Read before expiry or disconnect.",
-            json!({"format":{"type":"string","enum":FORMATS}}),
+            "Export current unsaved subtitles. With an absolute path, start a permanent export and poll export_status using job_id. Otherwise return a temporary path and warnings. Read before expiry or disconnect.",
+            json!({"format":{"type":"string","enum":FORMATS},"path":{"type":"string"},"overwrite":{"type":"boolean","default":false}}),
             &["format"],
         ),
     ]

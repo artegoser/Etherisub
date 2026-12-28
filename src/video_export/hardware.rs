@@ -6,6 +6,7 @@ use ffmpeg_next::{self as ff, encoder, ffi as raw, format::Pixel};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Backend {
     Cpu,
+    X264,
     Vaapi,
     VideoToolbox,
     MediaFoundation,
@@ -15,6 +16,7 @@ pub enum Backend {
 impl Backend {
     pub fn label(self) -> &'static str {
         match self {
+            Self::X264 => "CPU · H.264 (x264)",
             Self::Cpu => "CPU · MPEG-4",
             Self::Vaapi => "GPU · H.264 (VA-API)",
             Self::VideoToolbox => "GPU · H.264 (VideoToolbox)",
@@ -26,6 +28,7 @@ impl Backend {
     fn codec_name(self) -> &'static str {
         match self {
             Self::Cpu => "mpeg4",
+            Self::X264 => "libx264",
             Self::Vaapi => "h264_vaapi",
             Self::VideoToolbox => "h264_videotoolbox",
             Self::MediaFoundation => "h264_mf",
@@ -38,7 +41,7 @@ impl Backend {
     }
 
     pub(super) fn input_format(self) -> Pixel {
-        if self == Self::Cpu {
+        if matches!(self, Self::Cpu | Self::X264) {
             Pixel::YUV420P
         } else {
             Pixel::NV12
@@ -88,7 +91,7 @@ pub(super) fn open(
                 options.set("hw_encoding", "1");
             }
         }
-        Backend::Cpu => unreachable!("Software encoding is configured separately"),
+        Backend::Cpu | Backend::X264 => unreachable!("Software encoding is configured separately"),
     }
     encoder
         .open_as_with(codec, options)

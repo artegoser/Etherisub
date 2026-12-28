@@ -21,6 +21,12 @@ const ASS_TIME_STEP: f64 = 0.01;
 
 #[derive(Clone, Copy)]
 pub struct Settings {
+    pub width: Option<u32>,
+    pub fps: Option<u32>,
+    pub video_track: Option<usize>,
+    pub audio_track: Option<usize>,
+    pub h264: bool,
+    pub subtitles: bool,
     pub height: Option<u32>,
     pub quality: u8,
     pub audio: bool,
@@ -30,6 +36,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            width: None,
+            fps: None,
+            video_track: None,
+            audio_track: None,
+            h264: false,
+            subtitles: true,
             height: None,
             quality: 4,
             audio: true,
@@ -92,7 +104,14 @@ pub fn render(
         (1..=20).contains(&settings.quality),
         "Quality must be between 1 and 20"
     );
-    ensure!(!project.cues.is_empty(), "Add subtitles before rendering");
+    ensure!(
+        !settings.subtitles || !project.cues.is_empty(),
+        "Add subtitles before rendering"
+    );
+    ensure!(
+        settings.fps.is_none_or(|v| (1..=120).contains(&v)),
+        "Invalid output FPS"
+    );
     let source = source.canonicalize()?;
     let parent = destination
         .parent()
@@ -138,12 +157,19 @@ pub fn render(
         }
     }
     check_cancel(cancel)?;
-    let software = Backend::Cpu.codec().context("MPEG-4 encoder unavailable")?;
+    let cpu = if settings.h264 {
+        Backend::X264
+    } else {
+        Backend::Cpu
+    };
+    let software = cpu
+        .codec()
+        .with_context(|| format!("{} encoder unavailable", cpu.label()))?;
     render_once(
         project,
         &source,
         &destination,
-        (Backend::Cpu, software),
+        (cpu, software),
         settings,
         cancel,
         &mut update,
@@ -181,9 +207,18 @@ fn render_once(
         .tempfile_in(parent)?;
     let mut input = format::input(source)?;
     let mut output = format::output_as(temp.path(), muxer)?;
-    let source_video = crate::media::video_stream(&input).context("The source has no video")?;
-    let project =
+    let source_video = match settings.video_track {
+        Some(index) => input
+            .stream(index)
+            .filter(|s| s.parameters().medium() == ff::media::Type::Video),
+        None => crate::media::video_stream(&input),
+    }
+    .context("Missing source video stream")?;
+    let mut project =
         crate::formats::for_video_canvas(project, crate::media::video_size(&source_video));
+    if !settings.subtitles {
+        project.to_mut().cues.clear();
+    }
     let video_id = source_video.index();
     let input_origin = origin(&input);
     let duration = input.duration().max(0) as f64 / 1_000_000.0;
@@ -200,14 +235,20 @@ fn render_once(
     update(Update::Encoder(pipeline.backend));
     let mut copied = vec![None; input.nb_streams() as usize];
     if settings.audio {
-        for stream in input
-            .streams()
-            .filter(|stream| stream.parameters().medium() == ff::media::Type::Audio)
-        {
+        for stream in input.streams().filter(|stream| {
+            stream.parameters().medium() == ff::media::Type::Audio
+                && settings
+                    .audio_track
+                    .is_none_or(|index| index == stream.index())
+        }) {
             let index = copy_stream(&mut output, &stream, stream.parameters())?;
             copied[stream.index()] = Some((index, stream.time_base()));
         }
     }
+    ensure!(
+        !settings.audio || settings.audio_track.is_none() || copied.iter().any(Option::is_some),
+        "Missing audio stream"
+    );
     copy_metadata(&input, &mut output)?;
     let mut mux_options = ff::Dictionary::new();
     if muxer == "mp4" {
@@ -228,7 +269,7 @@ fn render_once(
                 .decoder
                 .send_packet(&packet)
                 .context("Decode source video")?;
-            let time = pipeline.drain(&project, &mut output)?;
+            let time = pipeline.drain(&project, &mut output, cancel)?;
             if duration > 0.0 && last_progress.elapsed() >= Duration::from_millis(180) {
                 update(Update::Progress((time / duration).clamp(0.0, 0.99)));
                 last_progress = Instant::now();
@@ -246,7 +287,7 @@ fn render_once(
         }
     }
     pipeline.decoder.send_eof()?;
-    pipeline.drain(&project, &mut output)?;
+    pipeline.drain(&project, &mut output, cancel)?;
     ensure!(
         pipeline.last_pts.is_some(),
         "The source video had no decodable frames"
@@ -279,6 +320,9 @@ struct Pipeline {
     height: u32,
     quality: usize,
     step: i64,
+    output_fps: Option<u32>,
+    output_frame: u64,
+    pending: Option<(frame::Video, i64)>,
     last_pts: Option<i64>,
     frames: pixels::Frames,
 }
@@ -350,9 +394,22 @@ impl Pipeline {
         decoder.set_threading(threading);
         let decoder = decoder.decoder().video()?;
         let input_height = decoder.height().max(1);
-        let height = settings.height.unwrap_or(input_height).clamp(2, 4320) & !1;
-        let width = ((f64::from(decoder.width()) * f64::from(height) / f64::from(input_height))
-            .round() as u32)
+        let height = settings
+            .height
+            .unwrap_or_else(|| {
+                settings.width.map_or(input_height, |w| {
+                    (f64::from(input_height) * f64::from(w) / f64::from(decoder.width().max(1)))
+                        .round() as u32
+                })
+            })
+            .clamp(2, 4320)
+            & !1;
+        let width = settings
+            .width
+            .unwrap_or_else(|| {
+                (f64::from(decoder.width()) * f64::from(height) / f64::from(input_height)).round()
+                    as u32
+            })
             .clamp(2, 7680)
             & !1;
         let mut encoder = codec::context::Context::new_with_codec(codec)
@@ -369,7 +426,10 @@ impl Pipeline {
         );
         encoder.set_aspect_ratio(decoder.aspect_ratio());
         encoder.set_time_base(TIME_BASE);
-        let rate = source.avg_frame_rate();
+        let source_rate = source.avg_frame_rate();
+        let rate = settings
+            .fps
+            .map_or(source_rate, |fps| Rational(fps as i32, 1));
         let fps = f64::from(rate);
         let valid_fps = (0.1..=480.0).contains(&fps);
         encoder.set_frame_rate(valid_fps.then_some(rate));
@@ -388,7 +448,16 @@ impl Pipeline {
             codec::Flags::empty()
         };
         let quality = usize::from(settings.quality) * ff::ffi::FF_QP2LAMBDA as usize;
-        let encoder = if backend == Backend::Cpu {
+        let encoder = if backend == Backend::X264 {
+            encoder.set_format(backend.input_format());
+            encoder.set_flags(flags);
+            let mut opts = ff::Dictionary::new();
+            opts.set("preset", "veryfast");
+            opts.set("crf", &(12 + settings.quality * 2).min(51).to_string());
+            encoder
+                .open_as_with(codec, opts)
+                .context("Open H.264 encoder")?
+        } else if backend == Backend::Cpu {
             encoder.set_format(backend.input_format());
             threading.kind = codec::threading::Type::Slice;
             encoder.set_threading(threading);
@@ -421,18 +490,51 @@ impl Pipeline {
             width,
             height,
             quality,
-            step: (1_000.0 / fps).round() as i64,
+            step: if (0.1..=480.).contains(&f64::from(source_rate)) {
+                (1000. / f64::from(source_rate)).round() as i64
+            } else {
+                (1000. / fps).round() as i64
+            },
+            output_fps: settings.fps,
+            output_frame: 0,
+            pending: None,
             last_pts: None,
             frames,
         })
     }
 
-    fn drain(&mut self, project: &Project, output: &mut format::context::Output) -> Result<f64> {
-        let mut decoded = frame::Video::empty();
+    fn drain(
+        &mut self,
+        project: &Project,
+        output: &mut format::context::Output,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<f64> {
         loop {
+            let mut decoded = frame::Video::empty();
             match self.decoder.receive_frame(&mut decoded) {
-                Ok(()) => self.frame(&decoded, project, output)?,
-                Err(ff::Error::Eof) => break,
+                Ok(()) => {
+                    let previous = self.pending.as_ref().map(|(_, pts)| *pts).or(self.last_pts);
+                    let timestamp = decoded.timestamp().map_or_else(
+                        || previous.map_or(0, |t| t + self.step),
+                        |ts| {
+                            (ts.rescale(self.input_base, MICROSECONDS) - self.origin)
+                                .rescale(MICROSECONDS, TIME_BASE)
+                        },
+                    );
+                    let pts = previous.map_or(timestamp.max(0), |last| timestamp.max(last + 1));
+                    if self.output_fps.is_some() {
+                        self.flush_pending(pts, project, output, cancel)?;
+                        self.pending = Some((decoded, pts));
+                    } else {
+                        self.frame(&decoded, pts, project, output)?;
+                    }
+                }
+                Err(ff::Error::Eof) => {
+                    if let Some((_, pts)) = &self.pending {
+                        self.flush_pending(*pts + self.step, project, output, cancel)?;
+                    }
+                    break;
+                }
                 Err(ff::Error::Other { errno }) if errno == ff::error::EAGAIN => break,
                 Err(error) => return Err(error).context("Read decoded frame"),
             }
@@ -440,22 +542,39 @@ impl Pipeline {
         Ok(self.last_pts.unwrap_or(0) as f64 / 1_000.0)
     }
 
+    // Sample the frame covering each output timestamp. Integer frame counts
+    // prevent rounding drift and keep animated subtitles on the output clock.
+    fn flush_pending(
+        &mut self,
+        end: i64,
+        project: &Project,
+        output: &mut format::context::Output,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<()> {
+        if let (Some((source, start)), Some(fps)) = (self.pending.take(), self.output_fps) {
+            if self.last_pts.is_none() {
+                self.output_frame = (start as u64 * u64::from(fps)).div_ceil(1000);
+            }
+            loop {
+                let pts = ((self.output_frame * 1000 + u64::from(fps) / 2) / u64::from(fps)) as i64;
+                if pts >= end {
+                    break;
+                }
+                check_cancel(cancel)?;
+                self.frame(&source, pts, project, output)?;
+                self.output_frame += 1;
+            }
+        }
+        Ok(())
+    }
+
     fn frame(
         &mut self,
         source: &frame::Video,
+        pts: i64,
         project: &Project,
         output: &mut format::context::Output,
     ) -> Result<()> {
-        let timestamp = source.timestamp().map_or_else(
-            || self.last_pts.map_or(0, |pts| pts + self.step),
-            |ts| {
-                (ts.rescale(self.input_base, MICROSECONDS) - self.origin)
-                    .rescale(MICROSECONDS, TIME_BASE)
-            },
-        );
-        let pts = self
-            .last_pts
-            .map_or(timestamp.max(0), |last| timestamp.max(last + 1));
         let time = pts as f64 / 1_000.0;
         let matrix_changed = self
             .renderer
@@ -479,7 +598,7 @@ impl Pipeline {
         frame.set_pts(Some(pts));
         frame.set_kind(ff::picture::Type::None);
         match self.backend {
-            Backend::Cpu => {
+            Backend::Cpu | Backend::X264 => {
                 frame.set_quality(self.quality);
                 self.encoder.send_frame(frame)
             }
@@ -499,7 +618,7 @@ impl Pipeline {
 
     fn encoder_failure(&self, error: anyhow::Error) -> anyhow::Error {
         match self.backend {
-            Backend::Cpu => error,
+            Backend::Cpu | Backend::X264 => error,
             _ => HardwareError(error).into(),
         }
     }

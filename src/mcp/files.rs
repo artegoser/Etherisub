@@ -17,6 +17,7 @@ enum Event {
 }
 
 pub(super) struct Files {
+    pub(super) jobs: super::jobs::Jobs,
     directory: PathBuf,
     events: mpsc::Sender<Event>,
 }
@@ -61,7 +62,11 @@ impl Files {
                     }
                 }
             })?;
-        Ok(Self { directory, events })
+        Ok(Self {
+            directory,
+            events,
+            jobs: Default::default(),
+        })
     }
 
     pub fn create(&self, suffix: &str) -> Result<TempPath> {
@@ -73,12 +78,23 @@ impl Files {
     }
 
     pub fn keep(&self, client: u32, file: TempPath) -> Result<()> {
-        self.events
-            .send(Event::Keep(client, file))
-            .map_err(|_| anyhow::anyhow!("File storage closed"))
+        self.keeper(client)(file)
+    }
+
+    pub fn keeper(
+        &self,
+        client: u32,
+    ) -> impl FnOnce(TempPath) -> Result<()> + Send + 'static + use<> {
+        let events = self.events.clone();
+        move |file| {
+            events
+                .send(Event::Keep(client, file))
+                .map_err(|_| anyhow::anyhow!("File storage closed"))
+        }
     }
 
     pub fn disconnect(&self, client: u32) {
+        self.jobs.disconnect(client);
         let _ = self.events.send(Event::Disconnect(client));
     }
 }

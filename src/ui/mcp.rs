@@ -250,6 +250,24 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
+        if matches!(name, "export_status" | "cancel_export") {
+            let id = args["job_id"].as_u64().context("Missing job_id")?;
+            return Ok(Reply::JobStatus(id, name == "cancel_export"));
+        }
+        if matches!(name, "export_video" | "render_preview" | "export_audio")
+            || name == "export_subtitles" && args.get("path").is_some()
+        {
+            ensure!(
+                name == "export_subtitles" || !self.playback.loading,
+                "Wait for media to load"
+            );
+            return Ok(Reply::Job(crate::mcp::jobs::Export::new(
+                name,
+                args,
+                &self.document.project,
+                self.playback.info.as_ref(),
+            )?));
+        }
         if name == "screenshot" {
             return Ok(Reply::Screenshot(crate::mcp::screenshot::Capture::window(
                 window,
