@@ -202,6 +202,8 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
         "get_subtitles", "seek", "select", "undo", "redo", "save"
     }
     assert schemas["video_clip"]["properties"]["duration"]["maximum"] >= 15
+    for name in ("video_clip", "video_frame"):
+        assert schemas[name]["properties"]["subtitles"]["default"] is False
     state = project()
     assert state["total"] == 2
     assert state["media"]["video_track"] == 1 and state["media"]["audio_track"] == 2
@@ -294,6 +296,41 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
         ["ffmpeg", "-v", "error", "-i", clip, "-t", "1", "-map", "0:a", "-f", "s16le", "-"]))
     assert abs(sum(a < 0 <= b for a, b in zip(samples, samples[1:])) - 550) < 5
     print("Selected MP4 tracks, full PNG and WAV paths verified", flush=True)
+
+    # Cue 3 is empty on disk. A render must use its unsaved text from the editor.
+    invoke("edit_subtitles", revision=project()["revision"],
+           operations=[dict(op="update", id=3, text="UNSAVED SUBTITLE")])
+    assert tool("video_frame", time=4.5, subtitles="false")["isError"]
+    raw = rendered(tool("video_frame", time=4.5, subtitles=False)["content"], ".png")
+    burned = rendered(tool("video_frame", time=4.5, subtitles=True)["content"], ".png")
+    blank = rendered(tool("video_frame", time=3, subtitles=True)["content"], ".png")
+    assert pixels(raw, 0, "0:v") == pixels(temp / "demo.mp4", 4.5, "0:1")
+    assert pixels(blank, 0, "0:v") == expected
+
+    def changed(first, second, at):
+        a = pixels(first, at, "0:v")
+        b = pixels(second, at, "0:v")
+        assert len(a) == len(b) > 0
+        return sum(abs(x - y) > 64 for x, y in zip(a, b))
+
+    assert changed(raw, burned, 0) > 100
+    started = time.monotonic()
+    rendered_clips = []
+    for enabled in (False, True):
+        blocks = tool("video_clip", start=3, duration=3, subtitles=enabled)["content"]
+        rendered_clips.append(rendered(blocks, ".mp4"))
+        assert len(blocks) == 1
+        assert json.loads(blocks[0]["text"])["subtitles"] is enabled
+        print(f"3 second clip, subtitles={enabled}: {time.monotonic()-started:.3f}s", flush=True)
+        started = time.monotonic()
+    assert changed(*rendered_clips, 0.5) == 0
+    assert changed(*rendered_clips, 1.5) > 300
+    assert changed(*rendered_clips, 2.5) < 100
+    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", rendered_clips[1],
+                    "-map", "0:v", "-map", "0:a", "-f", "null", "-"], check=True)
+    assert not list(clip.parent.rglob("*.ass"))
+    invoke("undo", revision=project()["revision"])
+    assert not project()["dirty"]
 
     other = subprocess.Popen([server["command"], *server["args"]], text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)

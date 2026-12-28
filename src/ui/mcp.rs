@@ -162,7 +162,7 @@ impl Editor {
     fn call_mcp(
         &mut self,
         name: &str,
-        args: Value,
+        mut args: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
@@ -185,6 +185,12 @@ impl Editor {
                 duration: info.duration,
                 audio: info.selected_audio,
                 video: info.selected_video,
+                subtitles: crate::mcp::media::capture_subtitles(
+                    &self.document.project,
+                    info,
+                    name,
+                    &mut args,
+                )?,
             };
             return Ok(Reply::Media(source, name.to_owned(), args));
         }
