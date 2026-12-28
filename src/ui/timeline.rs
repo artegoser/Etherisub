@@ -14,7 +14,7 @@ use gpui::{prelude::*, *};
 use crate::model::vector::PathKeyframe;
 use crate::model::{Cue, Project, Property, Track};
 
-use super::drawing::{fill_rect, pixel_line, snap_pixel};
+use super::drawing::{time_fill, time_rule};
 use super::scrolling::THUMB_TARGET;
 use super::theme::Palette;
 use super::{Editor, Tab};
@@ -280,16 +280,13 @@ pub(super) fn paint_cue_overview(
     color: impl Into<Hsla>,
     window: &mut Window,
 ) {
-    let mut path = PathBuilder::fill();
+    let color = color.into();
     for (left, right) in overview_spans(axis, intervals) {
-        path.move_to(point(left, y));
-        path.line_to(point(right, y));
-        path.line_to(point(right, y + height));
-        path.line_to(point(left, y + height));
-        path.close();
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color.into());
+        time_fill(
+            window,
+            Bounds::new(point(left, y), size(right - left, height)),
+            color,
+        );
     }
 }
 
@@ -447,15 +444,15 @@ impl CueRangeDrag {
         if self.start == self.end {
             return;
         }
-        let left = snap_pixel(window, axis.x(self.start.min(self.end)));
-        let right = snap_pixel(window, axis.x(self.start.max(self.end)));
-        fill_rect(
+        let left = axis.x(self.start.min(self.end));
+        let right = axis.x(self.start.max(self.end));
+        time_fill(
             window,
             Bounds::from_corners(point(left, top), point(right, bottom)),
             rgba((p.playhead << 8) | 0x40),
         );
         for x in [left, right] {
-            pixel_line(window, point(x, top), point(x, bottom), p.playhead, 1.0);
+            time_rule(window, x, top, bottom, p.playhead, 1.0);
         }
     }
 }

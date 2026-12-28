@@ -7,7 +7,7 @@ use crate::model::{
     Cue, Keyframe, Property, Track, Value, formatting::Change, vector::AnimatedPath,
 };
 use crate::ui::drawing::{
-    diamond, fill_rect, label, line, offset, pixel_line, selection_fill, text_run,
+    diamond, label, line, offset, pixel_line, selection_fill, text_run, time_fill,
 };
 use crate::ui::theme::{Palette, palette};
 use crate::ui::{Editor, formatting::Address};
@@ -51,6 +51,35 @@ impl Channel {
 
 fn progress(a: f64, b: f64, value: f64) -> Option<f64> {
     ((b - a).abs() > 1e-8).then(|| (value - a) / (b - a))
+}
+
+// Split a device pixel at key times so even a held color covers only its
+// fraction of the column. RGB channels can have independent key times.
+fn swatch_sampler(track: &Track) -> impl Fn(f64, f64) -> [u8; 3] + '_ {
+    let mut times = Vec::with_capacity(track.keys.len());
+    for key in &track.keys {
+        times.push(key.at);
+        times.extend(key.channels.iter().map(|channel| channel.at));
+    }
+    times.sort_unstable_by(f64::total_cmp);
+    times.dedup();
+    move |start, end| {
+        let mut left = start;
+        let mut color = [0.; 3];
+        let first = times.partition_point(|&t| t <= start);
+        for &right in times[first..]
+            .iter()
+            .take_while(|&&t| t < end)
+            .chain([&end])
+        {
+            let sample = track.sample((left + right) * 0.5).rgb();
+            for (sum, channel) in color.iter_mut().zip(sample) {
+                *sum += f64::from(channel) * (right - left);
+            }
+            left = right;
+        }
+        color.map(|sum| (sum / (end - start)).round() as u8)
+    }
 }
 
 use super::{Axis, CURVE_LABEL_HEIGHT, TimelineDrag, selection::KeyId};
@@ -516,20 +545,24 @@ impl<'a> Graph<'a> {
             }
             return;
         }
-        if self.property.is_some_and(Property::is_color) {
-            // Use the track's easing, including holds, for the visible swatch.
-            let mut x = from;
-            while x < to {
-                let t = axis.time(x) - self.cue.start;
-                let color = self.color_track.expect("color track with keys").sample(t);
-                let [r, g, b] = color.rgb();
-                let width = px(2.).min(to - x);
-                fill_rect(
+        if let Some(track) = self.color_track.filter(|_| to > from) {
+            let sample = swatch_sampler(track);
+            let scale = window.scale_factor();
+            let first = (f32::from(from) * scale).floor() as i32;
+            let end = (f32::from(to) * scale).ceil() as i32;
+            for column in first..end {
+                let x = px(column as f32 / scale).max(from);
+                let next = px((column + 1) as f32 / scale).min(to);
+                let [r, g, b] = sample(
+                    axis.time(x) - self.cue.start,
+                    axis.time(next) - self.cue.start,
+                );
+                let width = next - x;
+                time_fill(
                     window,
                     Bounds::new(point(x, axis.y(axis.graph_top() + 2.)), size(width, px(7.))),
                     rgb(u32::from_be_bytes([0, r, g, b])),
                 );
-                x += width;
             }
         }
         let first = self.point(axis, 0);
@@ -571,9 +604,10 @@ impl<'a> Graph<'a> {
                 p.cue_outline(),
                 1.0,
             );
-            fill_rect(
+            selection_fill(
                 window,
                 Bounds::new(offset(at, -3.5, -3.5), size(px(7.0), px(7.0))),
+                px(0.),
                 rgb(p.accent),
             );
         }
@@ -653,6 +687,28 @@ mod tests {
         formatting::FormatChange,
         vector::{Geometry, Mask},
     };
+
+    #[test]
+    fn held_swatch_colors_move_at_fractional_pixel_steps() {
+        let mut cue = Cue::new(1, 0., 2., "ab");
+        let track = cue.track_mut(Property::FillColor);
+        track.set_key(0., Value::Rgb([255., 0., 0.]));
+        track.set_key(1., Value::Rgb([0., 0., 255.]));
+        track.keys[0].curve.hold = true;
+        let sample = super::swatch_sampler(track);
+        for phase in 0..=16 {
+            let fraction = f64::from(phase) / 16.;
+            let left = 1. - fraction / 64.;
+            assert_eq!(
+                sample(left, left + 1. / 64.),
+                [
+                    (fraction * 255.).round() as u8,
+                    0,
+                    ((1. - fraction) * 255.).round() as u8,
+                ]
+            );
+        }
+    }
 
     #[test]
     fn color_channel_keys_follow_values_and_keep_other_channels() {

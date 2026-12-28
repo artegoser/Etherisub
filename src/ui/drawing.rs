@@ -32,37 +32,102 @@ pub fn fill_rect(window: &mut Window, bounds: Bounds<Pixels>, color: impl Into<B
     }
 }
 
-// Plain GPU quads have hard edges even with fractional bounds. Use the same
-// antialiased paths as the waveform for a selection moving across the screen.
+// Quads have hard edges. Cover the two boundary columns in proportion to
+// their overlap with the time span, leaving the interior as one solid quad.
+fn horizontal_coverage(left: f32, right: f32, mut paint: impl FnMut(f32, f32, f32)) {
+    let first = left.floor();
+    let last = right.floor();
+    if first == last {
+        paint(first, 1., right - left);
+        return;
+    }
+    if left > first {
+        paint(first, 1., left.ceil() - left);
+    }
+    if last > left.ceil() {
+        paint(left.ceil(), last - left.ceil(), 1.);
+    }
+    if right > last {
+        paint(last, 1., right - last);
+    }
+}
+
+pub(super) fn time_fill(window: &mut Window, bounds: Bounds<Pixels>, color: impl Into<Hsla>) {
+    if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+        return;
+    }
+    let scale = window.scale_factor();
+    let color = color.into();
+    horizontal_coverage(
+        f32::from(bounds.left()) * scale,
+        f32::from(bounds.right()) * scale,
+        |x, width, coverage| {
+            fill_rect(
+                window,
+                Bounds::new(
+                    point(px(x / scale), bounds.top()),
+                    size(px(width / scale), bounds.size.height),
+                ),
+                color.opacity(coverage),
+            );
+        },
+    );
+}
+
+pub(super) fn time_rule(
+    window: &mut Window,
+    x: Pixels,
+    top: Pixels,
+    bottom: Pixels,
+    color: u32,
+    width: f32,
+) {
+    time_fill(
+        window,
+        Bounds::new(
+            point(x - px(width / 2.), top),
+            size(px(width), bottom - top),
+        ),
+        rgb(color),
+    );
+}
+
 pub(super) fn selection_fill(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     radius: Pixels,
     color: impl Into<Hsla>,
 ) {
-    let (l, r, t, b) = (bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
-    if l >= r || t >= b {
-        return;
+    let scale = window.scale_factor();
+    let height = f32::from(bounds.size.height) * scale;
+    let radius = f32::from(radius.min(bounds.size.width / 2.)) * scale;
+    let radius = radius.min(height / 2.);
+    if radius <= 0. {
+        return time_fill(window, bounds, color);
     }
-    let d = radius.min((r - l) / 2.).min((b - t) / 2.);
-    let mut path = PathBuilder::fill();
-    if d <= px(0.) {
-        path.add_polygon(&[point(l, t), point(r, t), point(r, b), point(l, b)], true);
-    } else {
-        path.move_to(point(l + d, t));
-        path.line_to(point(r - d, t));
-        path.curve_to(point(r, t + d), point(r, t));
-        path.line_to(point(r, b - d));
-        path.curve_to(point(r - d, b), point(r, b));
-        path.line_to(point(l + d, b));
-        path.curve_to(point(l, b - d), point(l, b));
-        path.line_to(point(l, t + d));
-        path.curve_to(point(l + d, t), point(l, t));
-        path.close();
+    // Only the rounded ends vary by row. Rasterize the straight middle
+    // in one band, so it tracks the same fractional edge as the waveform.
+    let color = color.into();
+    let rows = radius.ceil().min((height / 2.).floor()) as usize;
+    let mut middle = bounds;
+    let row_height = px(1. / scale);
+    for row in 0..rows {
+        let dy = (radius - row as f32 - 0.5).max(0.);
+        let inset = px((radius - (radius * radius - dy * dy).sqrt()) / scale);
+        for y in [middle.top(), middle.bottom() - row_height] {
+            time_fill(
+                window,
+                Bounds::new(
+                    point(bounds.left() + inset, y),
+                    size(bounds.size.width - inset * 2., row_height),
+                ),
+                color,
+            );
+        }
+        middle.origin.y += row_height;
+        middle.size.height -= row_height * 2.;
     }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color.into());
-    }
+    time_fill(window, middle, color);
 }
 
 pub(super) fn selection_box(
@@ -211,7 +276,29 @@ pub fn contains(bounds: Bounds<Pixels>, at: Point<Pixels>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{pixel_line_bounds, point, px};
+    use super::{horizontal_coverage, pixel_line_bounds, point, px};
+
+    #[test]
+    fn fractional_time_edges_conserve_coverage_and_move_continuously() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            for width in [0.2, 1., 1.7, 23.75] {
+                for step in -32..=32 {
+                    let left = step as f32 / 32. * scale;
+                    let right = left + width * scale;
+                    let mut sum = 0.;
+                    horizontal_coverage(left, right, |x, n, alpha| {
+                        assert_eq!((x.fract(), n.fract()), (0., 0.));
+                        for k in 0..n as i32 {
+                            let at = x + k as f32;
+                            assert!((alpha - ((at + 1.).min(right) - at.max(left))).abs() < 1e-5);
+                        }
+                        sum += n * alpha;
+                    });
+                    assert!((sum - width * scale).abs() < 1e-5);
+                }
+            }
+        }
+    }
 
     #[test]
     fn timeline_rules_keep_integral_device_width_at_every_subpixel_phase() {

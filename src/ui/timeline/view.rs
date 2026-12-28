@@ -8,7 +8,8 @@ use gpui::{prelude::*, *};
 use crate::model::{Cue, FrameGrid, Property};
 use crate::ui::Editor;
 use crate::ui::drawing::{
-    contains, diamond, fill_rect, label, line, offset, pixel_line, selection_box, snap_bounds,
+    contains, diamond, fill_rect, label, line, offset, pixel_line, selection_box, selection_fill,
+    time_fill, time_rule,
 };
 use crate::ui::theme::{Palette, mix, palette, radii};
 
@@ -108,7 +109,7 @@ impl Editor {
         });
         let editing_row = rename.as_ref().map(|(index, _, _)| *index);
         let view = self.view;
-        let time = self.timeline_position(self.playback.time);
+        let time = self.playback.time;
         let frames = self.document.project.frames.clone();
         let markers = self.document.project.markers.clone();
         let selected = project
@@ -578,7 +579,7 @@ impl RenderOnce for TimelineCanvas {
                                 if (view.start..=view.end()).contains(&at) {
                                     let x = axis.x(at);
                                     let y = viewport.top()+px(5.);
-                                    pixel_line(window,point(x,y),point(x,viewport.bottom()),p.accent,1.);
+                                    time_rule(window,x,y,viewport.bottom(),p.accent,1.);
                                     diamond(window,point(x,y),4.,p.accent);
                                 }
                             }
@@ -673,7 +674,7 @@ impl RenderOnce for TimelineCanvas {
                                         let effective = frames.time_at(frame+u64::from(frames.time_at(frame,fps)<at-1e-6),fps);
                                         let x=axis.x(effective);
                                         if (axis.x(at)-x).abs()>px(1.) {
-                                            line(window,point(x,rect.top()),point(x,rect.bottom()),p.playhead,1.);
+                                            time_rule(window,x,rect.top(),rect.bottom(),p.playhead,1.);
                                         }
                                     }
                                 }
@@ -689,14 +690,7 @@ impl RenderOnce for TimelineCanvas {
                                 if *allowed {
                                     cue_rect(window, cx, axis, bounds, clip, ClipStyle::Trim);
                                 } else {
-                                    window.paint_quad(quad(
-                                        snap_bounds(window, bounds),
-                                        radii(cx).control / 2.0,
-                                        rgb(p.danger_bg()),
-                                        px(1.0),
-                                        rgb(p.danger),
-                                        BorderStyle::Solid,
-                                    ));
+                                    selection_box(window, bounds, radii(cx).control / 2., p.danger_bg(), p.danger);
                                 }
                             }
                             if let Some(range) = draft {
@@ -845,24 +839,22 @@ impl RenderOnce for TimelineCanvas {
                                 && (view.start..=view.end()).contains(&snap)
                             {
                                 let x = axis.x(snap);
-                                pixel_line(
-                                    window,
-                                    point(x, viewport.top()),
-                                    point(x, axis.y(axis.key_lane_top(0)).min(viewport.bottom())),
+                                time_rule(
+                                    window, x, viewport.top(),
+                                    axis.y(axis.key_lane_top(0)).min(viewport.bottom()),
                                     p.accent_text(),
                                     1.0,
                                 );
                             }
                             playhead(axis, time, 2.0, window, p);
                             if let Some((_, bounds)) = marquee {
-                                window.paint_quad(quad(
-                                    snap_bounds(window, bounds),
-                                    px(0.0),
-                                    rgba((p.accent << 8) | 0x28),
-                                    px(1.0),
-                                    rgb(p.accent),
-                                    BorderStyle::Solid,
-                                ));
+                                time_fill(window, bounds, rgba((p.accent << 8) | 0x28));
+                                for x in [bounds.left(), bounds.right()] {
+                                    time_rule(window, x, bounds.top(), bounds.bottom(), p.accent, 1.);
+                                }
+                                for y in [bounds.top(), bounds.bottom()] {
+                                    line(window, point(bounds.left(), y), point(bounds.right(), y), p.accent, 1.);
+                                }
                             }
                         },
                     );
@@ -975,11 +967,6 @@ fn cue_rect(
 ) {
     let selected = style != ClipStyle::Normal;
     let p = palette(cx);
-    let bounds = if selected {
-        bounds
-    } else {
-        snap_bounds(window, bounds)
-    };
     let radius = radii(cx).control / 2.0;
     if selected {
         let (fill, border) = if style == ClipStyle::Blocked {
@@ -989,16 +976,9 @@ fn cue_rect(
         };
         selection_box(window, bounds, radius, fill, border);
     } else if clip.vector {
-        window.paint_quad(fill(bounds, rgb(vector_color(p))).corner_radii(radius));
+        selection_fill(window, bounds, radius, rgb(vector_color(p)));
     } else {
-        window.paint_quad(quad(
-            bounds,
-            radius,
-            rgb(p.cue()),
-            px(1.0),
-            rgb(p.cue_outline()),
-            BorderStyle::Solid,
-        ));
+        selection_box(window, bounds, radius, p.cue(), p.cue_outline());
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         if style == ClipStyle::Trim {
@@ -1015,21 +995,14 @@ fn cue_rect(
             diamond(window, at, 4.0, label_color);
         } else {
             let color = if selected { p.on_accent } else { p.muted };
-            let stroke = if selected { line } else { pixel_line };
-            stroke(
+            line(
                 window,
                 offset(at, -3.0, -3.0),
                 offset(at, 3.0, -3.0),
                 color,
                 1.0,
             );
-            stroke(
-                window,
-                offset(at, 0.0, -3.0),
-                offset(at, 0.0, 3.0),
-                color,
-                1.0,
-            );
+            time_rule(window, at.x, at.y - px(3.), at.y + px(3.), color, 1.);
         }
         if bounds.size.width >= px(30.0) {
             let text = if clip.text.is_empty() {

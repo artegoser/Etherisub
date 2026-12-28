@@ -1,7 +1,7 @@
 use gpui::{prelude::*, *};
 
 use crate::model::FrameGrid;
-use crate::ui::drawing::{pixel_line, snap_pixel, text_run};
+use crate::ui::drawing::{pixel_line, snap_pixel, text_run, time_rule};
 use crate::ui::theme::{Palette, palette};
 use crate::ui::{Editor, IconLabel, MONO, icon_button};
 
@@ -96,10 +96,11 @@ pub(super) fn ruler(axis: Axis, frames: &FrameGrid, fps: f64, window: &mut Windo
         } else {
             RULER_HEIGHT - 6.0
         });
-        pixel_line(
+        time_rule(
             window,
-            point(x, y),
-            point(x, axis.bounds.bottom()),
+            x,
+            y,
+            axis.bounds.bottom(),
             if major { p.muted } else { p.scroll_thumb() },
             1.0 / window.scale_factor(),
         );
@@ -113,7 +114,7 @@ pub(super) fn ruler(axis: Axis, frames: &FrameGrid, fps: f64, window: &mut Windo
             let right = axis.end_x() - shape.width - px(3.0);
             if right >= left {
                 let at = point(
-                    snap_pixel(window, (x - shape.width / 2.0).clamp(left, right)),
+                    (x - shape.width / 2.0).clamp(left, right),
                     snap_pixel(window, axis.y(1.0)),
                 );
                 let _ = shape.paint(at, px(LABEL_HEIGHT), window, cx);
@@ -131,10 +132,11 @@ pub(super) fn grid(axis: Axis, frames: &FrameGrid, fps: f64, window: &mut Window
         .map(|(time, _)| time);
     for time in detailed.into_iter().flatten().copied().chain(time_ticks) {
         let x = axis.x(time);
-        pixel_line(
+        time_rule(
             window,
-            point(x, axis.bounds.top()),
-            point(x, axis.bounds.bottom()),
+            x,
+            axis.bounds.top(),
+            axis.bounds.bottom(),
             p.line,
             0.7,
         );
@@ -145,16 +147,10 @@ pub(super) fn playhead(axis: Axis, time: f64, top: f32, window: &mut Window, p: 
     if time < axis.view.start || time > axis.view.end() {
         return;
     }
-    let x = snap_pixel(window, axis.x(time));
+    let x = axis.x(time);
     let ruler = top == 0.0;
     let y = axis.y(if ruler { LABEL_HEIGHT } else { top });
-    pixel_line(
-        window,
-        point(x, y),
-        point(x, axis.bounds.bottom()),
-        p.playhead,
-        1.3,
-    );
+    time_rule(window, x, y, axis.bounds.bottom(), p.playhead, 1.3);
     if ruler {
         let mut path = PathBuilder::fill();
         path.move_to(point(x - px(5.0), y));
@@ -174,7 +170,7 @@ impl Editor {
         let p = palette(cx);
         let bounds = self.ruler_bounds.clone();
         let view = self.view;
-        let time = self.timeline_position(self.playback.time);
+        let time = self.playback.time;
         let frames = self.document.project.frames.clone();
         let fps = self.document.project.fps;
         div()

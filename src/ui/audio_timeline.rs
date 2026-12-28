@@ -8,9 +8,7 @@ use crate::media::Waveform;
 use crate::model::{Cue, Project};
 
 use super::Editor;
-use super::drawing::{
-    fill_rect, label, line, offset, pixel_line, selection_box, selection_fill, snap_pixel,
-};
+use super::drawing::{fill_rect, label, offset, pixel_line, selection_box, time_fill, time_rule};
 use super::theme::{Palette, mix, palette, radii};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
 
@@ -116,6 +114,33 @@ fn signal_bounds(axis: Axis) -> Bounds<Pixels> {
     )
 }
 
+// Interpolate at the edges of a pixel's sampling window. A peak entering
+// or leaving the window then fades instead of switching an entire column.
+fn spectrum_column(spectrum: &[[u8; 32]], center: f64, width: f64) -> [u8; 32] {
+    let radius = (width - 1.).max(0.) / 2.;
+    let left = center - radius;
+    let right = center + radius;
+    let sample = |at: f64| {
+        let i = at.floor() as isize;
+        let a = spectrum.get(i as usize).unwrap_or(&[0; 32]);
+        let b = spectrum.get((i + 1) as usize).unwrap_or(&[0; 32]);
+        let t = (at - at.floor()) as f32;
+        std::array::from_fn(|j| (f32::from(a[j]) * (1. - t) + f32::from(b[j]) * t).round() as u8)
+    };
+    let mut peaks = sample(left);
+    if right > left {
+        let first = (left.ceil() as usize).min(spectrum.len());
+        let end = (right.ceil() as usize).min(spectrum.len());
+        let last = sample(right);
+        for values in spectrum[first..end].iter().chain([&last]) {
+            for (peak, &value) in peaks.iter_mut().zip(values) {
+                *peak = (*peak).max(value);
+            }
+        }
+    }
+    peaks
+}
+
 fn spectrum_texture(
     axis: Axis,
     wave: &Waveform,
@@ -142,24 +167,11 @@ fn spectrum_texture(
         [b, g, r, 255]
     });
     let mut bytes = vec![0; width as usize * 32 * 4];
+    let bins = axis.view.span * wave.spectrum_per_second / f64::from(width);
     for x in 0..width {
-        let first = (axis.view.start + f64::from(x) / f64::from(width) * axis.view.span)
-            * wave.spectrum_per_second;
-        let last = first + axis.view.span / f64::from(width) * wave.spectrum_per_second;
-        if last <= 0. {
-            continue;
-        }
-        let a = (first.floor() as usize).min(wave.spectrum.len());
-        let b = (last.ceil() as usize).max(a + 1).min(wave.spectrum.len());
-        if a >= b {
-            continue;
-        }
-        for band in 0..32 {
-            let peak = wave.spectrum[a..b]
-                .iter()
-                .map(|samples| samples[band])
-                .max()
-                .unwrap_or(0);
+        let center = axis.view.start * wave.spectrum_per_second + (f64::from(x) + 0.5) * bins;
+        let peaks = spectrum_column(&wave.spectrum, center, bins);
+        for (band, peak) in peaks.into_iter().enumerate() {
             let pos = ((31 - band) * width as usize + x as usize) * 4;
             bytes[pos..pos + 4].copy_from_slice(&ramp[usize::from(peak)]);
         }
@@ -181,50 +193,74 @@ fn spectrum_texture(
     Some(image)
 }
 
-fn interval(
+// A cue end and the next start can be less than one pixel apart.
+// Combine their strokes before blending so their shared edge never flashes.
+fn merge_edges(edges: &mut [Pixels], width: Pixels, mut paint: impl FnMut(Pixels, Pixels)) {
+    edges.sort_unstable();
+    let Some((&first, rest)) = edges.split_first() else {
+        return;
+    };
+    let mut left = first;
+    let mut right = first;
+    for &x in rest {
+        if x - right > width {
+            paint(left - width / 2., right + width / 2.);
+            left = x;
+        }
+        right = x;
+    }
+    paint(left - width / 2., right + width / 2.);
+}
+
+fn intervals(
     axis: Axis,
-    start: f64,
-    end: f64,
-    selected: bool,
+    clips: &[(u64, f64, f64)],
+    selected: Option<u64>,
     window: &mut Window,
     p: Palette,
     handle_radius: Pixels,
 ) {
-    if end <= axis.view.start || start >= axis.view.end() {
-        return;
-    }
     let area = signal_bounds(axis);
-    let edge = |time| {
-        if selected {
-            axis.x(time)
-        } else {
-            snap_pixel(window, axis.x(time))
-        }
+    let bounds = |l: Pixels, r: Pixels| {
+        Bounds::from_corners(
+            point(l.max(area.left()), area.top()),
+            point(r.min(area.right()), area.bottom()),
+        )
     };
-    let left = edge(start);
-    let right = edge(end);
-    let inside = left.max(area.left());
-    let outside = right.min(area.right());
-    let bounds = Bounds::new(
-        point(inside, area.top()),
-        size(outside - inside, area.size.height),
-    );
-    if selected {
-        selection_fill(window, bounds, px(0.), rgba((p.accent << 8) | 0x35));
+    let visible = |x: &Pixels| *x >= area.left() && *x <= area.right();
+    let normal = clips.iter().filter(|clip| Some(clip.0) != selected);
+    let shade = rgba((p.muted << 8) | 0x1a);
+    if axis.shows_cue_overview() {
+        paint_cue_overview(
+            axis,
+            normal.map(|clip| (clip.1, clip.2)),
+            area.top(),
+            area.size.height,
+            shade,
+            window,
+        );
     } else {
-        fill_rect(window, bounds, rgba((p.muted << 8) | 0x1a));
-    }
-    for x in [left, right]
-        .into_iter()
-        .filter(|x| *x >= area.left() && *x <= area.right())
-    {
-        let top = point(x, area.top());
-        let bottom = point(x, area.bottom());
-        if !selected {
-            pixel_line(window, top, bottom, p.scroll_thumb(), 0.8);
-            continue;
+        let mut edges = Vec::with_capacity(clips.len() * 2);
+        for &(_, start, end) in normal {
+            let left = axis.x(start);
+            let right = axis.x(end);
+            time_fill(window, bounds(left, right), shade);
+            edges.extend([left, right].into_iter().filter(visible));
         }
-        line(window, top, bottom, p.accent, 1.7);
+        let width = px(0.8_f32.max(1. / window.scale_factor()));
+        merge_edges(&mut edges, width, |l, r| {
+            time_fill(window, bounds(l, r), rgb(p.scroll_thumb()));
+        });
+    }
+
+    let Some(&(_, start, end)) = clips.iter().find(|clip| Some(clip.0) == selected) else {
+        return;
+    };
+    let left = axis.x(start);
+    let right = axis.x(end);
+    time_fill(window, bounds(left, right), rgba((p.accent << 8) | 0x35));
+    for x in [left, right].into_iter().filter(visible) {
+        time_rule(window, x, area.top(), area.bottom(), p.accent, 1.7);
         if axis.cue_is_editable(start, end) {
             selection_box(
                 window,
@@ -259,7 +295,7 @@ impl Editor {
             start: view.start - self.sync_audio_seconds(cx),
             ..view
         };
-        let time = self.timeline_position(self.playback.time);
+        let time = self.playback.time;
         let selected = self.selected;
         let paint_view = audio.axis(view).cue_paint_view();
         let clips: Vec<_> =
@@ -349,36 +385,7 @@ impl Editor {
                                         p,
                                     );
                                 }
-                                let unselected =
-                                    clips.iter().filter(|clip| Some(clip.0) != selected);
-                                if axis.shows_cue_overview() {
-                                    let signal = signal_bounds(axis);
-                                    paint_cue_overview(
-                                        axis,
-                                        unselected.map(|clip| (clip.1, clip.2)),
-                                        signal.top(),
-                                        signal.size.height,
-                                        rgba((p.muted << 8) | 0x1a),
-                                        window,
-                                    );
-                                } else {
-                                    for (_, start, end) in unselected {
-                                        interval(
-                                            axis,
-                                            *start,
-                                            *end,
-                                            false,
-                                            window,
-                                            p,
-                                            handle_radius,
-                                        );
-                                    }
-                                }
-                                if let Some((_, start, end)) =
-                                    clips.iter().find(|clip| Some(clip.0) == selected)
-                                {
-                                    interval(axis, *start, *end, true, window, p, handle_radius);
-                                }
+                                intervals(axis, &clips, selected, window, p, handle_radius);
                                 if let Some(range) = draft {
                                     range.paint(
                                         axis,
@@ -390,12 +397,13 @@ impl Editor {
                                 }
                                 if view.start <= time && time <= view.end() {
                                     let x = axis.x(time);
-                                    pixel_line(
+                                    time_rule(
                                         window,
-                                        point(x, axis.y(0.0)),
-                                        point(x, axis.y(HEIGHT)),
+                                        x,
+                                        axis.y(0.),
+                                        axis.y(HEIGHT),
                                         p.playhead,
-                                        1.1,
+                                        1.3,
                                     );
                                 }
                                 let border = signal_bounds(axis);
@@ -650,6 +658,31 @@ impl Editor {
 mod tests {
     use super::{AudioHit, Axis, GUTTER, HEIGHT, Project, View, audio_hit, boundary_at};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn spectrum_scrolls_between_bins_and_keeps_interior_peaks() {
+        let spectrum = [[0; 32], [200; 32], [0; 32], [0; 32]];
+        for i in 0..=8 {
+            let at = f64::from(i) / 8.;
+            assert_eq!(super::spectrum_column(&spectrum, at, 0.5), [i * 25; 32]);
+            assert_eq!(super::spectrum_column(&spectrum, at + 1., 3.), [200; 32]);
+            assert_eq!(
+                super::spectrum_column(&spectrum, at + 2., 3.),
+                [200 - i * 25; 32]
+            );
+        }
+    }
+
+    #[test]
+    fn neighboring_boundaries_keep_their_combined_width_while_scrolling() {
+        for step in 0..32 {
+            let x = px(10. + step as f32 / 32.);
+            let mut edges = [x, x + px(0.5), x, x + px(4.)];
+            let mut widths = Vec::new();
+            super::merge_edges(&mut edges, px(1.), |a, b| widths.push(b - a));
+            assert_eq!(widths, [px(1.5), px(1.)]);
+        }
+    }
 
     fn axis(span: f64) -> Axis {
         Axis::new(
