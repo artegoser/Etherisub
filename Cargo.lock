@@ -2578,6 +2578,7 @@ dependencies = [
  "track-sync",
  "ttf-parser 0.25.1",
  "unicode-segmentation",
+ "x11rb",
 ]
 
 [[package]]

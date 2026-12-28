@@ -250,6 +250,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
+        if name == "screenshot" {
+            return Ok(Reply::Screenshot(crate::mcp::screenshot::Capture::window(
+                window,
+            )?));
+        }
         if name == "list_tracks" {
             return Ok(Reply::Text(self.list_tracks()));
         }

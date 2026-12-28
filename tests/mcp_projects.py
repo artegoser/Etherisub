@@ -109,5 +109,19 @@ def projects():
 
 with client:
     projects()
+    if os.getenv("TEST_X11"):
+        time.sleep(2)
+        shot = call("screenshot")
+        assert not shot.get("isError"),shot
+        metadata,image = shot["content"]
+        path = Path(json.loads(metadata["text"])["path"])
+        assert path.read_bytes() == base64.b64decode(image["data"])
+        rgb = subprocess.check_output(["ffmpeg","-v","error","-i",path,"-pix_fmt","rgb24","-f","rawvideo","-"])
+        assert len(set(rgb)) > 128, "Window capture was blank"
+        print("Window capture",metadata["text"])
+        if os.getenv("TEST_CAPTURE"):
+            Path(os.environ["TEST_CAPTURE"]).write_bytes(path.read_bytes())
+if os.getenv("TEST_X11"):
+    wait(lambda: not path.exists())
 app.terminate()
 app.wait(timeout=10)

@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 fn timeout(name: &str) -> Duration {
-    Duration::from_secs(if name == "sync_subtitles" { 300 } else { 25 })
+    Duration::from_secs(if matches!(name, "sync_subtitles" | "screenshot") {
+        300
+    } else {
+        25
+    })
 }
 
 pub(super) struct Client;
@@ -48,7 +52,11 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
         &fs::read(path()?).context("Open Etherisub and enable MCP in Settings")?,
     )?;
     let socket = send(&endpoint, name, args, timeout(name))?;
-    let limit = if name == "video_frame" { 64 } else { 16 };
+    let limit = if matches!(name, "video_frame" | "screenshot") {
+        64
+    } else {
+        16
+    };
     let bytes =
         line(&mut BufReader::new(socket), limit * 1024 * 1024)?.context("Editor disconnected")?;
     Ok(serde_json::from_slice(&bytes)?)

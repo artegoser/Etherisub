@@ -7,6 +7,7 @@ mod files;
 pub mod inspect;
 pub mod media;
 mod projects;
+pub mod screenshot;
 
 use std::io::{self, Write};
 
@@ -17,6 +18,7 @@ pub use bridge::{Access, Request};
 
 pub enum Reply {
     Text(Value),
+    Screenshot(screenshot::Capture),
     Media(media::Source, String, Value),
     Export(Box<crate::model::Project>, authoring::Export),
     Saving(std::sync::mpsc::Receiver<Result<()>>),
@@ -25,6 +27,7 @@ pub enum Reply {
 impl Reply {
     fn content(self, files: &files::Files, client: u32) -> Result<Value> {
         match self {
+            Self::Screenshot(capture) => capture.read(files, client),
             Self::Text(value) => Ok(json!({"content":[{"type":"text","text":value.to_string()}]})),
             Self::Media(source, name, args) => source.read(&name, args, files, client),
             Self::Export(project, options) => {
@@ -59,6 +62,12 @@ pub fn tools() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}
         }),
         edit::tool(),
+        tool(
+            "screenshot",
+            "Capture the editor window as a temporary PNG and inline image. Wayland asks you to select the editor window in the desktop portal.",
+            json!({}),
+            &[],
+        ),
         tool(
             "sync_subtitles",
             "Estimate timing against the selected audio track using nonempty text cues. Preview by default. apply=true shifts all requested cues (default all) in one undo step. refine=true uses section offsets where reliable. Returns milliseconds.",
