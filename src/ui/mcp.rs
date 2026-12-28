@@ -134,6 +134,8 @@ impl Editor {
     fn revision(&self) -> String {
         let project = &self.document.project;
         let mut hash = DefaultHasher::new();
+        self.document.revision().hash(&mut hash);
+        self.episodes.revision.hash(&mut hash);
         self.document.path.hash(&mut hash);
         project.media.hash(&mut hash);
         self.episodes.active_index().hash(&mut hash);

@@ -73,6 +73,7 @@ impl Episode {
 
 #[derive(Default)]
 pub(super) struct Episodes {
+    pub(super) revision: u64,
     active: usize,
     others: Vec<Episode>,
     changed: bool,
@@ -136,6 +137,7 @@ impl Episodes {
     }
 
     pub fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.cached.take();
         self.changed = true;
     }

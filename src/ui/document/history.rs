@@ -1,10 +1,17 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::WorkingProject;
 use crate::model::{FrameGrid, Project};
 
 const LIMIT: usize = 100;
+
+// Distinguish even identical content reached through different undo stacks.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A cue patch only carries the canvas and media context required to resize it
 /// when video metadata arrives late. Structural edits keep a full snapshot.
@@ -64,6 +71,7 @@ impl Entry {
 }
 
 pub struct History {
+    pub(super) revision: u64,
     present: Project,
     saved: Option<Project>,
     undo: VecDeque<Entry>,
@@ -79,6 +87,7 @@ impl Default for History {
     fn default() -> Self {
         let present = Project::default();
         Self {
+            revision: next_revision(),
             saved: Some(present.clone()),
             present,
             undo: VecDeque::new(),
@@ -93,6 +102,7 @@ impl Default for History {
 
 impl History {
     pub fn reset(&mut self, project: &Project, saved: bool) {
+        self.revision = next_revision();
         self.present = project.clone();
         self.saved = saved.then(|| project.clone());
         self.changed_since_save = saved.then(BTreeSet::new);
@@ -200,6 +210,9 @@ impl History {
             self.record(project);
             return;
         }
+        if self.present.cues[index] != *cue {
+            self.revision = next_revision();
+        }
         if self.caption_edit == Some(cue.id) {
             self.present.cues[index].clone_from(cue);
         } else {
@@ -229,6 +242,7 @@ impl History {
     }
 
     fn commit_edit(&mut self) {
+        self.revision = next_revision();
         if self.undo.len() > LIMIT {
             self.undo.pop_front();
         }
@@ -291,6 +305,7 @@ impl History {
     }
 
     pub fn saved(&mut self, project: &Project) {
+        self.revision = next_revision();
         let mut saved = project.clone();
         if saved.media == self.present.media && self.present.canvas_from_video {
             saved.fit_video_canvas(self.present.canvas_size());
@@ -341,6 +356,7 @@ impl History {
             self.undo.pop_back()?
         };
         let entry = entry.swap(&mut self.present);
+        self.revision = next_revision();
         let media_changed = current.media != self.present.media;
         if let Some(slots) = &entry.slots {
             for &index in slots {
@@ -377,6 +393,35 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revisions_cover_manual_edits_history_and_saves() {
+        let mut doc = super::super::Document::default();
+        doc.project.add(1., 2., "Caption");
+        doc.reset_history(true);
+        let original = doc.revision();
+        doc.commit_edit();
+        assert_eq!(doc.revision(), original);
+        doc.project.markers.push(1.);
+        doc.commit_edit();
+        let marked = doc.revision();
+        assert_ne!(marked, original);
+        doc.project
+            .at_mut(0)
+            .set_value(crate::model::Property::Size, 1., 48.);
+        doc.commit_edit();
+        let styled = doc.revision();
+        assert_ne!(styled, marked);
+        doc.restore(false).unwrap();
+        let undone = doc.revision();
+        assert_ne!(undone, styled);
+        assert_ne!(undone, marked);
+        doc.restore(true).unwrap();
+        let redone = doc.revision();
+        assert_ne!(redone, undone);
+        doc.mark_saved(&doc.project.clone());
+        assert_ne!(doc.revision(), redone);
+    }
 
     #[test]
     fn local_edits_and_restore_only_compare_touched_cues() {

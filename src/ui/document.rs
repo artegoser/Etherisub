@@ -33,6 +33,10 @@ pub(super) struct Document {
 }
 
 impl Document {
+    pub(super) fn revision(&self) -> u64 {
+        self.history.revision
+    }
+
     pub(super) fn switch_track(&mut self, mut project: Project, embedded: Option<Embedded>) {
         project.apply_frame_grid(self.project.frames.clone());
         *self.project = project;

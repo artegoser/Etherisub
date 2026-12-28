@@ -218,13 +218,14 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     tool("edit_subtitles", revision=moved["revision"], operations=ops)
     assert project()["cues"][0]["text"] == "First\nNew"
     tap(44, ctrl=True)
-    assert project()["cues"] == moved["cues"]
-    rev = moved["revision"]
+    undone = project()
+    assert undone["cues"] == moved["cues"] and undone["revision"] != moved["revision"]
+    rev = undone["revision"]
     for action in ["undo", "redo", "save"]:
         assert tool(action, revision=created["revision"])["isError"]
     redone = invoke("redo", revision=rev)
     assert project()["cues"][0]["text"] == "First\nNew"
-    invoke("undo", revision=redone["revision"])
+    rev = invoke("undo", revision=redone["revision"])["revision"]
     assert project()["cues"] == moved["cues"]
     assert invoke("seek", time=1.2)["playhead"] == project()["playhead"] == 1.2
     assert tool("seek", time=-2)["isError"]
@@ -236,9 +237,22 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     found = invoke("get_subtitles", start=6, end=8, selected=True, ids=[2], text="SeCoNd")
     assert found["cues"] == [moved["cues"][-1]] and found["revision"] == rev
     assert invoke("select", ids=[], revision=rev)["selected"] == []
+    assert project()["revision"] == rev
+    click(190, 17)
+    click(246, 113)  # Edit > Toggle marker at playhead
+    marked = project()
+    assert marked["revision"] != rev and marked["cues"] == moved["cues"]
+    for action in ["undo", "redo", "save"]:
+        stale = tool(action, revision=rev)
+        assert stale["isError"] and "changed" in stale["content"][0]["text"], stale
+    assert project()["revision"] == marked["revision"]
+    rev = invoke("undo", revision=marked["revision"])["revision"]
+    assert tool("redo", revision=marked["revision"])["isError"]
+    rev = invoke("redo", revision=rev)["revision"]
+    rev = invoke("undo", revision=rev)["revision"]
     assert tool("save", revision=rev, path="/bad")["isError"]
     assert invoke("save", revision=rev)["saved"]
-    assert not project()["dirty"]
+    assert not project()["dirty"] and project()["revision"] != rev
     before_exit = rendered(tool("audio_clip", start=0, duration=1, inline=False)["content"], ".wav")
     close_editor()
     assert not before_exit.exists()
