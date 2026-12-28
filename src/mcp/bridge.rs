@@ -12,6 +12,10 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+fn timeout(name: &str) -> Duration {
+    Duration::from_secs(if name == "sync_subtitles" { 300 } else { 25 })
+}
+
 pub(super) struct Client;
 
 impl Drop for Client {
@@ -45,7 +49,7 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
     )?;
     let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port))
         .context("Enable MCP in the open editor")?;
-    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    socket.set_read_timeout(Some(timeout(name) + Duration::from_secs(5)))?;
     socket.write_all(&endpoint.token)?;
     serde_json::to_writer(&socket, &(std::process::id(), name, args))?;
     writeln!(socket)?;
@@ -57,6 +61,7 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
 
 pub struct Request {
     pub name: String,
+    pub deadline: std::time::Instant,
     pub args: Value,
     pub reply: mpsc::Sender<Result<super::Reply>>,
 }
@@ -134,11 +139,18 @@ fn handle(
         return Ok(());
     }
     let (reply, result) = mpsc::channel();
+    let wait = timeout(&name);
+    let deadline = std::time::Instant::now() + wait;
     sender
-        .send_blocking(Request { name, args, reply })
+        .send_blocking(Request {
+            name,
+            args,
+            reply,
+            deadline,
+        })
         .context("Access disabled")?;
     let value = result
-        .recv_timeout(Duration::from_secs(25))?
+        .recv_timeout(wait)?
         .and_then(|reply| reply.content(files, client))
         .unwrap_or_else(|e| super::failure(format!("{e:#}")));
     ensure!(!sender.is_closed(), "Access disabled");

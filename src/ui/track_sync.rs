@@ -127,7 +127,7 @@ impl TrackSync {
     }
 }
 
-fn section_delta(alignment: &Alignment, time: f64) -> i32 {
+pub(super) fn section_delta(alignment: &Alignment, time: f64) -> i32 {
     let i = alignment.sections.partition_point(|s| s.end <= time);
     alignment
         .sections

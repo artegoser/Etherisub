@@ -313,6 +313,45 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     close_editor()
     assert not before_exit.exists()
     assert tool("project")["isError"]
+    # Different phrase lengths and pauses make a single common offset identifiable.
+    phrases = ["Can you hear this?", "Yes.", "Well then, let us begin.",
+               "Good morning everyone.", "Welcome to the meeting.", "Here we go!",
+               "Follow me down the road.", "Wait.", "That was the last one."]
+    cues = []
+    rate = 22050
+    pcm = bytearray(3 * rate * 2)
+    for i, phrase in enumerate(phrases):
+        subprocess.run(["espeak-ng", "-w", temp / "line.wav", phrase],check=True)
+        with wave.open(str(temp / "line.wav")) as source:
+            assert source.getframerate() == rate and source.getnchannels() == 1
+            start = len(pcm) / (rate * 2)
+            line = source.readframes(source.getnframes())
+            pcm.extend(line)
+            end = len(pcm) / (rate * 2) - 0.25
+            cues.append(dict(id=i+1,start=start-1,end=end-1,text=phrase))
+        pcm.extend(bytes(int([1.3,0.6,2.4,1.8,0.7][i%5]*rate)*2))
+    with wave.open(str(temp / "sync.wav"), "wb") as track:
+        track.setparams((1,2,rate,0,"NONE",""))
+        track.writeframes(pcm)
+    (temp / "sync.json").write_text(json.dumps(dict(version=1,fps=25,media="sync.wav",cues=cues)))
+    subprocess.run(["target/debug/etherisub","convert",temp / "sync.json",temp / "sync.ether"],check=True)
+    app = launch("sync.ether")
+    for method in ("classic", "subaligner"):
+        before = project()
+        rev = before["revision"]
+        preview = invoke("sync_subtitles", revision=rev, method=method)
+        print(method, preview, flush=True)
+        assert abs(preview["offset_ms"]-1000) <= 150 and not preview["applied"]
+        assert project() == before
+        actual = invoke("sync_subtitles",revision=rev,method=method,apply=True)
+        assert actual["applied"] and actual["offset_ms"] == preview["offset_ms"]
+        assert tool("sync_subtitles",revision=rev,method=method,apply=True)["isError"]
+        for previous, current in zip(before["cues"],project()["cues"],strict=True):
+            for boundary in ("start","end"):
+                assert abs(current[boundary]-previous[boundary]-preview["offset_ms"]/1000)<1e-6
+        invoke("undo",revision=actual["revision"])
+        assert project()["cues"] == before["cues"] and not project()["dirty"]
+    close_editor()
     app = launch()
     assert project()["cues"] == moved["cues"]
     assert tool("restore_checkpoint", revision=project()["revision"], checkpoint=pin)["isError"]

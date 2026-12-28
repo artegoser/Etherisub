@@ -1,3 +1,5 @@
+mod sync;
+
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -124,18 +126,35 @@ impl Editor {
             let receiver = receiver.clone();
             cx.spawn_in(window, async move |editor, cx| {
                 let mut revisions = Revisions::default();
-                while let Ok(request) = receiver.recv().await {
+                while let Ok(mut request) = receiver.recv().await {
+                    if receiver.is_closed() {
+                        break;
+                    }
+                    let sync = if request.name == "sync_subtitles" {
+                        let job = editor.update_in(cx, |editor, window, cx| {
+                            editor.estimate_sync(request.args.take(), window, cx)
+                        });
+                        match job {
+                            Ok(Ok(task)) => Some(task.await),
+                            Ok(Err(error)) => Some(Err(error)),
+                            Err(_) => break,
+                        }
+                    } else {
+                        None
+                    };
                     if receiver.is_closed() {
                         break;
                     }
                     let result = editor.update_in(cx, |editor, window, cx| {
-                        let result = editor.call_mcp(
-                            &request.name,
-                            request.args,
-                            &mut revisions,
-                            window,
-                            cx,
+                        ensure!(
+                            std::time::Instant::now() < request.deadline,
+                            "Request expired"
                         );
+                        let result = if let Some(estimate) = sync {
+                            editor.finish_sync(estimate?, window, cx)
+                        } else {
+                            editor.call_mcp(&request.name, request.args, &mut revisions, window, cx)
+                        };
                         if let Ok(Reply::Text(value)) = &result
                             && let Some(rev) = value["revision"].as_str()
                         {

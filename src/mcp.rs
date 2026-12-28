@@ -57,6 +57,15 @@ pub fn tools() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}
         }),
         edit::tool(),
+        tool(
+            "sync_subtitles",
+            "Estimate timing against the selected audio track using nonempty text cues. Preview by default. apply=true shifts all requested cues (default all) in one undo step. refine=true uses section offsets where reliable. Returns milliseconds.",
+            json!({
+                "revision":revision,"ids":ids,"method":{"type":"string","enum":["subaligner","classic"],"default":"subaligner"},
+                "apply":{"type":"boolean","default":false},"refine":{"type":"boolean","default":false}
+            }),
+            &["revision"],
+        ),
         json!({
             "name":"get_subtitles",
             "description":"Find cues in time order. Combine overlap with [start,end) in seconds, IDs, selected only and case-insensitive text. Offset applies after filtering.",
