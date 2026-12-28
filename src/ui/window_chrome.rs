@@ -1,15 +1,17 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AssetSource, BorderStyle, Context, Corners, Decorations, Div, Edges,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Result, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
-    px, quad, rgb, transparent_black,
+    AnyElement, App, AssetSource, BorderStyle, Context, Corners, Decorations, DismissEvent, Div,
+    Edges, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Result, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div,
+    prelude::FluentBuilder, px, quad, rgb, transparent_black,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme, Icon, IconName, IconNamed, Sizable, TITLE_BAR_HEIGHT};
 
 use super::session::RecentProject;
@@ -116,24 +118,83 @@ pub(super) fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("tabler/{name}.svg"))
 }
 
-fn menu_trigger(
+pub(super) struct MainMenu {
     id: &'static str,
-    label: &'static str,
-    build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
-) -> Div {
-    div()
-        .flex_none()
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        .child(
-            Button::new(id)
-                .small()
-                .ghost()
-                .label(label)
-                .dropdown_menu(build),
-        )
+    popup: Entity<PopupMenu>,
+    _dismiss: gpui::Subscription,
+}
+
+impl Editor {
+    fn menu_trigger(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> gpui::Stateful<Div> {
+        let popup = self
+            .main_menu
+            .as_ref()
+            .filter(|m| m.id == id)
+            .map(|m| m.popup.clone());
+        let build = Rc::new(build);
+        let show = move |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            let popup = PopupMenu::build(window, cx, |menu, window, cx| build(menu, window, cx));
+            let dismiss = cx.subscribe_in(
+                &popup,
+                window,
+                |editor, popup, _: &DismissEvent, window, cx| {
+                    if popup.focus_handle(cx).contains_focused(window, cx) {
+                        editor.focus.focus(window);
+                    }
+                    editor.main_menu = None;
+                    cx.notify();
+                },
+            );
+            popup.focus_handle(cx).focus(window);
+            editor.main_menu = Some(MainMenu {
+                id,
+                popup,
+                _dismiss: dismiss,
+            });
+            cx.notify();
+        };
+        let hover = show.clone();
+        div()
+            .id(id)
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_hover(cx.listener(move |editor, entered: &bool, window, cx| {
+                if *entered && editor.main_menu.as_ref().is_some_and(|m| m.id != id) {
+                    hover(editor, window, cx);
+                }
+            }))
+            .child(
+                Popover::new(id)
+                    .appearance(false)
+                    .overlay_closable(false)
+                    // Opening on mouse-down can leave the inactive button looking pressed.
+                    .trigger(
+                        Button::new((id, usize::from(popup.is_some())))
+                            .small()
+                            .ghost()
+                            .label(label),
+                    )
+                    .open(popup.is_some())
+                    .on_open_change(cx.listener(move |editor, open, window, cx| {
+                        if *open {
+                            show(editor, window, cx);
+                        } else {
+                            editor.main_menu = None;
+                            cx.notify();
+                        }
+                    }))
+                    .children(popup),
+            )
+    }
 }
 
 pub(super) fn menu_item(
@@ -455,10 +516,8 @@ impl Editor {
                     .flex()
                     .flex_none()
                     .gap(px(1.0))
-                    .child(menu_trigger(
-                        "main-file",
-                        "File",
-                        move |menu, window, cx| {
+                    .child(
+                        self.menu_trigger(cx, "main-file", "File", move |menu, window, cx| {
                             let export = file.clone();
                             let mut menu = menu.item(
                                 menu_item(&file, "New project", Editor::confirm_new_project)
@@ -533,36 +592,39 @@ impl Editor {
                                     Editor::show_mux_options,
                                 ))
                             })
-                        },
-                    ))
-                    .child(menu_trigger("main-edit", "Edit", move |menu, _, _| {
-                        menu.action_context(edit_focus.clone())
-                            .menu("Undo", Box::new(Undo))
-                            .menu("Redo", Box::new(Redo))
-                            .separator()
-                            .item(menu_item(
-                                &edit_menu,
-                                "Toggle marker at playhead",
-                                |editor, _, cx| editor.toggle_marker(cx),
-                            ))
-                            .item(menu_item(
-                                &edit_menu,
-                                "Quantize selected cues to frames",
-                                |editor, window, cx| editor.quantize_cues(false, window, cx),
-                            ))
-                            .item(menu_item(
-                                &edit_menu,
-                                "Quantize project to frames",
-                                |editor, window, cx| editor.quantize_cues(true, window, cx),
-                            ))
-                            .separator()
-                            .item(menu_item(
-                                &edit_menu,
-                                "Find / Replace…",
-                                Editor::open_cue_find,
-                            ))
-                    }))
-                    .child(menu_trigger(
+                        }),
+                    )
+                    .child(
+                        self.menu_trigger(cx, "main-edit", "Edit", move |menu, _, _| {
+                            menu.action_context(edit_focus.clone())
+                                .menu("Undo", Box::new(Undo))
+                                .menu("Redo", Box::new(Redo))
+                                .separator()
+                                .item(menu_item(
+                                    &edit_menu,
+                                    "Toggle marker at playhead",
+                                    |editor, _, cx| editor.toggle_marker(cx),
+                                ))
+                                .item(menu_item(
+                                    &edit_menu,
+                                    "Quantize selected cues to frames",
+                                    |editor, window, cx| editor.quantize_cues(false, window, cx),
+                                ))
+                                .item(menu_item(
+                                    &edit_menu,
+                                    "Quantize project to frames",
+                                    |editor, window, cx| editor.quantize_cues(true, window, cx),
+                                ))
+                                .separator()
+                                .item(menu_item(
+                                    &edit_menu,
+                                    "Find / Replace…",
+                                    Editor::open_cue_find,
+                                ))
+                        }),
+                    )
+                    .child(self.menu_trigger(
+                        cx,
                         "main-project",
                         "Project",
                         move |mut menu, _, _| {
@@ -652,20 +714,22 @@ impl Editor {
                             menu
                         },
                     ))
-                    .child(menu_trigger("main-view", "View", move |menu, _, _| {
-                        menu.item(menu_item(&editor, "Timeline", |this, window, cx| {
-                            this.show_tab(Tab::Timeline, window, cx)
-                        }))
-                        .item(menu_item(&editor, "Cue list", |this, window, cx| {
-                            this.show_tab(Tab::Cues, window, cx)
-                        }))
-                        .separator()
-                        .item(menu_item(
-                            &editor,
-                            "Fit timeline",
-                            |this, window, cx| this.toggle_timeline_fit(window, cx),
-                        ))
-                    })),
+                    .child(
+                        self.menu_trigger(cx, "main-view", "View", move |menu, _, _| {
+                            menu.item(menu_item(&editor, "Timeline", |this, window, cx| {
+                                this.show_tab(Tab::Timeline, window, cx)
+                            }))
+                            .item(menu_item(&editor, "Cue list", |this, window, cx| {
+                                this.show_tab(Tab::Cues, window, cx)
+                            }))
+                            .separator()
+                            .item(menu_item(
+                                &editor,
+                                "Fit timeline",
+                                |this, window, cx| this.toggle_timeline_fit(window, cx),
+                            ))
+                        }),
+                    ),
             )
             .child(
                 div()

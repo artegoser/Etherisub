@@ -256,7 +256,11 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert found["cues"] == [moved["cues"][-1]] and found["revision"] == rev
     assert invoke("select", ids=[], revision=rev)["selected"] == []
     assert project()["revision"] == rev
-    click(190, 17)
+    # Open File once, then cross the menu bar using only pointer motion.
+    click(143, 17)
+    for x in (190, 252, 320, 190):  # Edit, Project, View, Edit
+        send("NotifyPointerMotionAbsolute", "(sdd)", stream, x, 17)
+        time.sleep(0.15)
     click(246, 113)  # Edit > Toggle marker at playhead
     marked = project()
     assert marked["markers"] == [1.2], marked
