@@ -37,6 +37,7 @@ pub(super) struct CueRows {
     rows: Arc<[CueRow]>,
     revision: u64,
     published: Option<u64>,
+    layout_pending: bool,
     task: Option<Task<()>>,
     review_pending: bool,
 }
@@ -61,6 +62,7 @@ impl CueRows {
 pub(super) struct CueFollow {
     disabled: bool,
     detached: bool,
+    preserve: Option<u64>,
     revealed: Option<(u64, usize, Pixels)>,
     animation: Option<(Instant, Pixels, Pixels)>,
 }
@@ -75,7 +77,12 @@ impl CueFollow {
         self.resume();
     }
 
+    pub(super) fn preserve_scroll(&mut self, selected: Option<u64>) {
+        self.preserve = selected;
+    }
+
     fn resume(&mut self) {
+        self.preserve = None;
         self.detached = false;
         self.revealed = None;
         self.animation = None;
@@ -99,6 +106,11 @@ impl Editor {
     }
 
     fn follow_cue_in_list(&mut self, selected: Option<(u64, usize)>, window: &Window) {
+        // The scroll bounds still belong to the previous rows on the first frame.
+        if std::mem::take(&mut self.cue_list_rows.layout_pending) && selected.is_some() {
+            window.request_animation_frame();
+            return;
+        }
         let follow = &mut self.cue_list_follow;
         if selected.is_none() {
             follow.revealed = None;
@@ -111,6 +123,15 @@ impl Editor {
         let now = Instant::now();
         let height = handle.bounds().size.height;
         let selected = selected.map(|(id, index)| (id, index, height));
+        // A refresh may move the selected row even though the user did not navigate.
+        if let Some(id) = follow.preserve {
+            if self.selected == Some(id) {
+                follow.revealed = selected;
+            }
+            if self.cue_list_rows.ready() || self.selected != Some(id) {
+                follow.preserve = None;
+            }
+        }
         if selected != follow.revealed
             && let Some((_, index, _)) = selected
         {
@@ -217,6 +238,7 @@ impl Editor {
                 if cache.revision == revision {
                     cache.rows = rows.into();
                     cache.published = Some(revision);
+                    cache.layout_pending = true;
                     editor.select_first_issue(window, cx);
                 }
                 cx.notify();
@@ -283,7 +305,7 @@ impl Editor {
             .map(|(index, _)| index)
             .collect();
         self.cue_tools.visible = indexes.iter().map(|&index| rows[index].id).collect();
-        if !self.cue_tools.selected.is_empty() {
+        if self.cue_list_rows.ready() && !self.cue_tools.selected.is_empty() {
             let ids: std::collections::BTreeSet<_> = rows.iter().map(|row| row.id).collect();
             self.cue_tools.selected.retain(|id| ids.contains(id));
         }

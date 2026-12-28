@@ -69,6 +69,7 @@ impl Editor {
         json!({"revision":self.revision(),"tab":if self.tab==Tab::Timeline{"timeline"}else{"cues"},"panel":panel,"preview":preview,
             "dialogs":self.mcp_dialogs(),"waveform":{"complete":waveform.complete,"peak":peak},"selected":self.selected_cue_ids(),"playhead":self.playback.time,"playing":self.playback.clock.is_some(),
             "speed":self.playback.speed.unwrap_or(1.),"range":self.playback.range,"loading":self.playback.loading,
+            "cue_list_scroll":-f32::from(self.cue_list_scroll.0.borrow().base_handle.offset().y),
             "timeline":{"start":self.view.start,"end":self.view.end(),"span":self.view.span},"markers":self.document.project.markers})
     }
 
@@ -250,7 +251,7 @@ impl Editor {
                 }
                 self.finish_history();
                 self.document.project.markers = markers;
-                self.note_change(cx);
+                self.note_change_preserving_keys(cx);
             }
             _ => anyhow::bail!("Unknown control"),
         }

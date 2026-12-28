@@ -123,13 +123,6 @@ pub(super) enum Target {
 }
 
 impl Editor {
-    // Graph edits preserve the selected indices, including the shape lane.
-    pub(super) fn note_graph_change(&mut self, cx: &mut Context<Self>) {
-        let selection = std::mem::take(&mut self.timeline_selection.keys);
-        self.note_change(cx);
-        self.timeline_selection.keys = selection;
-    }
-
     pub(super) fn graph_target(&self) -> Target {
         if let Some((address, _)) = &self.formatting_editor.inline_key {
             Target::Inline(address.clone())

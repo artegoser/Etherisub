@@ -409,7 +409,7 @@ impl Editor {
                 };
                 draft.validate()?;
                 if draft != *project {
-                    self.apply_agent_edit(draft, self.selected, window, cx);
+                    self.apply_agent_edit(draft, window, cx);
                 }
                 result["revision"] = json!(self.revision());
                 return Ok(Reply::Text(result));
@@ -438,7 +438,7 @@ impl Editor {
                 draft.frames = project.frames.clone();
                 draft.playhead = project.playhead;
                 draft.validate()?;
-                self.apply_agent_edit(draft, None, window, cx);
+                self.apply_agent_edit(draft, window, cx);
             }
             "edit_subtitles" => {
                 return self
@@ -543,34 +543,51 @@ impl Editor {
                 json!({"dry_run":true,"ids":ids,"revision":self.revision(),"diff":inspect::diff(&self.document.project,&draft)}),
             );
         }
-        let focus = ids
-            .iter()
-            .rev()
-            .flatten()
-            .find(|id| draft.cues.iter().any(|cue| cue.id == **id))
-            .copied();
-        self.apply_agent_edit(draft, focus, window, cx);
+        self.apply_agent_edit(draft, window, cx);
         Ok(json!({"revision":self.revision(),"ids":ids,"selected":self.selected}))
     }
 
-    fn apply_agent_edit(
-        &mut self,
-        draft: Project,
-        focus: Option<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_agent_edit(&mut self, draft: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.document.finish_caption_edit();
         self.finish_history();
-        self.deselect(cx);
-        *self.document.project = draft;
-        self.note_change(cx);
-        if let Some(id) = focus {
-            self.select(id, false, window, cx);
-        } else {
-            self.sync_inspector(self.playback.time, true, window, cx);
+        let old = std::mem::replace(&mut *self.document.project, draft);
+        let project = &self.document.project;
+        let exists = |id: &u64| project.index(*id).is_some();
+        self.cue_tools.retain_selection(exists);
+        self.timeline_selection.clips.retain(exists);
+
+        if let Some(id) = self.selected {
+            if let Some(after) = project.cue(id) {
+                if let Some(before) = old.cues.iter().find(|c| c.id == id) {
+                    self.timeline_selection
+                        .remap_keys(before, after, self.property, &mut self.key);
+                    if let Some((address, _)) = &self.formatting_editor.inline_key
+                        && address.get(before) != address.get(after)
+                    {
+                        self.formatting_editor.inline_key = None;
+                        self.formatting_editor.inline_keys.clear();
+                    }
+                }
+            } else {
+                // Only an already selected survivor can replace a removed primary cue.
+                self.selected = match self.tab {
+                    Tab::Cues => self.cue_tools.selected.first().copied(),
+                    Tab::Timeline => self.timeline_selection.clips.first().copied(),
+                };
+                self.clear_key_selection();
+                self.inspector.clear_selection();
+                self.close_karaoke();
+                self.leave_vector_edit();
+                self.graph_range = None;
+                self.playback.loop_cue = false;
+            }
+            self.selected_layer = self.cue().map(|cue| cue.layer);
         }
-        self.status("Agent edited subtitles · Undo to revert", cx);
+        self.note_change_preserving_keys(cx);
+        if self.tab == Tab::Cues {
+            self.cue_list_follow.preserve_scroll(self.selected);
+        }
+        self.sync_inspector(self.playback.time, true, window, cx);
     }
 }
 

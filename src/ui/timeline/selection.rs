@@ -23,11 +23,44 @@ pub(in crate::ui) struct KeyId {
 }
 
 impl KeyId {
+    fn remap(self, before: &Cue, after: &Cue) -> Option<Self> {
+        let time = self.at(before)?;
+        let index = match self.property {
+            Some(property) => after.tracks.get(&property)?.key_at(time)?,
+            None => path_keys(after).iter().position(|key| key.at == time)?,
+        };
+        Some(Self { index, ..self })
+    }
+
     pub fn at(self, cue: &Cue) -> Option<f64> {
         match self.property {
             Some(property) => Some(cue.tracks.get(&property)?.keys.get(self.index)?.at),
             None => Some(path_keys(cue).get(self.index)?.at),
         }
+    }
+}
+
+impl Selection {
+    // A background edit can insert or delete keys before the user's selection.
+    pub fn remap_keys(
+        &mut self,
+        before: &Cue,
+        after: &Cue,
+        property: Property,
+        active: &mut Option<usize>,
+    ) {
+        self.keys = std::mem::take(&mut self.keys)
+            .into_iter()
+            .filter_map(|k| k.remap(before, after))
+            .collect();
+        *active = active.and_then(|index| {
+            KeyId {
+                property: Some(property),
+                index,
+            }
+            .remap(before, after)
+            .map(|key| key.index)
+        });
     }
 }
 
@@ -619,6 +652,32 @@ mod tests {
         vector::{Kind, Shape},
     };
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn background_edits_follow_surviving_keys_by_property_and_time() {
+        let mut p = Project::default();
+        p.add(0., 3., "test");
+        let before = &mut p.cues[0];
+        let t = before.track_mut(Property::X);
+        t.set_key(1., Value::Scalar(0.1));
+        t.set_key(2., Value::Scalar(0.2));
+        let mut after = before.clone();
+        let t = after.track_mut(Property::X);
+        t.remove_key(1);
+        t.set_key(0., Value::Scalar(0.3));
+        let mut selection = super::Selection::default();
+        selection.keys = (0..2)
+            .map(|index| KeyId {
+                property: Some(Property::X),
+                index,
+            })
+            .collect();
+        let mut active = Some(0);
+        selection.remap_keys(before, &after, Property::X, &mut active);
+        assert_eq!(active, Some(1));
+        assert_eq!(selection.keys.len(), 1);
+        assert_eq!(selection.keys.first().unwrap().at(&after), Some(1.));
+    }
 
     #[test]
     fn moves_property_and_path_keys_by_a_shared_frame_delta() {

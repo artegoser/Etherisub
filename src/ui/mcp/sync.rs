@@ -109,7 +109,7 @@ impl Editor {
         draft.validate()?;
         if options.apply && shifted > 0 {
             self.require_idle(window, cx)?;
-            self.apply_agent_edit(draft, self.selected, window, cx);
+            self.apply_agent_edit(draft, window, cx);
         }
         Ok(Reply::Text(
             json!({"revision":self.revision(),"audio_track":audio,"offset_ms":ms,"sections":sections,"shifted":shifted,"applied":options.apply&&shifted>0}),

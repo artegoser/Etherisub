@@ -210,6 +210,12 @@ impl Editor {
         }
     }
 
+    pub(super) fn note_change_preserving_keys(&mut self, cx: &mut Context<Self>) {
+        let selection = std::mem::take(&mut self.timeline_selection.keys);
+        self.note_change(cx);
+        self.timeline_selection.keys = selection;
+    }
+
     pub(super) fn note_caption_edit(&mut self, index: usize, cx: &mut Context<Self>) {
         self.invalidate_edit(cx);
         self.document.record_caption_edit(index);

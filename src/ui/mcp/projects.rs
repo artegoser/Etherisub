@@ -239,7 +239,7 @@ impl Editor {
                     draft.cues.push(cue);
                 }
                 draft.validate()?;
-                self.apply_agent_edit(draft, imported.first().copied(), window, cx);
+                self.apply_agent_edit(draft, window, cx);
             }
             Action::Embedded(source, track, p) => {
                 self.install_track(p, warnings.clone(), source, track, window, cx)

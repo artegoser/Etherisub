@@ -106,11 +106,28 @@ impl Batch {
         );
         let mut draft = source.clone();
         let mut results = Vec::new();
+        // A newly added or split cue must not inherit a deleted cue's selection.
+        let mut last_id = source.cues.iter().map(|cue| cue.id).max().unwrap_or(0);
         for (i, op) in self.operations.into_iter().enumerate() {
-            results.push(
-                op.apply(&mut draft)
-                    .with_context(|| format!("Operation {}", i + 1))?,
-            );
+            let creates = matches!(op, Edit::Add { .. } | Edit::Split { .. });
+            let mut ids = op
+                .apply(&mut draft)
+                .with_context(|| format!("Operation {}", i + 1))?;
+            if creates {
+                last_id += 1;
+                ensure!(last_id < u64::MAX, "No free cue ID");
+                let id = ids.last_mut().context("Missing new cue ID")?;
+                if *id != last_id {
+                    let cue = draft
+                        .cues
+                        .iter_mut()
+                        .find(|c| c.id == *id)
+                        .context("Missing new cue")?;
+                    cue.id = last_id;
+                    *id = last_id;
+                }
+            }
+            results.push(ids);
         }
         draft.validate()?;
         Ok((draft, results))

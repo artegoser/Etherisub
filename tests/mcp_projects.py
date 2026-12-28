@@ -57,6 +57,127 @@ def edit(name, **args):
     return result
 
 
+def workspace():
+    state = run("get_ui_state")
+    return {
+        k: state[k]
+        for k in (
+            "selected",
+            "tab",
+            "panel",
+            "preview",
+            "playhead",
+            "timeline",
+            "playing",
+            "speed",
+            "range",
+        )
+    }
+
+
+def background_edits():
+    edit("new_project", media=str(temp / "multi.mkv"))
+    assert project()["selected"] == []
+    added = edit(
+        "edit_subtitles",
+        operations=[
+            dict(op="add", start=i, end=i + 1, text=f"Line {i}") for i in [0, 2, 4, 6]
+        ],
+    )
+    assert added["selected"] is None and project()["selected"] == []
+    run("seek", time=2.4)
+    run("timeline_view", start=1.5, end=3.5)
+    run("set_ui_state", tab="timeline", panel="style", preview="pan")
+    for tab in ("timeline", "cues"):
+        run("set_ui_state", tab=tab)
+        for ids in ([2], [2, 3]):
+            edit("select", ids=ids)
+            before = workspace()
+            text = f"{tab} {ids}"
+            result = edit(
+                "edit_subtitles", operations=[dict(op="update", id=4, text=text)]
+            )
+            assert result["selected"] == 2 and workspace() == before, (
+                before,
+                workspace(),
+            )
+            assert project()["cues"][-1]["text"] == text
+        edit("edit_markers", action="add", time=1 if tab == "timeline" else 2)
+        assert workspace() == before
+    print("Background edits and markers preserved both views", before)
+    edit("import_subtitles", path=str(temp / "a.srt"))
+    assert workspace() == before and project()["total"] == 5
+    edit("edit_subtitles", operations=[dict(op="merge", ids=[1, 2])])
+    assert workspace() == dict(before, selected=[3])
+    run("set_ui_state", tab="timeline")
+    edit("select", ids=[5, 3])
+    before = workspace()
+    result = edit(
+        "edit_subtitles",
+        operations=[
+            dict(op="delete", ids=[5]),
+            dict(op="add", start=1, end=2, text="Replacement"),
+        ],
+    )
+    assert result["ids"][1] != [5] and result["selected"] == 3
+    assert workspace() == dict(before, selected=[3])
+    edit("edit_subtitles", operations=[dict(op="delete", ids=[3])])
+    assert workspace() == dict(before, selected=[])
+    print("Import, merge, delete and replacement preserved only surviving cues")
+    focused = edit("focus_subtitle", id=4)
+    assert focused["playhead"] == 6 and focused["selected"] == [4]
+    run("play_range", start=1, end=4, loop=True)
+    time.sleep(0.25)
+    before = workspace()
+    edit("edit_subtitles", operations=[dict(op="update", id=1, text="While playing")])
+    time.sleep(0.15)
+    after = workspace()
+    assert after["playing"] and after["range"] == [1, 4, True]
+    assert 1 < before["playhead"] < after["playhead"] < 4 and after["selected"] == [
+        4
+    ], (before, after)
+    print(
+        "Playback continued during edit",
+        before["playhead"],
+        after["playhead"],
+        after["range"],
+    )
+    run("playback", action="stop")
+    edit("new_project", discard=True)
+    edit(
+        "edit_subtitles",
+        operations=[
+            dict(op="add", start=i, end=i + 1, text=f"Row {i}") for i in range(60)
+        ],
+    )
+    run("set_ui_state", tab="cues")
+    edit("focus_subtitle", id=35)
+
+    def scroll():
+        return run("get_ui_state")["cue_list_scroll"]
+
+    wait(lambda: scroll() > 0)
+    time.sleep(0.35)
+    offset = scroll()
+    edit(
+        "edit_subtitles",
+        operations=[
+            dict(op="add", start=i, end=i + 1, text="Before selection")
+            for i in range(12)
+        ],
+    )
+    time.sleep(0.6)
+    assert project()["selected"] == [35] and scroll() == offset, (offset, scroll())
+    edit("focus_subtitle", id=1)
+    wait(lambda: scroll() == 0)
+    print(
+        "Cue list retained scroll after 12 insertions and followed explicit focus",
+        offset,
+    )
+    run("set_ui_state", tab="timeline", panel="caption", preview="select")
+    edit("close_project", discard=True)
+
+
 def projects():
     source = str(temp / "multi.mkv")
     blank = temp / "new.ether"
@@ -388,6 +509,7 @@ def lifecycle():
 
 
 with client:
+    background_edits()
     projects()
     clips = exports()
     lifecycle()

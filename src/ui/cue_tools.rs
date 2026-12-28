@@ -101,6 +101,11 @@ impl CueTools {
                 .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    pub(super) fn retain_selection(&mut self, exists: impl Fn(&u64) -> bool) {
+        self.selected.retain(&exists);
+        self.anchor = self.anchor.filter(exists);
+    }
+
     pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;

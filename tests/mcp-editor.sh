@@ -271,20 +271,24 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     rev = invoke("redo", revision=rev)["revision"]
     rev = invoke("undo", revision=rev)["revision"]
     original = invoke("get_styles", id=1)["cue"]
+    invoke("select", ids=[2, 3], revision=rev)
     rev = invoke("edit_styles", revision=rev, name="Review", from_id=1)["revision"]
     rev = invoke("edit_subtitles", revision=rev,
                  operations=[dict(op="update", id=1, style="Review")])["revision"]
+    assert project()["selected"] == [2, 3]
     assert tool("edit_styles", revision=rev, name="Review", font="Bad",
                 values=dict(opacity=2))["isError"]
     assert invoke("get_styles", id=1)["cue"]["effective"] == original["effective"]
     rev = invoke("edit_styles", revision=rev, name="Review", font="Serif", alignment="top_right",
                  margins=[5,7,9], values=dict(outline=5,fill_color=[1,2,3]))["revision"]
+    assert project()["selected"] == [2, 3]
     styles = invoke("get_styles", id=1)
     assert styles["cue"]["effective"] == styles["styles"]["Review"]
     assert styles["cue"]["effective"]["alignment"] == "top_right"
     keys = [dict(property="x",at=0,value=0.25),dict(property="x",at=1,value=0.75)]
     assert tool("edit_keyframes", revision=rev, id=1, keys=keys+[dict(property="x",at=9)])["isError"]
     updated = invoke("edit_keyframes", revision=rev, id=1, keys=keys)
+    assert project()["selected"] == [2, 3]
     assert invoke("project_diff", since=rev)["changed"][0]["tracks_changed"]
     assert len(invoke("get_styles", id=1)["cue"]["tracks"]["x"]["keys"]) == 2
     rev = updated["revision"]
@@ -337,14 +341,20 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     subprocess.run(["target/debug/etherisub","convert",temp / "sync.json",temp / "sync.ether"],check=True)
     app = launch("sync.ether")
     for method in ("classic", "subaligner"):
+        invoke("select", ids=[2, 3], revision=project()["revision"])
         before = project()
         rev = before["revision"]
+        view = invoke("get_ui_state")
         preview = invoke("sync_subtitles", revision=rev, method=method)
         print(method, preview, flush=True)
         assert abs(preview["offset_ms"]-1000) <= 150 and not preview["applied"]
         assert project() == before
         actual = invoke("sync_subtitles",revision=rev,method=method,apply=True)
         assert actual["applied"] and actual["offset_ms"] == preview["offset_ms"]
+        current_view = invoke("get_ui_state")
+        assert current_view["selected"] == [2, 3]
+        for field in ("tab", "panel", "preview", "playhead", "timeline", "playing"):
+            assert view[field] == current_view[field], (field, view, current_view)
         assert tool("sync_subtitles",revision=rev,method=method,apply=True)["isError"]
         for previous, current in zip(before["cues"],project()["cues"],strict=True):
             for boundary in ("start","end"):

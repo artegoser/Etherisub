@@ -139,9 +139,7 @@ impl Editor {
                         if let Some(cue) = self.cue() {
                             self.selected_layer = Some(cue.layer);
                         }
-                        let keys = std::mem::take(&mut self.timeline_selection.keys);
-                        self.note_change(cx);
-                        self.timeline_selection.keys = keys;
+                        self.note_change_preserving_keys(cx);
                         self.sync_inspector(self.playback.time, true, window, cx);
                     } else if blocked {
                         self.report(
@@ -452,7 +450,7 @@ impl Editor {
                                 index,
                             });
                         }
-                        self.note_graph_change(cx);
+                        self.note_change_preserving_keys(cx);
                         self.seek(time, window, cx);
                     }
                     return;
@@ -747,7 +745,7 @@ impl Editor {
                 };
                 track.move_key(index, local, range.value(axis, position.y), channel);
                 self.seek(to, window, cx);
-                self.note_graph_change(cx);
+                self.note_change_preserving_keys(cx);
             }
             TimelineDrag::Handle {
                 index,
@@ -773,7 +771,7 @@ impl Editor {
                 {
                     return;
                 }
-                self.note_graph_change(cx);
+                self.note_change_preserving_keys(cx);
                 self.sync_inspector(self.playback.time, false, window, cx);
             }
         }
