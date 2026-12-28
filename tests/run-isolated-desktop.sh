@@ -7,7 +7,15 @@ if (( $# == 0 )); then
 fi
 
 test_root=$(mktemp -d /tmp/etherisub-desktop.XXXXXXXX)
-trap 'rm -rf --one-file-system -- "$test_root"' EXIT
+cleanup_test_desktop() {
+    # The portal can take a moment to release its private mount after D-Bus exits.
+    for _ in {1..50}; do
+        mountpoint -q "$test_root/runtime/doc" || break
+        sleep 0.1
+    done
+    rm -rf --one-file-system -- "$test_root"
+}
+trap cleanup_test_desktop EXIT
 mkdir -m 700 -- "$test_root"/{runtime,config,data,cache,state}
 
 # D-Bus-activated services inherit the daemon's environment. Set these before
