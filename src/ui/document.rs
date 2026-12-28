@@ -54,6 +54,7 @@ impl Document {
             width: self.project.width,
             height: self.project.height,
             canvas_from_video: self.project.canvas_from_video,
+            fixed_canvas: self.project.fixed_canvas,
             fps: self.project.fps,
             markers: std::mem::take(&mut self.project.markers),
             ..Project::default()
@@ -120,9 +121,11 @@ impl Document {
     }
 
     pub(super) fn update_video_info(&mut self, info: &media::Info, update_fps: bool) {
-        self.project
-            .data
-            .fit_video_canvas([info.width, info.height]);
+        if !self.project.fixed_canvas {
+            self.project
+                .data
+                .fit_video_canvas([info.width, info.height]);
+        }
         if update_fps {
             self.project.data.fps = info.fps;
         }

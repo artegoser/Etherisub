@@ -23,13 +23,16 @@ struct Controls {
 }
 
 impl Editor {
-    fn ui_state(&self) -> Value {
+    pub(super) fn mcp_dialogs(&self) -> Vec<&'static str> {
         let mut dialogs = Vec::new();
         for (active, name) in [
             (self.unsaved.is_some(), "unsaved"),
             (self.recovery.open, "recovery"),
             (self.file_picker.is_some(), "file_picker"),
             (self.export_review.is_some(), "export_review"),
+            (self.render_settings_open, "render_settings"),
+            (self.mux_settings_open, "mux_settings"),
+            (self.track_settings.is_some(), "track_settings"),
             (self.video_render.is_some(), "video_render"),
             (self.track_sync.is_some(), "track_sync"),
             (self.ass_source.is_some(), "ass_source"),
@@ -41,6 +44,13 @@ impl Editor {
                 dialogs.push(name);
             }
         }
+        dialogs
+    }
+
+    fn ui_state(&self) -> Value {
+        let waveform = &self.playback.waveform;
+        let bin = self.playback.time * waveform.bins_per_second;
+        let peak = (!waveform.peaks.is_empty()).then(|| waveform.peaks.peak(bin, bin + 1.));
         let preview = match self.preview_tool {
             Tool::Select => "select",
             Tool::Text => "text",
@@ -57,7 +67,7 @@ impl Editor {
             InspectorTab::Layout => "layout",
         };
         json!({"revision":self.revision(),"tab":if self.tab==Tab::Timeline{"timeline"}else{"cues"},"panel":panel,"preview":preview,
-            "dialogs":dialogs,"selected":self.selected_cue_ids(),"playhead":self.playback.time,"playing":self.playback.clock.is_some(),
+            "dialogs":self.mcp_dialogs(),"waveform":{"complete":waveform.complete,"peak":peak},"selected":self.selected_cue_ids(),"playhead":self.playback.time,"playing":self.playback.clock.is_some(),
             "speed":self.playback.speed.unwrap_or(1.),"range":self.playback.range,"loading":self.playback.loading,
             "timeline":{"start":self.view.start,"end":self.view.end(),"span":self.view.span},"markers":self.document.project.markers})
     }

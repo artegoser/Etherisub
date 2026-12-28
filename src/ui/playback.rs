@@ -28,7 +28,6 @@ pub(super) struct Playback {
     pub(super) upcoming_pictures: Vec<media::PreviewFrame>,
     pub(super) clamp_restored_playhead: bool,
     pub(super) fit_on_open: bool,
-    pub(super) keep_canvas: bool,
     pub(super) skipped_playback_cue: Option<u64>,
     pub(super) loop_cue: bool,
     pub(super) skip_gaps: bool,
@@ -397,7 +396,7 @@ impl Editor {
                     self.playback.loading = false;
                     self.playback.indexing_frames &= info.video;
                     self.playback.waiting_picture &= info.video;
-                    if info.video && !self.playback.keep_canvas {
+                    if info.video {
                         self.document
                             .update_video_info(&info, self.playback.fit_on_open);
                         self.sync_inspector(self.playback.time, false, window, cx);
@@ -658,7 +657,6 @@ impl Editor {
         {
             self.document.embedded = None;
         }
-        self.playback.keep_canvas = false;
         self.playback.auto_open_track = edited && self.document.project.cues.is_empty();
         if self.document.project.media.as_ref() != Some(&path) {
             self.document.project.canvas_from_video = false;

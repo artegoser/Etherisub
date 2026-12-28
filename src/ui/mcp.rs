@@ -512,16 +512,8 @@ impl Editor {
     }
 
     fn require_idle(&self, window: &Window, cx: &Context<Self>) -> Result<()> {
-        let busy = self.unsaved.is_some()
-            || self.recovery.open
+        let busy = !self.mcp_dialogs().is_empty()
             || self.episodes.renaming()
-            || self.export_review.is_some()
-            || self.ass_source.is_some()
-            || self.file_picker.is_some()
-            || self.video_render.is_some()
-            || self.track_sync.is_some()
-            || self.media_job.is_some()
-            || self.inspector.font.confirming()
             || self.inspector.has_focus(window, cx)
             || self.inspector.scrubbing()
             || self.inspector.dragging_color(cx)

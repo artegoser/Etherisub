@@ -87,7 +87,7 @@ fn encode_tab(project: &Project) -> Result<ProjectFile> {
         markers: project.markers.clone(),
         fps: project.fps,
         canvas: (!project.canvas_from_video
-            && project.canvas_size() != crate::model::DEFAULT_CANVAS)
+            && (project.fixed_canvas || project.canvas_size() != crate::model::DEFAULT_CANVAS))
             .then(|| project.canvas_size()),
     })
 }
@@ -149,6 +149,7 @@ fn decode_tab(mut file: ProjectFile) -> Result<Project> {
         }
     }
     ensure!(file.placements.is_empty(), "Placement for an unknown cue");
+    project.fixed_canvas = file.canvas.is_some();
     project.media = file.media;
     project.playhead = file.playhead;
     project.markers = file.markers;

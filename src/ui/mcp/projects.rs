@@ -21,7 +21,7 @@ struct Options {
 }
 
 enum Action {
-    New(Project, bool, bool),
+    New(Project, bool),
     Open(PathBuf, Project),
     Import(Project),
     Load(PathBuf),
@@ -90,12 +90,9 @@ impl Editor {
                     p.width = options.width.unwrap_or(p.width);
                     p.height = options.height.unwrap_or(p.height);
                     p.fps = options.fps.unwrap_or(p.fps);
+                    p.fixed_canvas = options.width.is_some() || options.height.is_some();
                     p.validate()?;
-                    Action::New(
-                        p,
-                        options.width.is_some() || options.height.is_some(),
-                        options.fps.is_some(),
-                    )
+                    Action::New(p, options.fps.is_some())
                 }
                 "close_project" => Action::Close,
                 "load_media" => {
@@ -185,11 +182,10 @@ impl Editor {
         }
         let mut imported = Vec::new();
         match action {
-            Action::New(p, canvas, fps) => {
+            Action::New(p, fps) => {
                 self.remember_playhead();
                 self.discard_current_recovery(cx);
                 self.install_project(p, None, false, vec![], window, cx);
-                self.playback.keep_canvas = canvas;
                 if fps {
                     self.playback.fit_on_open = false;
                 }
@@ -257,6 +253,7 @@ impl Editor {
                             "Unknown audio stream"
                         );
                         info.selected_audio = Some(index);
+                        self.reload_media_after_track_change(window, cx);
                     }
                     "video" => {
                         ensure!(
@@ -266,10 +263,10 @@ impl Editor {
                         info.selected_video = Some(index);
                         self.document.update_frame_grid(Default::default());
                         self.clear_picture(window);
+                        self.reopen_media(window, cx);
                     }
                     _ => anyhow::bail!("Unknown stream kind"),
                 }
-                self.reopen_media(window, cx);
             }
         }
         Ok(Reply::Text(

@@ -63,6 +63,17 @@ def projects():
     edit("new_project", fps=30, width=1280, height=720)
     p = project()
     assert [p["width"], p["height"], p["fps"], p["total"]] == [1280, 720, 30, 0]
+    for w, h in [(1280, 720), (1920, 1080)]:
+        custom = temp / f"canvas-{w}.ether"
+        edit("new_project", media=source, width=w, height=h, fps=30)
+        edit("save_as", path=str(custom))
+        edit("close_project")
+        edit("open_project", path=str(custom))
+        state = project()
+        assert not state["dirty"] and not state["loading"]
+        assert (state["width"], state["height"], state["fps"]) == (w, h, 30), state
+        assert state["media"]["width"] == 320
+        print("Custom canvas after reopen", w, h, state["fps"])
     edit("new_project", media=source)
     assert project()["media"]["width"] == 320
     edit("edit_subtitles", operations=[dict(op="add", start=1, end=3, text="Original")])
@@ -79,6 +90,7 @@ def projects():
     assert (
         project()["cues"][0]["text"] == "Original" and project()["media_path"] == source
     )
+    assert [project()[key] for key in ("width", "height", "fps")] == [320, 180, 25]
     edit("edit_subtitles", operations=[dict(op="update", id=1, text="Edited")])
     current = project()
     for name, args in [
@@ -125,7 +137,19 @@ def projects():
         ]
     )
     assert len(rgb) == 240 * 240 * 3 and rgb[0] > 240 and rgb[1] < 10
+
+    def peak():
+        def wave():
+            return run("get_ui_state")["waveform"]
+
+        wait(lambda: wave()["complete"])
+        return wave()["peak"]
+
+    original_peak = peak()
     edit("switch_track", kind="audio", index=3)
+    new_peak = peak()
+    print("Waveform before and after audio switch", original_peak, new_peak)
+    assert 0 < original_peak * 3 < new_peak
     sound = run("audio_clip", start=1, duration=1, inline=False)
     pcm = array.array("h", Path(sound["path"]).read_bytes()[44:])
     assert abs(sum(a < 0 <= b for a, b in zip(pcm, pcm[1:])) - 880) < 5

@@ -40,6 +40,7 @@ impl Entry {
                 media: present.media.clone(),
                 rendering: present.rendering.clone(),
                 canvas_from_video: present.canvas_from_video,
+                fixed_canvas: present.fixed_canvas,
                 cues,
                 ..Project::default()
             },
@@ -119,6 +120,7 @@ impl History {
             && p.width == project.width
             && p.height == project.height
             && p.canvas_from_video == project.canvas_from_video
+            && p.fixed_canvas == project.fixed_canvas
             && p.fps == project.fps
             && p.media == project.media
             && p.playhead == project.playhead
