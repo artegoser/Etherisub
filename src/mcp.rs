@@ -2,6 +2,7 @@ pub mod agents;
 mod bridge;
 pub mod edit;
 mod files;
+pub mod inspect;
 pub mod media;
 
 use std::io::{self, Write};
@@ -30,7 +31,11 @@ impl Reply {
     }
 }
 
-fn tools() -> Vec<Value> {
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
+}
+
+pub fn tools() -> Vec<Value> {
     let revision =
         json!({"type":"string","description":"Current revision from project or get_subtitles"});
     let ids = json!({"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true});
@@ -52,6 +57,7 @@ fn tools() -> Vec<Value> {
             "description":"Find cues in time order. Combine overlap with [start,end) in seconds, IDs, selected only and case-insensitive text. Offset applies after filtering.",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{
                 "start":{"type":"number","minimum":0},"end":{"type":"number","exclusiveMinimum":0},
+                "regex":{"type":"string","description":"Rust regular expression on cue text"},"speaker":{"type":"string","description":"Exact actor name"},"layer":{"type":"integer"},
                 "ids":ids,"selected":{"type":"boolean"},"text":{"type":"string"},
                 "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}
             }}
@@ -76,6 +82,7 @@ fn tools() -> Vec<Value> {
             "Save all changes to the current .ether project. For untitled projects use Save As in the editor first.",
         ),
     ];
+    list.extend(inspect::tools());
     list.extend(media::tools());
     list
 }

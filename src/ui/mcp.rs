@@ -7,7 +7,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Editor, Save, Tab};
-use crate::mcp::{Access, Reply, Request, edit::Batch, media::Source};
+use crate::mcp::{
+    Access, Reply, Request,
+    edit::Batch,
+    inspect::{self, Revisions},
+    media::Source,
+};
 use crate::model::Project;
 
 #[derive(Default)]
@@ -37,6 +42,9 @@ struct Page {
     ids: Option<BTreeSet<u64>>,
     selected: bool,
     text: Option<String>,
+    regex: Option<String>,
+    speaker: Option<String>,
+    layer: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +62,12 @@ struct Selection {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Since {
+    since: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Revision {
     revision: String,
 }
@@ -64,6 +78,7 @@ fn snapshot(project: &Project, page: Page, selected: &BTreeSet<u64>) -> Result<V
     let start = page.start.unwrap_or(0.);
     let end = page.end.unwrap_or(f64::INFINITY);
     ensure!(start >= 0. && end > start, "Invalid time range");
+    let pattern = page.regex.as_deref().map(regex::Regex::new).transpose()?;
     let query = page.text.map(|text| text.to_lowercase());
     ensure!(
         (1..=200).contains(&limit),
@@ -77,6 +92,12 @@ fn snapshot(project: &Project, page: Page, selected: &BTreeSet<u64>) -> Result<V
                 && cue.end > start
                 && (!page.selected || selected.contains(&cue.id))
                 && page.ids.as_ref().is_none_or(|ids| ids.contains(&cue.id))
+                && pattern.as_ref().is_none_or(|re| re.is_match(&cue.text))
+                && page
+                    .speaker
+                    .as_ref()
+                    .is_none_or(|actor| actor == &cue.layout.actor)
+                && page.layer.is_none_or(|layer| layer == cue.layer)
                 && query
                     .as_ref()
                     .is_none_or(|text| cue.text.to_lowercase().contains(text))
@@ -88,12 +109,7 @@ fn snapshot(project: &Project, page: Page, selected: &BTreeSet<u64>) -> Result<V
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|cue| {
-            json!({
-                "id":cue.id,"start":cue.start,"end":cue.end,"text":cue.text,"layer":cue.layer,
-                "actor":cue.layout.actor,"style":cue.style,"drawing":cue.is_drawing()
-            })
-        })
+        .map(inspect::summary)
         .collect();
     Ok(json!({"total":total,"offset":offset,"cues":cues}))
 }
@@ -107,12 +123,30 @@ impl Editor {
             };
             let receiver = receiver.clone();
             cx.spawn_in(window, async move |editor, cx| {
+                let mut revisions = Revisions::default();
                 while let Ok(request) = receiver.recv().await {
                     if receiver.is_closed() {
                         break;
                     }
                     let result = editor.update_in(cx, |editor, window, cx| {
-                        editor.call_mcp(&request.name, request.args, window, cx)
+                        let result = editor.call_mcp(
+                            &request.name,
+                            request.args,
+                            &mut revisions,
+                            window,
+                            cx,
+                        );
+                        if let Ok(Reply::Text(value)) = &result
+                            && let Some(rev) = value["revision"].as_str()
+                        {
+                            revisions.remember(
+                                editor.document.identity(),
+                                rev,
+                                &editor.document.project,
+                                false,
+                            );
+                        }
+                        result
                     });
                     let Ok(reply) = result else { break };
                     let _ = request.reply.send(reply);
@@ -163,6 +197,7 @@ impl Editor {
         &mut self,
         name: &str,
         mut args: Value,
+        revisions: &mut Revisions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
@@ -194,6 +229,32 @@ impl Editor {
             };
             return Ok(Reply::Media(source, name.to_owned(), args));
         }
+        let project = &self.document.project;
+        if matches!(
+            name,
+            "analyze_subtitles" | "get_context" | "checkpoint" | "project_diff"
+        ) {
+            let revision = self.revision();
+            let mut result = match name {
+                "get_context" => inspect::context(project, args, self.playback.time)?,
+                "analyze_subtitles" => inspect::analyze(project, args)?,
+                "checkpoint" => {
+                    let input: Revision = serde_json::from_value(args)?;
+                    self.check_revision(&input.revision)?;
+                    revisions.remember(self.document.identity(), &revision, project, true);
+                    json!({"checkpoint":revision})
+                }
+                _ => {
+                    let Since { since } = serde_json::from_value(args)?;
+                    inspect::diff(
+                        revisions.get(self.document.identity(), &since, false)?,
+                        project,
+                    )
+                }
+            };
+            result["revision"] = json!(revision);
+            return Ok(Reply::Text(result));
+        }
         if matches!(name, "project" | "get_subtitles") {
             let selected = self.selected_cue_ids();
             let mut state = snapshot(
@@ -204,6 +265,13 @@ impl Editor {
             state["revision"] = json!(self.revision());
             if name == "project" {
                 let project = &self.document.project;
+                state["markers"] = json!(project.markers);
+                state["capabilities"] = json!(
+                    crate::mcp::tools()
+                        .into_iter()
+                        .map(|t| t["name"].clone())
+                        .collect::<Vec<_>>()
+                );
                 state["fps"] = json!(project.fps);
                 state["styles"] = json!(project.styles.keys().collect::<Vec<_>>());
                 state["layers"] = json!(project.layers);
@@ -212,6 +280,7 @@ impl Editor {
                 state["selected"] = json!(selected);
                 state["media"] = json!(self.playback.info.as_ref().map(|info| {
                     json!({
+                        "audio_tracks":info.audio_tracks.iter().map(|t|json!({"index":t.index,"codec":t.codec,"label":t.label()})).collect::<Vec<_>>(),
                         "video": info.video, "audio": info.audio, "duration": info.duration,
                         "video_track": info.selected_video, "audio_track": info.selected_audio,
                         "width": info.width, "height": info.height
@@ -222,6 +291,32 @@ impl Editor {
         }
         self.require_idle(window, cx)?;
         match name {
+            "restore_checkpoint" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Restore {
+                    revision: String,
+                    checkpoint: String,
+                }
+                let Restore {
+                    revision,
+                    checkpoint,
+                } = serde_json::from_value(args)?;
+                self.check_revision(&revision)?;
+                let saved = revisions.get(self.document.identity(), &checkpoint, true)?;
+                ensure!(
+                    saved.media == project.media
+                        && saved.width == project.width
+                        && saved.height == project.height
+                        && saved.fps == project.fps,
+                    "Media or canvas changed since checkpoint"
+                );
+                let mut draft = saved.clone();
+                draft.frames = project.frames.clone();
+                draft.playhead = project.playhead;
+                draft.validate()?;
+                self.apply_agent_edit(draft, None, window, cx);
+            }
             "edit_subtitles" => {
                 return self
                     .edit_subtitles(serde_json::from_value(args)?, window, cx)
@@ -326,13 +421,30 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Value> {
+        let dry_run = batch.dry_run;
         let (draft, ids) = batch.apply(&self.document.project, &self.revision())?;
+        if dry_run {
+            return Ok(
+                json!({"dry_run":true,"ids":ids,"revision":self.revision(),"diff":inspect::diff(&self.document.project,&draft)}),
+            );
+        }
         let focus = ids
             .iter()
             .rev()
             .flatten()
             .find(|id| draft.cues.iter().any(|cue| cue.id == **id))
             .copied();
+        self.apply_agent_edit(draft, focus, window, cx);
+        Ok(json!({"revision":self.revision(),"ids":ids,"selected":self.selected}))
+    }
+
+    fn apply_agent_edit(
+        &mut self,
+        draft: Project,
+        focus: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.document.finish_caption_edit();
         self.finish_history();
         self.deselect(cx);
@@ -344,7 +456,6 @@ impl Editor {
             self.sync_inspector(self.playback.time, true, window, cx);
         }
         self.status("Agent edited subtitles · Undo to revert", cx);
-        Ok(json!({"revision":self.revision(),"ids":ids,"selected":self.selected}))
     }
 }
 
@@ -357,8 +468,20 @@ mod tests {
         p.add(3., 4., "first");
         p.add(1., 2., "earlier");
         p.cues[0].replace_text("edited");
+        p.cues[0].layout.actor = "Sam".into();
+        p.cues[0].layer = 3;
         let selected = BTreeSet::from([p.cues[1].id]);
         let read = |v| snapshot(&p, serde_json::from_value(v)?, &selected);
+        assert_eq!(read(json!({"speaker":"Sam"}))?["total"], 1);
+        assert_eq!(read(json!({"speaker":"Sara"}))?["total"], 0);
+        assert_eq!(read(json!({"regex":"^ear"}))?["cues"][0]["id"], 2);
+        assert!(read(json!({"regex":"["})).is_err());
+        assert_eq!(
+            read(json!({"layer":3,"speaker":"Sam","regex":"ed$","limit":1}))?["cues"][0]["id"],
+            1
+        );
+        assert_eq!(read(json!({"layer":3,"offset":1}))?["cues"], json!([]));
+        assert_eq!(read(json!({"layer":0,"speaker":"Sam"}))?["total"], 0);
         let page = read(json!({"offset":1,"limit":1}))?;
         assert_eq!(page["total"], 2);
         assert_eq!(page["cues"][0]["text"], "edited");

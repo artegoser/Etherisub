@@ -33,6 +33,9 @@ pub(super) struct Document {
 }
 
 impl Document {
+    pub(super) fn identity(&self) -> u64 {
+        self.history.identity
+    }
     pub(super) fn revision(&self) -> u64 {
         self.history.revision
     }

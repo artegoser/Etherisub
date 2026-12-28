@@ -11,6 +11,8 @@ use crate::model::{CuePlacement, Project};
 #[serde(deny_unknown_fields)]
 pub struct Batch {
     revision: String,
+    #[serde(default)]
+    pub dry_run: bool,
     operations: Vec<Edit>,
 }
 
@@ -86,7 +88,7 @@ pub fn tool() -> Value {
         "name":"edit_subtitles",
         "description":"Apply an ordered batch in one undo step to the open project. Read project first for revision and IDs. Times in seconds. Add uses the nearest free layer. Merge at least two cues in time order. Returns affected IDs per operation. Does not save to disk.",
         "inputSchema":{"type":"object","required":["revision","operations"],"additionalProperties":false,"properties":{
-            "revision":{"type":"string"},
+            "revision":{"type":"string"},"dry_run":{"type":"boolean","default":false,"description":"Validate and return predicted IDs and changes without modifying the editor."},
             "operations":{"type":"array","minItems":1,"maxItems":100,"items":{"oneOf":variants}}
         }}
     })

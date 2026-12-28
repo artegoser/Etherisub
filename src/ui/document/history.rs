@@ -72,6 +72,7 @@ impl Entry {
 
 pub struct History {
     pub(super) revision: u64,
+    pub(super) identity: u64,
     present: Project,
     saved: Option<Project>,
     undo: VecDeque<Entry>,
@@ -88,6 +89,7 @@ impl Default for History {
         let present = Project::default();
         Self {
             revision: next_revision(),
+            identity: next_revision(),
             saved: Some(present.clone()),
             present,
             undo: VecDeque::new(),
@@ -103,6 +105,7 @@ impl Default for History {
 impl History {
     pub fn reset(&mut self, project: &Project, saved: bool) {
         self.revision = next_revision();
+        self.identity = self.revision;
         self.present = project.clone();
         self.saved = saved.then(|| project.clone());
         self.changed_since_save = saved.then(BTreeSet::new);

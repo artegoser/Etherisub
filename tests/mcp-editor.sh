@@ -206,6 +206,11 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
         assert schemas[name]["properties"]["subtitles"]["default"] is False
     state = project()
     assert state["total"] == 2
+    assert set(state["capabilities"]) == schemas.keys()
+    assert [(t["index"],t["codec"].lower()) for t in state["media"]["audio_tracks"]] == [(2,"aac")], state
+    assert state["markers"] == []
+    assert invoke("get_context", id=2)["cues"] == state["cues"]
+    assert invoke("analyze_subtitles", max_gap=3)["results"][0]["issues"] == ["Long gap"]
     assert state["media"]["video_track"] == 1 and state["media"]["audio_track"] == 2
     click(310, 700)
     click(478, 702, 42, 566)  # Shift
@@ -217,7 +222,15 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert [(c["start"], c["end"]) for c in moved["cues"]] == [(0, 2), (4, 5), (7, 9)]
     ops = [dict(op="update", id=3, text="New"), dict(op="merge", ids=[1, 3])]
     assert tool("edit_subtitles", revision=created["revision"], operations=ops)["isError"]
-    tool("edit_subtitles", revision=moved["revision"], operations=ops)
+    baseline = moved["revision"]
+    preview = invoke("edit_subtitles", revision=baseline, dry_run=True, operations=ops)
+    assert tool("edit_subtitles", revision=baseline, dry_run=True,
+                operations=ops + [dict(op="delete", ids=[999])])["isError"]
+    assert project() == moved
+    actual = invoke("edit_subtitles", revision=baseline, operations=ops)
+    assert actual["ids"] == preview["ids"]
+    assert invoke("project_diff", since=baseline) == dict(preview["diff"],revision=actual["revision"])
+    assert tool("project_diff", since="missing")["isError"]
     assert project()["cues"][0]["text"] == "First\nNew"
     tap(44, ctrl=True)
     undone = project()
@@ -243,6 +256,8 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     click(190, 17)
     click(246, 113)  # Edit > Toggle marker at playhead
     marked = project()
+    assert marked["markers"] == [1.2], marked
+    assert invoke("project_diff", since=rev)["markers"]["after"] == [1.2]
     assert marked["revision"] != rev and marked["cues"] == moved["cues"]
     for action in ["undo", "redo", "save"]:
         stale = tool(action, revision=rev)
@@ -252,6 +267,19 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert tool("redo", revision=marked["revision"])["isError"]
     rev = invoke("redo", revision=rev)["revision"]
     rev = invoke("undo", revision=rev)["revision"]
+    pin = invoke("checkpoint", revision=rev)["checkpoint"]
+    for text in ("One","Two"):
+        invoke("edit_subtitles", revision=project()["revision"],
+               operations=[dict(op="update", id=1, text=text)])
+    changed_rev = project()["revision"]
+    assert tool("restore_checkpoint", revision=rev, checkpoint=pin)["isError"]
+    assert tool("restore_checkpoint", revision=changed_rev, checkpoint="foreign")["isError"]
+    rev = invoke("restore_checkpoint", revision=changed_rev, checkpoint=pin)["revision"]
+    assert project()["cues"] == moved["cues"]
+    rev = invoke("undo", revision=rev)["revision"]
+    assert project()["cues"][0]["text"] == "Two"
+    rev = invoke("redo", revision=rev)["revision"]
+    assert project()["cues"] == moved["cues"]
     assert tool("save", revision=rev, path="/bad")["isError"]
     assert invoke("save", revision=rev)["saved"]
     assert not project()["dirty"] and project()["revision"] != rev
@@ -261,6 +289,7 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert tool("project")["isError"]
     app = launch()
     assert project()["cues"] == moved["cues"]
+    assert tool("restore_checkpoint", revision=project()["revision"], checkpoint=pin)["isError"]
     print("Restart, query, seek, selection, undo, redo, save and reopen passed", flush=True)
 
     blocks = tool("audio_clip", start=2, duration=1)["content"]
