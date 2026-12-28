@@ -95,6 +95,7 @@ const ICONS: &[(&str, &[u8])] = &[
     tabler!("replace"),
     tabler!("scissors"),
     tabler!("search"),
+    tabler!("skip-gaps"),
     tabler!("space"),
     tabler!("square"),
     tabler!("squares"),

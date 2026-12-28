@@ -111,6 +111,23 @@ impl Editor {
                     ),
             )
             .child(clock)
+            .when(self.track_sync.is_none(), |bar| {
+                bar.child(
+                    icon_button(
+                        "skip-gaps",
+                        "skip-gaps",
+                        if width_px < px(850.) {
+                            IconLabel::None
+                        } else {
+                            IconLabel::Text("Skip gaps")
+                        },
+                        self.playback.skip_gaps,
+                        cx.listener(|editor, _, _, cx| editor.toggle_skip_gaps(cx)),
+                        cx,
+                    )
+                    .tooltip("Skip gaps · G · Keep 1.5 s before and after each cue"),
+                )
+            })
             .when(
                 !self.document.project.cues.is_empty()
                     || self.playback.info.as_ref().is_some_and(|info| {
@@ -148,7 +165,7 @@ impl Editor {
                 },
             )
             .when(self.track_sync.is_none(), |bar| {
-                bar.child(self.track_selectors(width_px < px(690.), cx))
+                bar.child(self.track_selectors(width_px < px(730.), cx))
             })
             .child(
                 div()

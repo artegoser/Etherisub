@@ -5,7 +5,7 @@ use gpui::{Context, RenderImage, Window};
 
 use crate::debug_log;
 use crate::media::{self, Media};
-use crate::model::FrameGrid;
+use crate::model::{Cue, FrameGrid};
 
 use super::{Editor, TimelineDrag, View, media_workflows, preview};
 
@@ -28,8 +28,37 @@ pub(super) struct Playback {
     fit_on_open: bool,
     pub(super) skipped_playback_cue: Option<u64>,
     pub(super) loop_cue: bool,
+    pub(super) skip_gaps: bool,
     pub(super) detached_view: bool,
     auto_open_track: bool,
+}
+
+const GAP_CONTEXT: f64 = 1.5;
+
+fn gap_target(cues: &[Cue], time: f64, duration: f64) -> Option<f64> {
+    if cues.is_empty() || time >= duration {
+        return None;
+    }
+    let mut previous: f64 = 0.;
+    let mut next = duration;
+    let mut has_next = false;
+    for cue in cues {
+        if cue.start <= time {
+            if time < cue.end + GAP_CONTEXT {
+                return None;
+            }
+            previous = previous.max(cue.end);
+        } else {
+            next = next.min(cue.start);
+            has_next = true;
+        }
+    }
+    let target = if has_next {
+        next - GAP_CONTEXT
+    } else {
+        duration
+    };
+    (next - previous > 2. * GAP_CONTEXT && time < target).then_some(target)
 }
 
 impl Editor {
@@ -205,6 +234,11 @@ impl Editor {
             .map(|cue| (cue.start, cue.end))
     }
 
+    pub(super) fn toggle_skip_gaps(&mut self, cx: &mut Context<Self>) {
+        self.playback.skip_gaps = !self.playback.skip_gaps;
+        cx.notify();
+    }
+
     pub(super) fn toggle_cue_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cue().is_none() {
             return;
@@ -285,10 +319,21 @@ impl Editor {
                 }
             } else {
                 let end = self.duration();
+                let skip = if self.playback.skip_gaps && self.track_sync.is_none() {
+                    gap_target(&self.document.project.cues, time, end)
+                } else {
+                    None
+                };
+                let time = skip.unwrap_or(time);
                 if time >= end {
                     self.playback.clock = None;
                 }
-                self.set_time(time.min(end), media::Seek::Continue, window, cx);
+                let seek = if skip.is_some() {
+                    media::Seek::Position
+                } else {
+                    media::Seek::Continue
+                };
+                self.set_time(time.min(end), seek, window, cx);
                 if self.playback.clock.is_some() {
                     self.follow_playback_selection(window, cx);
                 }
@@ -663,5 +708,43 @@ impl Editor {
             .start
             .min(((self.duration() * 1.02).max(10.0) - to.span).max(0.0));
         self.animate_view(to, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Project;
+
+    #[test]
+    fn short_gaps_and_overlapping_layers_play_normally() {
+        let mut p = Project::default();
+        p.add(8., 11., "later");
+        p.add(1., 5., "first");
+        assert_eq!(gap_target(&p.cues, 6.5, 20.), None);
+        p.add_layer_cue(3., 7., "overlap", 1);
+        for t in [3., 5., 6.6, 7.8, 8.] {
+            assert_eq!(gap_target(&p.cues, t, 20.), None);
+        }
+    }
+
+    #[test]
+    fn long_gaps_preserve_both_buffers_and_do_not_seek_twice() {
+        let mut p = Project::default();
+        assert_eq!(gap_target(&p.cues, 0., 30.), None);
+        p.add(15., 18., "later");
+        p.add(6., 8., "first");
+        for (time, target) in [
+            (0., Some(4.5)),
+            (4.5, None),
+            (9.499, None),
+            (9.5, Some(13.5)),
+            (13.5, None),
+            (19.49, None),
+            (19.5, Some(30.)),
+            (30., None),
+        ] {
+            assert_eq!(gap_target(&p.cues, time, 30.), target, "at {time}");
+        }
     }
 }

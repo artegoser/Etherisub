@@ -223,6 +223,15 @@ impl Editor {
                     self.quick_offset(window, cx)
                 }
                 "k" | "л" if !event.is_held && !key.modifiers.alt && self.tap_karaoke(cx) => {}
+                "g" | "п"
+                    if !event.is_held
+                        && !key.modifiers.alt
+                        && !key.modifiers.shift
+                        && self.focus.is_focused(window)
+                        && self.track_sync.is_none() =>
+                {
+                    self.toggle_skip_gaps(cx)
+                }
                 "space" if self.focus.is_focused(window) => self.toggle_play(window, cx),
                 "home" | "end" => {
                     let time = if key.key == "home" {
