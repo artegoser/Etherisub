@@ -163,8 +163,8 @@ def request(method, **params):
     return json.loads(client.stdout.readline())["result"]
 
 
-def tool(name, **args):
-    return request("tools/call", name=name, arguments=args)
+def tool(tool_name, **args):
+    return request("tools/call", name=tool_name, arguments=args)
 
 
 def project():
@@ -173,8 +173,8 @@ def project():
     return json.loads(result["content"][0]["text"])
 
 
-def invoke(name, **args):
-    result = tool(name, **args)
+def invoke(tool_name, **args):
+    result = tool(tool_name, **args)
     assert not result.get("isError"), result
     return json.loads(result["content"][0]["text"])
 
@@ -270,6 +270,29 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert tool("redo", revision=marked["revision"])["isError"]
     rev = invoke("redo", revision=rev)["revision"]
     rev = invoke("undo", revision=rev)["revision"]
+    original = invoke("get_styles", id=1)["cue"]
+    rev = invoke("edit_styles", revision=rev, name="Review", from_id=1)["revision"]
+    rev = invoke("edit_subtitles", revision=rev,
+                 operations=[dict(op="update", id=1, style="Review")])["revision"]
+    assert tool("edit_styles", revision=rev, name="Review", font="Bad",
+                values=dict(opacity=2))["isError"]
+    assert invoke("get_styles", id=1)["cue"]["effective"] == original["effective"]
+    rev = invoke("edit_styles", revision=rev, name="Review", font="Serif", alignment="top_right",
+                 margins=[5,7,9], values=dict(outline=5,fill_color=[1,2,3]))["revision"]
+    styles = invoke("get_styles", id=1)
+    assert styles["cue"]["effective"] == styles["styles"]["Review"]
+    assert styles["cue"]["effective"]["alignment"] == "top_right"
+    keys = [dict(property="x",at=0,value=0.25),dict(property="x",at=1,value=0.75)]
+    assert tool("edit_keyframes", revision=rev, id=1, keys=keys+[dict(property="x",at=9)])["isError"]
+    updated = invoke("edit_keyframes", revision=rev, id=1, keys=keys)
+    assert invoke("project_diff", since=rev)["changed"][0]["tracks_changed"]
+    assert len(invoke("get_styles", id=1)["cue"]["tracks"]["x"]["keys"]) == 2
+    rev = updated["revision"]
+    for _ in range(4):
+        rev = invoke("undo", revision=rev)["revision"]
+    assert invoke("get_styles", id=1)["cue"] == original
+    assert "Review" not in project()["styles"]
+    print("Atomic styles, animated tracks and undo passed",flush=True)
     pin = invoke("checkpoint", revision=rev)["checkpoint"]
     for text in ("One","Two"):
         invoke("edit_subtitles", revision=project()["revision"],
@@ -398,6 +421,11 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     invoke("undo", revision=project()["revision"])
     assert not project()["dirty"]
 
+    export = rendered(tool("export_subtitles", format="srt")["content"], ".srt")
+    assert "First" in export.read_text()
+    assert tool("export_subtitles", format="ether")["isError"]
+    assert not project()["dirty"]
+
     other = subprocess.Popen([server["command"], *server["args"]], text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     with other:
@@ -423,7 +451,7 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     click(545, 425)
     wait_for(lambda: not endpoint.exists(), "MCP access did not stop")
     wait_for(lambda: not clip.parent.exists(), "Access revocation left files")
-    assert tool("project")["isError"]
+    assert tool("project")["isError"] and not export.exists()
     tap(1)
     close_editor()
     # High-entropy RGB exercises 4K PNGs larger than the normal RPC envelope.

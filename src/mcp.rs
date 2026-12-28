@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod authoring;
 mod bridge;
 pub mod edit;
 mod files;
@@ -15,6 +16,7 @@ pub use bridge::{Access, Request};
 pub enum Reply {
     Text(Value),
     Media(media::Source, String, Value),
+    Export(Box<crate::model::Project>, authoring::Export),
     Saving(std::sync::mpsc::Receiver<Result<()>>),
 }
 
@@ -23,6 +25,9 @@ impl Reply {
         match self {
             Self::Text(value) => Ok(json!({"content":[{"type":"text","text":value.to_string()}]})),
             Self::Media(source, name, args) => source.read(&name, args, files, client),
+            Self::Export(project, options) => {
+                Self::Text(options.write(&project, files, client)?).content(files, client)
+            }
             Self::Saving(done) => {
                 done.recv_timeout(std::time::Duration::from_secs(25))??;
                 Self::Text(json!({"saved":true})).content(files, client)
@@ -83,6 +88,7 @@ pub fn tools() -> Vec<Value> {
         ),
     ];
     list.extend(inspect::tools());
+    list.extend(authoring::tools());
     list.extend(media::tools());
     list
 }

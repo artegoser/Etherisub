@@ -296,7 +296,7 @@ impl Property {
         }
     }
 
-    fn in_bounds(self, value: Value) -> bool {
+    pub(crate) fn in_bounds(self, value: Value) -> bool {
         self.valid(value)
             && match value {
                 Value::Scalar(n) if self.pixel_axis().is_some() => n == self.rendered(n),

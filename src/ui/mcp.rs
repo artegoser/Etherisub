@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{Editor, Save, Tab};
 use crate::mcp::{
-    Access, Reply, Request,
+    Access, Reply, Request, authoring,
     edit::Batch,
     inspect::{self, Revisions},
     media::Source,
@@ -166,7 +166,7 @@ impl Editor {
     }
 
     fn revision(&self) -> String {
-        let project = &self.document.project;
+        let project: &Project = &self.document.project;
         let mut hash = DefaultHasher::new();
         self.document.revision().hash(&mut hash);
         self.episodes.revision.hash(&mut hash);
@@ -234,13 +234,14 @@ impl Editor {
             };
             return Ok(Reply::Media(source, name.to_owned(), args));
         }
-        let project = &self.document.project;
+        let project: &Project = &self.document.project;
         if matches!(
             name,
-            "analyze_subtitles" | "get_context" | "checkpoint" | "project_diff"
+            "get_styles" | "analyze_subtitles" | "get_context" | "checkpoint" | "project_diff"
         ) {
             let revision = self.revision();
             let mut result = match name {
+                "get_styles" => authoring::styles(project, args)?,
                 "get_context" => inspect::context(project, args, self.playback.time)?,
                 "analyze_subtitles" => inspect::analyze(project, args)?,
                 "checkpoint" => {
@@ -269,7 +270,7 @@ impl Editor {
             )?;
             state["revision"] = json!(self.revision());
             if name == "project" {
-                let project = &self.document.project;
+                let project: &Project = &self.document.project;
                 state["markers"] = json!(project.markers);
                 state["capabilities"] = json!(
                     crate::mcp::tools()
@@ -294,8 +295,32 @@ impl Editor {
             }
             return Ok(Reply::Text(state));
         }
+        if name == "export_subtitles" {
+            return Ok(Reply::Export(
+                Box::new(project.clone()),
+                serde_json::from_value(args)?,
+            ));
+        }
         self.require_idle(window, cx)?;
         match name {
+            "edit_styles" | "edit_keyframes" => {
+                let mut draft = project.clone();
+                let mut result = if name == "edit_styles" {
+                    let edit: authoring::StyleEdit = serde_json::from_value(args)?;
+                    self.check_revision(&edit.revision)?;
+                    edit.apply(&mut draft)?
+                } else {
+                    let edit: authoring::Keys = serde_json::from_value(args)?;
+                    self.check_revision(&edit.revision)?;
+                    edit.apply(&mut draft)?
+                };
+                draft.validate()?;
+                if draft != *project {
+                    self.apply_agent_edit(draft, self.selected, window, cx);
+                }
+                result["revision"] = json!(self.revision());
+                return Ok(Reply::Text(result));
+            }
             "restore_checkpoint" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
