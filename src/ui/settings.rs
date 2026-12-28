@@ -112,7 +112,7 @@ impl Settings {
     }
 }
 
-pub(super) fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {

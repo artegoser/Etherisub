@@ -2561,6 +2561,7 @@ dependencies = [
  "fontdb 0.23.0",
  "futures-lite 2.6.1",
  "geo",
+ "getrandom 0.4.3",
  "gpui",
  "gpui-component",
  "image",

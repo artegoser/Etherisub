@@ -1,6 +1,7 @@
 mod debug_log;
 mod formats;
 mod libass;
+mod mcp;
 mod media;
 mod model;
 mod subtitle_tracks;
@@ -21,6 +22,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the active editor to an MCP client over standard input and output
+    Mcp,
     /// Open a project, subtitle file or media file in the editor
     Open { path: Option<PathBuf> },
     /// Convert between Etherisub projects, ETHS, SRT, WebVTT, ASS, SSA, LRC and TTML
@@ -84,6 +87,7 @@ enum Command {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Some(Command::Mcp) => mcp::serve(),
         Some(Command::Convert { input, output, fps }) => {
             if fps.is_none()
                 && formats::Format::from_path(&input)? == formats::Format::Ass

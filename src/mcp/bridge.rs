@@ -1,0 +1,127 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    path::PathBuf,
+    sync::mpsc,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Endpoint {
+    port: u16,
+    token: [u8; 32],
+}
+
+fn path() -> Result<PathBuf> {
+    Ok(crate::ui::config_dir()
+        .context("No configuration directory")?
+        .join("etherisub/mcp.json"))
+}
+
+pub(super) fn line(input: &mut impl BufRead, limit: u64) -> Result<Option<Vec<u8>>> {
+    let mut buffer = Vec::new();
+    let len = input.take(limit + 1).read_until(b'\n', &mut buffer)?;
+    ensure!(len as u64 <= limit, "Message too large");
+    Ok((len != 0).then_some(buffer))
+}
+
+pub(super) fn call(name: &str, args: Value) -> Result<Value> {
+    let endpoint: Endpoint = serde_json::from_slice(
+        &fs::read(path()?).context("Open Etherisub and enable MCP in Settings")?,
+    )?;
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port))
+        .context("Enable MCP in the open editor")?;
+    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    socket.write_all(&endpoint.token)?;
+    serde_json::to_writer(&socket, &(name, args))?;
+    writeln!(socket)?;
+    let bytes =
+        line(&mut BufReader::new(socket), 16 * 1024 * 1024)?.context("Editor disconnected")?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub struct Request {
+    pub name: String,
+    pub args: Value,
+    pub reply: mpsc::Sender<Result<Value>>,
+}
+
+pub struct Access {
+    endpoint: Endpoint,
+    sender: async_channel::Sender<Request>,
+}
+
+impl Access {
+    pub fn start() -> Result<(Self, async_channel::Receiver<Request>)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let mut token = [0; 32];
+        getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let endpoint = Endpoint { port, token };
+        let path = path()?;
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&file, &endpoint)?;
+        file.persist(path)?;
+        let (sender, receiver) = async_channel::bounded(1);
+        let access = Self {
+            endpoint,
+            sender: sender.clone(),
+        };
+        std::thread::Builder::new()
+            .name("mcp".into())
+            .spawn(move || {
+                for socket in listener.incoming().flatten() {
+                    if sender.is_closed() {
+                        break;
+                    }
+                    let _ = handle(socket, &token, &sender);
+                }
+            })?;
+        Ok((access, receiver))
+    }
+}
+
+impl Drop for Access {
+    fn drop(&mut self) {
+        self.sender.close();
+        // Wake accept even when no agent is connected.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.endpoint.port));
+        if let Ok(path) = path()
+            && let Ok(data) = fs::read(&path)
+            && serde_json::from_slice::<Endpoint>(&data).ok().as_ref() == Some(&self.endpoint)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn handle(
+    mut socket: TcpStream,
+    token: &[u8; 32],
+    sender: &async_channel::Sender<Request>,
+) -> Result<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut provided = [0; 32];
+    socket.read_exact(&mut provided)?;
+    ensure!(provided == *token, "Access denied");
+    let bytes = line(&mut BufReader::new(&socket), 1024 * 1024)?.context("Missing tool call")?;
+    let (name, args) = serde_json::from_slice(&bytes)?;
+    let (reply, result) = mpsc::channel();
+    sender
+        .send_blocking(Request { name, args, reply })
+        .context("Access disabled")?;
+    let value = result
+        .recv_timeout(Duration::from_secs(25))?
+        .unwrap_or_else(|e| super::failure(format!("{e:#}")));
+    serde_json::to_writer(&socket, &value)?;
+    writeln!(socket)?;
+    Ok(())
+}

@@ -13,6 +13,7 @@ static-ffmpeg = ["ffmpeg-next/static"]
 [dependencies]
 anyhow = "1"
 async-channel = "2"
+getrandom = "0.4"
 ciborium = "0.2.2"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.17"

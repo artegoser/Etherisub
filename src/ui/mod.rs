@@ -28,6 +28,7 @@ mod scrolling;
 mod selector;
 mod session;
 mod settings;
+pub(crate) use settings::config_dir;
 mod speakers;
 mod subtitle_layout;
 mod subtitle_settings;
