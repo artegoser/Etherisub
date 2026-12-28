@@ -63,15 +63,16 @@ struct Clip {
 pub struct Source {
     pub path: PathBuf,
     pub duration: f64,
-    pub video: bool,
+    pub video: Option<usize>,
     pub audio: Option<usize>,
 }
 
 impl Source {
     pub fn read(self, name: &str, args: Value) -> Result<Value> {
         ensure!(self.path.is_file(), "The active media file is unavailable");
-        ensure!(self.video || name == "audio_clip", "No video loaded");
+
         if name == "video_stream" {
+            ensure!(self.video.is_some(), "No video loaded");
             return stream(&self.path, serde_json::from_value(args)?);
         }
         let Clip { start, duration } = serde_json::from_value(args)?;
@@ -89,7 +90,8 @@ impl Source {
                 json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(wav(&pcm))})
             }
             "video_clip" => {
-                let data = video_clip(&self.path, self.audio, start, duration)?;
+                let video = self.video.context("No video loaded")?;
+                let data = video_clip(&self.path, video, self.audio, start, duration)?;
                 resource(
                     format!("etherisub://clip/{start}/{duration}.mp4"),
                     "video/mp4",
@@ -175,7 +177,13 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
     bytes
 }
 
-fn video_clip(path: &Path, audio: Option<usize>, start: f64, duration: f64) -> Result<Vec<u8>> {
+fn video_clip(
+    path: &Path,
+    video: usize,
+    audio: Option<usize>,
+    start: f64,
+    duration: f64,
+) -> Result<Vec<u8>> {
     let dir = tempfile::tempdir()?;
     let output = dir.path().join("clip.mp4");
     let mut command = Command::new("ffmpeg");
@@ -195,7 +203,7 @@ fn video_clip(path: &Path, audio: Option<usize>, start: f64, duration: f64) -> R
             "-t",
             &duration.to_string(),
             "-map",
-            "0:V:0",
+            &format!("0:{video}"),
             "-map_metadata",
             "-1",
             "-map_chapters",
@@ -274,7 +282,7 @@ mod tests {
             Source {
                 path: path.clone(),
                 duration: 4.,
-                video: true,
+                video: Some(0),
                 audio: None,
             }
             .read("video_stream", args)

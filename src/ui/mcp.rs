@@ -130,7 +130,7 @@ impl Editor {
                     .context("Missing media")?,
                 duration: info.duration,
                 audio: info.selected_audio,
-                video: info.video,
+                video: info.selected_video,
             };
             return Ok(Reply::Media(source, name.to_owned(), args));
         }
@@ -143,10 +143,13 @@ impl Editor {
         state["revision"] = json!(self.revision());
         state["playhead"] = json!(self.playback.time);
         state["selected"] = json!(self.selected_cue_ids());
-        state["media"]=json!(self.playback.info.as_ref().map(|info|json!({
-            "video":info.video,"audio":info.audio,"duration":info.duration,"audio_track":info.selected_audio,
-            "width":info.width,"height":info.height
-        })));
+        state["media"] = json!(self.playback.info.as_ref().map(|info| {
+            json!({
+                "video": info.video, "audio": info.audio, "duration": info.duration,
+                "video_track": info.selected_video, "audio_track": info.selected_audio,
+                "width": info.width, "height": info.height
+            })
+        }));
         Ok(Reply::Text(state))
     }
 
