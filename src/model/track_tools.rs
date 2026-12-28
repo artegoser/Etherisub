@@ -507,7 +507,7 @@ impl Project {
         true
     }
 
-    fn remap_style_names(&mut self, names: &BTreeMap<String, String>) {
+    pub(crate) fn remap_style_names(&mut self, names: &BTreeMap<String, String>) {
         use super::formatting::Change;
         for cue in &mut self.cues {
             let resets = cue

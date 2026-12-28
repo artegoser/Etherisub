@@ -18,6 +18,44 @@ enum WriteOutcome {
 }
 
 impl Editor {
+    pub(in crate::ui) fn read_document(
+        path: &Path,
+        remove_unused: bool,
+    ) -> anyhow::Result<(Project, bool, Vec<&'static str>)> {
+        Format::from_path(path).and_then(|format| {
+            let (project, warnings) = formats::read(path)?;
+            let (mut project, warnings) = formats::for_editing(project, warnings);
+            if format != Format::Project && remove_unused {
+                project.retain_used_styles();
+            }
+            let prepare = |project: &mut Project| {
+                project.separate_layer_overlaps();
+                if format != Format::Project {
+                    return;
+                }
+                let Some(media) = &mut project.media else {
+                    return;
+                };
+                let linked = path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(&*media);
+                *media = linked
+                    .canonicalize()
+                    .or_else(|_| std::path::absolute(&linked))
+                    .unwrap_or(linked);
+            };
+            prepare(&mut project);
+            if let Some(workspace) = &mut project.workspace {
+                for tab in &mut std::sync::Arc::make_mut(workspace).others {
+                    *tab = formats::for_editing(std::mem::take(tab), Vec::new()).0;
+                    prepare(tab);
+                }
+            }
+            Ok((project, format != Format::Project, warnings))
+        })
+    }
+
     pub(in crate::ui) fn install_project(
         &mut self,
         mut project: Project,
@@ -265,38 +303,7 @@ impl Editor {
             .remove_unused_styles_on_import;
         let task = cx.background_spawn(async move {
             let path = std::path::absolute(&path).unwrap_or(path);
-            let result = Format::from_path(&path).and_then(|format| {
-                let (project, warnings) = formats::read(&path)?;
-                let (mut project, warnings) = formats::for_editing(project, warnings);
-                if format != Format::Project && remove_unused {
-                    project.retain_used_styles();
-                }
-                let prepare = |project: &mut Project| {
-                    project.separate_layer_overlaps();
-                    if format != Format::Project {
-                        return;
-                    }
-                    let Some(media) = &mut project.media else {
-                        return;
-                    };
-                    let linked = path
-                        .parent()
-                        .unwrap_or_else(|| Path::new("."))
-                        .join(&*media);
-                    *media = linked
-                        .canonicalize()
-                        .or_else(|_| std::path::absolute(&linked))
-                        .unwrap_or(linked);
-                };
-                prepare(&mut project);
-                if let Some(workspace) = &mut project.workspace {
-                    for tab in &mut std::sync::Arc::make_mut(workspace).others {
-                        *tab = formats::for_editing(std::mem::take(tab), Vec::new()).0;
-                        prepare(tab);
-                    }
-                }
-                Ok((project, format != Format::Project, warnings))
-            });
+            let result = Self::read_document(&path, remove_unused);
             (path, result)
         });
         cx.spawn_in(window, async move |editor, cx| {
@@ -486,7 +493,7 @@ impl Editor {
         path: PathBuf,
         kind: Save,
         sampling: Option<u32>,
-        completion: Option<std::sync::mpsc::Sender<anyhow::Result<()>>>,
+        completion: Option<(std::sync::mpsc::Sender<anyhow::Result<()>>, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -515,6 +522,7 @@ impl Editor {
             snapshot.fps = f64::from(rate);
             snapshot.frames = Default::default();
         }
+        let overwrite = completion.as_ref().is_none_or(|(_, overwrite)| *overwrite);
         let task = cx.background_spawn(async move {
             let path = std::path::absolute(&path).unwrap_or(path);
             let result = Format::from_path(&path).and_then(|actual| {
@@ -524,7 +532,7 @@ impl Editor {
                 );
                 let file = formats::PreparedExport::new(&snapshot, &path, !saving_project)?;
                 if saving_project {
-                    file.save().map(WriteOutcome::Saved)
+                    file.save_to_destination(overwrite).map(WriteOutcome::Saved)
                 } else {
                     Ok(WriteOutcome::Review(Box::new(file)))
                 }
@@ -559,13 +567,13 @@ impl Editor {
                             message.push_str(&format!(" · {}", warnings.join(" · ")));
                         }
                         editor.status(message, cx);
-                        if let Some(done) = completion {
+                        if let Some((done, _)) = completion {
                             let _ = done.send(Ok(()));
                         }
                     }
                     Err(error) => {
                         editor.report(format!("{error:#}"), cx);
-                        if let Some(done) = completion {
+                        if let Some((done, _)) = completion {
                             let _ = done.send(Err(error));
                         }
                     }

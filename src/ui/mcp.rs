@@ -1,4 +1,5 @@
 mod controls;
+mod projects;
 mod sync;
 
 use std::collections::BTreeSet;
@@ -131,6 +132,32 @@ impl Editor {
                     if receiver.is_closed() {
                         break;
                     }
+                    let prepared = if matches!(
+                        request.name.as_str(),
+                        "new_project"
+                            | "close_project"
+                            | "save_as"
+                            | "open_project"
+                            | "load_media"
+                            | "import_subtitles"
+                            | "switch_track"
+                    ) {
+                        let job = editor.update_in(cx, |editor, window, cx| {
+                            editor.prepare_project(
+                                request.name.clone(),
+                                request.args.take(),
+                                window,
+                                cx,
+                            )
+                        });
+                        match job {
+                            Ok(Ok(task)) => Some(task.await),
+                            Ok(Err(error)) => Some(Err(error)),
+                            Err(_) => break,
+                        }
+                    } else {
+                        None
+                    };
                     let sync = if request.name == "sync_subtitles" {
                         let job = editor.update_in(cx, |editor, window, cx| {
                             editor.estimate_sync(request.args.take(), window, cx)
@@ -151,7 +178,9 @@ impl Editor {
                             std::time::Instant::now() < request.deadline,
                             "Request expired"
                         );
-                        let result = if let Some(estimate) = sync {
+                        let result = if let Some(action) = prepared {
+                            editor.finish_project(action?, window, cx)
+                        } else if let Some(estimate) = sync {
                             editor.finish_sync(estimate?, window, cx)
                         } else {
                             editor.call_mcp(&request.name, request.args, &mut revisions, window, cx)
@@ -221,6 +250,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
+        if name == "list_tracks" {
+            return Ok(Reply::Text(self.list_tracks()));
+        }
         if matches!(
             name,
             "playback"
@@ -311,6 +343,11 @@ impl Editor {
                         .map(|t| t["name"].clone())
                         .collect::<Vec<_>>()
                 );
+                state["path"] = json!(self.document.path);
+                state["loading"] = json!(self.playback.loading);
+                state["media_path"] = json!(project.media);
+                state["width"] = json!(project.width);
+                state["height"] = json!(project.height);
                 state["fps"] = json!(project.fps);
                 state["styles"] = json!(project.styles.keys().collect::<Vec<_>>());
                 state["layers"] = json!(project.layers);
@@ -428,7 +465,7 @@ impl Editor {
                         .clone()
                         .context("Use Save As in Etherisub first")?;
                     let (done, result) = std::sync::mpsc::channel();
-                    self.prepare_file(path, Save::Project, None, Some(done), window, cx);
+                    self.prepare_file(path, Save::Project, None, Some((done, true)), window, cx);
                     return Ok(Reply::Saving(result));
                 }
                 ensure!(

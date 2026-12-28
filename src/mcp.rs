@@ -6,6 +6,7 @@ pub mod edit;
 mod files;
 pub mod inspect;
 pub mod media;
+mod projects;
 
 use std::io::{self, Write};
 
@@ -94,10 +95,11 @@ pub fn tools() -> Vec<Value> {
         action("redo", "Redo the most recently undone editor action."),
         action(
             "save",
-            "Save all changes to the current .ether project. For untitled projects use Save As in the editor first.",
+            "Save all changes to the current .ether project. For untitled projects use save_as.",
         ),
     ];
     list.extend(controls::tools());
+    list.extend(projects::tools());
     list.extend(inspect::tools());
     list.extend(authoring::tools());
     list.extend(media::tools());

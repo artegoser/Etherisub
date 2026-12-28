@@ -68,6 +68,7 @@ pub struct Info {
     pub video: bool,
     pub audio: bool,
     pub selected_video: Option<usize>,
+    pub video_tracks: Vec<(usize, [u32; 2])>,
     pub selected_audio: Option<usize>,
     pub audio_tracks: Vec<crate::subtitle_tracks::AudioTrack>,
     pub subtitles: Vec<crate::subtitle_tracks::Track>,
@@ -186,6 +187,7 @@ impl Media {
     pub fn open(
         path: PathBuf,
         selected_audio: Option<usize>,
+        selected_video: Option<usize>,
         index_frames: bool,
         cached_waveform: Option<(usize, f64)>,
     ) -> Self {
@@ -198,7 +200,7 @@ impl Media {
         let worker_audio = Arc::clone(&audio);
         thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let mut reader = Input::open(&path)?;
+                let mut reader = Input::open_selected(&path, selected_video)?;
                 let mut info = reader.info.clone();
                 if crate::subtitle_tracks::Container::from_path(&path).is_some() {
                     info.subtitles = crate::subtitle_tracks::inspect(&reader.container);
@@ -244,16 +246,19 @@ impl Media {
                     let index_control = worker_control.clone();
                     let indexed = send.clone();
                     thread::spawn(move || {
-                        let frames = match frame_index::read(&index_path, &index_control) {
-                            Ok(frames) => Some(frames).filter(|frames| !frames.starts().is_empty()),
-                            Err(error) => {
-                                crate::debug_log::event(
-                                    "media.frame_index",
-                                    format_args!("{error:#}"),
-                                );
-                                None
-                            }
-                        };
+                        let frames =
+                            match frame_index::read(&index_path, &index_control, selected_video) {
+                                Ok(frames) => {
+                                    Some(frames).filter(|frames| !frames.starts().is_empty())
+                                }
+                                Err(error) => {
+                                    crate::debug_log::event(
+                                        "media.frame_index",
+                                        format_args!("{error:#}"),
+                                    );
+                                    None
+                                }
+                            };
                         let _ = indexed.send(Event::FrameGrid(frames));
                     });
                 }
@@ -405,8 +410,15 @@ pub(crate) fn probe_video(path: &Path) -> Result<Option<([u32; 2], f64)>> {
     Ok(video_stream(&input).map(|stream| (video_size(&stream), video_fps(&stream))))
 }
 
+pub(crate) fn probe_media(path: &Path) -> Result<Info> {
+    Ok(Input::open(path)?.info)
+}
+
 impl Input {
     fn open(path: &Path) -> Result<Self> {
+        Self::open_selected(path, None)
+    }
+    fn open_selected(path: &Path, selected: Option<usize>) -> Result<Self> {
         ff::init()?;
         let container =
             ff::format::input(path).with_context(|| format!("Open {}", path.display()))?;
@@ -418,7 +430,20 @@ impl Input {
             start as f64 / 1_000_000.0
         };
         let duration = container.duration().max(0) as f64 / 1_000_000.0;
-        let video = video_stream(&container);
+        let video_tracks = container
+            .streams()
+            .filter(|s| {
+                s.parameters().medium() == Medium::Video
+                    && !s
+                        .disposition()
+                        .contains(ff::format::stream::Disposition::ATTACHED_PIC)
+            })
+            .map(|s| (s.index(), video_size(&s)))
+            .collect::<Vec<_>>();
+        let video = selected
+            .filter(|i| video_tracks.iter().any(|(index, _)| index == i))
+            .and_then(|i| container.stream(i))
+            .or_else(|| video_stream(&container));
         let selected_audio = container
             .streams()
             .best(Medium::Audio)
@@ -450,6 +475,7 @@ impl Input {
             duration,
             video: video.is_some(),
             selected_video: video.as_ref().map(|stream| stream.index()),
+            video_tracks,
             audio,
             selected_audio,
             audio_tracks: Vec::new(),
@@ -697,8 +723,7 @@ impl<'a> VideoReader<'a> {
     fn open(input: &'a mut Input, prefer_hardware: bool) -> Result<Self> {
         let stream = input
             .container
-            .streams()
-            .best(Medium::Video)
+            .stream(input.info.selected_video.context("No video stream")?)
             .context("No video stream")?;
         let (index, time_base) = (stream.index(), f64::from(stream.time_base()));
         let mut context = ff::codec::context::Context::from_parameters(stream.parameters())?;

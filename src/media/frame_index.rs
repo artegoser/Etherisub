@@ -7,14 +7,14 @@ use super::{Control, Input, VideoReader};
 use crate::model::FrameGrid;
 use crate::subtitle_tracks::read_packet;
 
-pub(super) fn read(path: &Path, control: &Control) -> Result<FrameGrid> {
-    let mut input = Input::open(path)?;
+pub(super) fn read(path: &Path, control: &Control, selected: Option<usize>) -> Result<FrameGrid> {
+    let mut input = Input::open_selected(path, selected)?;
     if let Some(frames) = packet_index(&mut input, control)? {
         return Ok(frames);
     }
     // Codecs with hidden frames, multiple frames per packet, or missing PTS
     // need the decoder's display timestamps. There is no pixel readback here.
-    let mut input = Input::open(path)?;
+    let mut input = Input::open_selected(path, selected)?;
     let fps = input.info.fps;
     let mut reader = VideoReader::open(&mut input, false)?;
     let mut starts = Vec::new();
@@ -34,8 +34,7 @@ fn packet_index(input: &mut Input, control: &Control) -> Result<Option<FrameGrid
     use ff::codec::Id;
     let stream = input
         .container
-        .streams()
-        .best(ff::media::Type::Video)
+        .stream(input.info.selected_video.context("No video stream")?)
         .context("Find the video stream")?;
     // These container/codec combinations store one displayed picture per
     // dated packet. Sorting PTS restores presentation order for B-frames.

@@ -27,12 +27,13 @@ pub(super) struct Playback {
     pub(super) waiting_picture: bool,
     pub(super) upcoming_pictures: Vec<media::PreviewFrame>,
     pub(super) clamp_restored_playhead: bool,
-    fit_on_open: bool,
+    pub(super) fit_on_open: bool,
+    pub(super) keep_canvas: bool,
     pub(super) skipped_playback_cue: Option<u64>,
     pub(super) loop_cue: bool,
     pub(super) skip_gaps: bool,
     pub(super) detached_view: bool,
-    auto_open_track: bool,
+    pub(super) auto_open_track: bool,
 }
 
 const GAP_CONTEXT: f64 = 1.5;
@@ -396,7 +397,7 @@ impl Editor {
                     self.playback.loading = false;
                     self.playback.indexing_frames &= info.video;
                     self.playback.waiting_picture &= info.video;
-                    if info.video {
+                    if info.video && !self.playback.keep_canvas {
                         self.document
                             .update_video_info(&info, self.playback.fit_on_open);
                         self.sync_inspector(self.playback.time, false, window, cx);
@@ -600,6 +601,7 @@ impl Editor {
         self.playback.media = Some(Media::open(
             path,
             info.and_then(|info| info.selected_audio),
+            info.and_then(|info| info.selected_video),
             self.playback.indexing_frames,
             cached,
         ));
@@ -656,6 +658,7 @@ impl Editor {
         {
             self.document.embedded = None;
         }
+        self.playback.keep_canvas = false;
         self.playback.auto_open_track = edited && self.document.project.cues.is_empty();
         if self.document.project.media.as_ref() != Some(&path) {
             self.document.project.canvas_from_video = false;
@@ -671,7 +674,7 @@ impl Editor {
         self.audio_timeline.reset(window);
         self.clear_picture(window);
         self.playback.speed = None;
-        self.playback.media = Some(Media::open(path, None, true, None));
+        self.playback.media = Some(Media::open(path, None, None, true, None));
         self.playback.loading = true;
         self.playback.indexing_frames = true;
         self.playback.waiting_picture = true;

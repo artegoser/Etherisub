@@ -43,7 +43,7 @@ impl Editor {
         }
     }
 
-    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_vector(true, window, cx);
         self.preview_tool = super::vector_preview::Tool::Select;
         self.preview_drag = None;

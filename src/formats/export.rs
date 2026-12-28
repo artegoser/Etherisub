@@ -136,9 +136,16 @@ impl PreparedExport {
     }
 
     pub fn save(self) -> Result<Vec<&'static str>> {
-        self.file
-            .persist(&self.path)
-            .with_context(|| format!("Save {}", self.path.display()))?;
+        self.save_to_destination(true)
+    }
+
+    pub fn save_to_destination(self, overwrite: bool) -> Result<Vec<&'static str>> {
+        if overwrite {
+            self.file.persist(&self.path)
+        } else {
+            self.file.persist_noclobber(&self.path)
+        }
+        .with_context(|| format!("Save {}", self.path.display()))?;
         Ok(self.warnings)
     }
 }

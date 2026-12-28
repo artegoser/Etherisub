@@ -65,6 +65,52 @@ impl Editor {
         }
     }
 
+    pub(super) fn install_track(
+        &mut self,
+        mut project: crate::model::Project,
+        warnings: Vec<&'static str>,
+        source: PathBuf,
+        track: Track,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_inline(false, window, cx);
+        if let Some(info) = &self.playback.info {
+            project.fps = info.fps;
+            if info.video {
+                project.fit_video_canvas([info.width, info.height]);
+            }
+        }
+        let workspace = self.episodes.is_workspace();
+        if !workspace {
+            self.discard_current_recovery(cx);
+        }
+        let path = self.document.path.clone();
+        self.document.switch_track(
+            project,
+            Some(Embedded {
+                path: source,
+                index: track.index,
+                format: track.format,
+            }),
+        );
+        if workspace {
+            self.document.path = path;
+            self.episodes.changed();
+        }
+        self.reset_track_view(window, cx);
+        self.playback.clock = None;
+        if let Some(id) = self.document.project.sorted().first().map(|cue| cue.id) {
+            self.select(id, true, window, cx);
+        } else {
+            self.seek(0.0, window, cx);
+        }
+        let mut status = format!("Editing {}", track.label());
+        if !warnings.is_empty() {
+            status.push_str(&format!(" · {}", warnings.join(" · ")));
+        }
+        self.status(status, cx);
+    }
     pub(super) fn open_track(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.document.project.media.clone() else {
             return;
@@ -96,44 +142,8 @@ impl Editor {
                     return;
                 }
                 match result {
-                    Ok((mut project, warnings)) => {
-                        editor.finish_inline(false, window, cx);
-                        if let Some(info) = &editor.playback.info {
-                            project.fps = info.fps;
-                            if info.video {
-                                project.fit_video_canvas([info.width, info.height]);
-                            }
-                        }
-                        let workspace = editor.episodes.is_workspace();
-                        if !workspace {
-                            editor.discard_current_recovery(cx);
-                        }
-                        let path = editor.document.path.clone();
-                        editor.document.switch_track(
-                            project,
-                            Some(Embedded {
-                                path: source,
-                                index: track.index,
-                                format: track.format,
-                            }),
-                        );
-                        if workspace {
-                            editor.document.path = path;
-                            editor.episodes.changed();
-                        }
-                        editor.reset_track_view(window, cx);
-                        editor.playback.clock = None;
-                        if let Some(id) = editor.document.project.sorted().first().map(|cue| cue.id)
-                        {
-                            editor.select(id, true, window, cx);
-                        } else {
-                            editor.seek(0.0, window, cx);
-                        }
-                        let mut status = format!("Editing {}", track.label());
-                        if !warnings.is_empty() {
-                            status.push_str(&format!(" · {}", warnings.join(" · ")));
-                        }
-                        editor.status(status, cx);
+                    Ok((project, warnings)) => {
+                        editor.install_track(project, warnings, source, track, window, cx);
                     }
                     Err(error) => editor.report(format!("{error:#}"), cx),
                 }
