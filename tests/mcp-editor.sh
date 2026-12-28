@@ -433,6 +433,11 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     # Cue 3 is empty on disk. A render must use its unsaved text from the editor.
     invoke("edit_subtitles", revision=project()["revision"],
            operations=[dict(op="update", id=3, text="UNSAVED SUBTITLE")])
+    tap(49, ctrl=True)  # Ctrl+N on a dirty document
+    assert "unsaved" in invoke("get_ui_state")["dialogs"]
+    assert tool("playback", action="play")["isError"]
+    tap(1)
+    assert invoke("get_ui_state")["dialogs"] == []
     assert tool("video_frame", time=4.5, subtitles="false")["isError"]
     raw = rendered(tool("video_frame", time=4.5, subtitles=False)["content"], ".png")
     burned = rendered(tool("video_frame", time=4.5, subtitles=True)["content"], ".png")
