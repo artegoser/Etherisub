@@ -176,6 +176,7 @@ pub fn run(path: Option<PathBuf>) {
                 Ok(main_window) => {
                     cx.on_window_closed(move |cx| {
                         if !cx.windows().contains(&main_window.into()) {
+                            cx.set_global(mcp::Session::default());
                             // X11 still holds its client state during the close callback.
                             cx.spawn(async |cx| {
                                 let _ = cx.update(|cx| cx.quit());

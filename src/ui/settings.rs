@@ -93,6 +93,11 @@ struct CustomTheme {
 }
 
 impl Settings {
+    fn persist(&self) -> Result<()> {
+        let path = settings_path().context("No settings directory is available")?;
+        save_settings(&path, self)
+    }
+
     pub(super) fn embedded_fonts_workflow(&self) -> bool {
         self.embedded_fonts_workflow
     }
@@ -178,10 +183,7 @@ impl Editor {
     ) -> bool {
         let mut settings = cx.global::<Settings>().clone();
         edit(&mut settings);
-        if let Err(error) = settings_path()
-            .context("No settings directory is available")
-            .and_then(|path| save_settings(&path, &settings))
-        {
+        if let Err(error) = settings.persist() {
             self.report(error, cx);
             return false;
         }
@@ -337,12 +339,32 @@ impl SettingsView {
             .gap(px(8.0))
             .child(
                 Checkbox::new("agent-access")
-                    .label("Allow access for this session")
+                    .label("Allow access now")
                     .checked(Session::enabled(cx))
                     .on_click(cx.listener(|view, enabled, _, cx| {
                         view.feedback = Session::set(*enabled, cx)
                             .err()
                             .map(|e| (format!("Couldn’t change access. {e:#}"), true));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("agent-startup")
+                    .label("Allow access automatically on startup")
+                    .checked(cx.global::<Settings>().mcp_on_startup)
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|view, enabled, _, cx| {
+                        let mut settings = cx.global::<Settings>().clone();
+                        settings.mcp_on_startup = *enabled;
+                        view.feedback = match settings.persist() {
+                            Ok(()) => {
+                                cx.set_global(settings);
+                                Session::set(*enabled, cx)
+                                    .err()
+                                    .map(|e| (format!("Couldn’t change access. {e:#}"), true))
+                            }
+                            Err(e) => Some((format!("Couldn’t save startup setting. {e:#}"), true)),
+                        };
                         cx.notify();
                     })),
             )
@@ -595,9 +617,7 @@ impl SettingsView {
         self.saving = true;
         self.error = None;
         let task = cx.background_spawn(async move {
-            let result = settings_path()
-                .context("No settings directory is available")
-                .and_then(|path| save_settings(&path, &settings));
+            let result = settings.persist();
             (settings, result)
         });
         cx.spawn_in(window, async move |view, cx| {

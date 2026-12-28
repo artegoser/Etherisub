@@ -19,7 +19,9 @@ impl Session {
     }
 
     pub fn set(enabled: bool, cx: &mut App) -> Result<()> {
-        cx.set_global(Self(enabled.then(Access::start).transpose()?));
+        if Self::enabled(cx) != enabled {
+            cx.set_global(Self(enabled.then(Access::start).transpose()?));
+        }
         Ok(())
     }
 }
@@ -58,7 +60,7 @@ fn snapshot(project: &Project, args: Value) -> Result<Value> {
 }
 
 impl Editor {
-    pub(super) fn watch_mcp(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn watch_mcp(&mut self, window: &Window, cx: &mut Context<Self>) {
         cx.set_global(Session::default());
         cx.observe_global_in::<Session>(window, |_, window, cx| {
             let Some((_, receiver)) = &cx.global::<Session>().0 else {
@@ -80,6 +82,11 @@ impl Editor {
             .detach();
         })
         .detach();
+        if cx.global::<super::settings::Settings>().mcp_on_startup
+            && let Err(error) = Session::set(true, cx)
+        {
+            self.report(format!("Couldn’t start MCP. {error:#}"), cx);
+        }
     }
 
     fn revision(&self) -> String {
