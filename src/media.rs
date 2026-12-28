@@ -1175,6 +1175,39 @@ struct AudioReader {
     eof: bool,
 }
 
+/// A short mono excerpt on the same presentation clock as the waveform.
+pub(crate) fn audio_excerpt(
+    path: &Path,
+    index: usize,
+    start: f64,
+    duration: f64,
+    rate: u32,
+) -> Result<Vec<i16>> {
+    ensure!(
+        (0.0..=30.).contains(&duration) && start >= 0.,
+        "Invalid audio interval"
+    );
+    let mut reader = AudioReader::open(path, index, rate)?;
+    reader.seek(start)?;
+    let first = (start * f64::from(rate)).round() as i64;
+    let mut pcm = vec![0; (duration * f64::from(rate)).round() as usize];
+    let mut decoded = false;
+    while let Some((at, samples)) = reader.next()? {
+        let offset = at.saturating_sub(first);
+        if offset >= pcm.len() as i64 {
+            break;
+        }
+        let skip = offset.saturating_neg().max(0) as usize;
+        let dest = &mut pcm[offset.max(0) as usize..];
+        for (sample, [l, r]) in dest.iter_mut().zip(samples.into_iter().skip(skip)) {
+            *sample = ((l + r) * 0.5 * f32::from(i16::MAX)) as i16;
+            decoded = true;
+        }
+    }
+    ensure!(decoded, "No audio in this interval");
+    Ok(pcm)
+}
+
 pub(crate) fn audio_activity(
     path: &Path,
     index: usize,

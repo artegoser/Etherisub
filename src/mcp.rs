@@ -1,6 +1,7 @@
 pub mod agents;
 mod bridge;
 pub mod edit;
+pub mod media;
 
 use std::io::{self, Write};
 
@@ -9,11 +10,30 @@ use serde_json::{Value, json};
 
 pub use bridge::{Access, Request};
 
-fn tools() -> Value {
-    json!([{
-        "name":"project", "description":"Inspect the active Etherisub project. Times are seconds.",
-        "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}
-    }, edit::tool()])
+pub enum Reply {
+    Text(Value),
+    Media(media::Source, String, Value),
+}
+
+impl Reply {
+    fn content(self) -> Result<Value> {
+        match self {
+            Self::Text(value) => Ok(json!({"content":[{"type":"text","text":value.to_string()}]})),
+            Self::Media(source, name, args) => source.read(&name, args),
+        }
+    }
+}
+
+fn tools() -> Vec<Value> {
+    let mut list = vec![
+        json!({
+            "name":"project", "description":"Inspect the active Etherisub project. Times are seconds.",
+            "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}
+        }),
+        edit::tool(),
+    ];
+    list.extend(media::tools());
+    list
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -43,7 +63,7 @@ fn response(request: Value) -> Option<Value> {
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "Missing tool name"));
             };
-            if !tools().as_array()?.iter().any(|tool| tool["name"] == name) {
+            if !tools().iter().any(|tool| tool["name"] == name) {
                 return Some(error(id, -32602, "Unknown tool"));
             }
             let args = params

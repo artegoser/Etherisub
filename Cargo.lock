@@ -2553,6 +2553,7 @@ dependencies = [
  "anyhow",
  "ashpd 0.11.1",
  "async-channel 2.5.0",
+ "base64",
  "ciborium",
  "clap",
  "cpal",

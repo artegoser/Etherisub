@@ -1,12 +1,12 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use gpui::{App, Context, Global, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Editor;
-use crate::mcp::{Access, Request, edit::Batch};
+use crate::mcp::{Access, Reply, Request, edit::Batch, media::Source};
 use crate::model::Project;
 
 #[derive(Default)]
@@ -74,9 +74,7 @@ impl Editor {
                         editor.call_mcp(&request.name, request.args, window, cx)
                     });
                     let Ok(reply) = result else { break };
-                    let _ = request.reply.send(reply.map(
-                        |value| json!({"content":[{"type":"text","text":value.to_string()}]}),
-                    ));
+                    let _ = request.reply.send(reply);
                 }
             })
             .detach();
@@ -116,10 +114,29 @@ impl Editor {
         args: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<Value> {
+    ) -> Result<Reply> {
+        if matches!(name, "video_stream" | "audio_clip" | "video_clip") {
+            let info = self
+                .playback
+                .info
+                .as_ref()
+                .context("Open media in Etherisub first")?;
+            let source = Source {
+                path: self
+                    .document
+                    .project
+                    .media
+                    .clone()
+                    .context("Missing media")?,
+                duration: info.duration,
+                audio: info.selected_audio,
+                video: info.video,
+            };
+            return Ok(Reply::Media(source, name.to_owned(), args));
+        }
         if name == "edit_subtitles" {
             let batch: Batch = serde_json::from_value(args)?;
-            return self.edit_subtitles(batch, window, cx);
+            return self.edit_subtitles(batch, window, cx).map(Reply::Text);
         }
         ensure!(name == "project", "Unknown tool");
         let mut state = snapshot(&self.document.project, args)?;
@@ -130,7 +147,7 @@ impl Editor {
             "video":info.video,"audio":info.audio,"duration":info.duration,"audio_track":info.selected_audio,
             "width":info.width,"height":info.height
         })));
-        Ok(state)
+        Ok(Reply::Text(state))
     }
 
     fn edit_subtitles(

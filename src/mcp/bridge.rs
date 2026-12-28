@@ -48,7 +48,7 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
 pub struct Request {
     pub name: String,
     pub args: Value,
-    pub reply: mpsc::Sender<Result<Value>>,
+    pub reply: mpsc::Sender<Result<super::Reply>>,
 }
 
 pub struct Access {
@@ -120,7 +120,9 @@ fn handle(
         .context("Access disabled")?;
     let value = result
         .recv_timeout(Duration::from_secs(25))?
+        .and_then(super::Reply::content)
         .unwrap_or_else(|e| super::failure(format!("{e:#}")));
+    ensure!(!sender.is_closed(), "Access disabled");
     serde_json::to_writer(&socket, &value)?;
     writeln!(socket)?;
     Ok(())
