@@ -1198,6 +1198,26 @@ mod tests {
     }
 
     #[test]
+    fn selected_clip_tracks_waveform_edges_at_subpixel_scroll_offsets() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(GUTTER + 900.), px(200.)));
+        let mut project = Project::default();
+        project.add(15., 18., "Selected");
+        for span in [150., 10.] {
+            let mut view = View { start: 12., span };
+            let clip = clips(&project, &[0], view).remove(0);
+            let origin = super::clip_bounds(Axis::new(view, bounds), &clip);
+            for step in 1..=8 {
+                view.start = 12. + f64::from(step) / 8. * span / 900.;
+                let axis = Axis::new(view, bounds);
+                let rect = super::clip_bounds(axis, &clip);
+                assert!((rect.left() - axis.x(15.)).abs() < px(0.001));
+                assert!((rect.right() - axis.x(18.)).abs() < px(0.001));
+                assert!((origin.left() - rect.left() - px(step as f32 / 8.)).abs() < px(0.001));
+            }
+        }
+    }
+
+    #[test]
     fn clip_overview_changes_with_zoom_and_stays_stable_during_follow() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1126.0), px(200.0)));
         let mut view = View {

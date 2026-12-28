@@ -8,7 +8,9 @@ use crate::media::Waveform;
 use crate::model::{Cue, Project};
 
 use super::Editor;
-use super::drawing::{fill_rect, label, offset, pixel_line, snap_bounds, snap_pixel};
+use super::drawing::{
+    fill_rect, label, line, offset, pixel_line, selection_box, selection_fill, snap_pixel,
+};
 use super::theme::{Palette, mix, palette, radii};
 use super::timeline::{Axis, GUTTER, RangePane, View, paint_cue_overview};
 
@@ -192,50 +194,48 @@ fn interval(
         return;
     }
     let area = signal_bounds(axis);
-    let left = snap_pixel(window, axis.x(start));
-    let right = snap_pixel(window, axis.x(end));
+    let edge = |time| {
+        if selected {
+            axis.x(time)
+        } else {
+            snap_pixel(window, axis.x(time))
+        }
+    };
+    let left = edge(start);
+    let right = edge(end);
     let inside = left.max(area.left());
     let outside = right.min(area.right());
-    let background = if selected {
-        rgba((p.accent << 8) | 0x35)
-    } else {
-        rgba((p.muted << 8) | 0x1a)
-    };
-    fill_rect(
-        window,
-        Bounds::new(
-            point(inside, area.top()),
-            size(outside - inside, area.size.height),
-        ),
-        background,
+    let bounds = Bounds::new(
+        point(inside, area.top()),
+        size(outside - inside, area.size.height),
     );
+    if selected {
+        selection_fill(window, bounds, px(0.), rgba((p.accent << 8) | 0x35));
+    } else {
+        fill_rect(window, bounds, rgba((p.muted << 8) | 0x1a));
+    }
     for x in [left, right]
         .into_iter()
         .filter(|x| *x >= area.left() && *x <= area.right())
     {
-        let color = if selected { p.accent } else { p.scroll_thumb() };
-        pixel_line(
-            window,
-            point(x, area.top()),
-            point(x, area.bottom()),
-            color,
-            if selected { 1.7 } else { 0.8 },
-        );
-        if selected && axis.cue_is_editable(start, end) {
-            window.paint_quad(quad(
-                snap_bounds(
-                    window,
-                    Bounds::new(
-                        point(x - px(3.5), area.center().y - px(10.0)),
-                        size(px(7.0), px(20.0)),
-                    ),
+        let top = point(x, area.top());
+        let bottom = point(x, area.bottom());
+        if !selected {
+            pixel_line(window, top, bottom, p.scroll_thumb(), 0.8);
+            continue;
+        }
+        line(window, top, bottom, p.accent, 1.7);
+        if axis.cue_is_editable(start, end) {
+            selection_box(
+                window,
+                Bounds::new(
+                    point(x - px(3.5), area.center().y - px(10.0)),
+                    size(px(7.0), px(20.0)),
                 ),
                 handle_radius,
-                rgb(color),
-                px(1.0),
-                rgb(p.selected()),
-                BorderStyle::Solid,
-            ));
+                p.accent,
+                p.selected(),
+            );
         }
     }
 }

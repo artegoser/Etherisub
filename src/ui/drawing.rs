@@ -32,6 +32,55 @@ pub fn fill_rect(window: &mut Window, bounds: Bounds<Pixels>, color: impl Into<B
     }
 }
 
+// Plain GPU quads have hard edges even with fractional bounds. Use the same
+// antialiased paths as the waveform for a selection moving across the screen.
+pub(super) fn selection_fill(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    color: impl Into<Hsla>,
+) {
+    let (l, r, t, b) = (bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
+    if l >= r || t >= b {
+        return;
+    }
+    let d = radius.min((r - l) / 2.).min((b - t) / 2.);
+    let mut path = PathBuilder::fill();
+    if d <= px(0.) {
+        path.add_polygon(&[point(l, t), point(r, t), point(r, b), point(l, b)], true);
+    } else {
+        path.move_to(point(l + d, t));
+        path.line_to(point(r - d, t));
+        path.curve_to(point(r, t + d), point(r, t));
+        path.line_to(point(r, b - d));
+        path.curve_to(point(r - d, b), point(r, b));
+        path.line_to(point(l + d, b));
+        path.curve_to(point(l, b - d), point(l, b));
+        path.line_to(point(l, t + d));
+        path.curve_to(point(l + d, t), point(l, t));
+        path.close();
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color.into());
+    }
+}
+
+pub(super) fn selection_box(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    background: u32,
+    border: u32,
+) {
+    selection_fill(window, bounds, radius, rgb(border));
+    selection_fill(
+        window,
+        bounds.dilate(-px(1.)),
+        radius - px(1.),
+        rgb(background),
+    );
+}
+
 fn pixel_snap(position: Pixels, factor: f32) -> Pixels {
     px((f32::from(position) * factor).round() / factor)
 }

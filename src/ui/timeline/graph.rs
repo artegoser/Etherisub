@@ -6,7 +6,9 @@ use gpui::*;
 use crate::model::{
     Cue, Keyframe, Property, Track, Value, formatting::Change, vector::AnimatedPath,
 };
-use crate::ui::drawing::{diamond, fill_rect, label, line, offset, pixel_line, text_run};
+use crate::ui::drawing::{
+    diamond, fill_rect, label, line, offset, pixel_line, selection_fill, text_run,
+};
 use crate::ui::theme::{Palette, palette};
 use crate::ui::{Editor, formatting::Address};
 use crate::ui::{
@@ -483,7 +485,7 @@ impl<'a> Graph<'a> {
         let from = axis.x(self.cue.start).max(axis.start_x());
         let to = axis.x(self.cue.end).min(axis.end_x());
         if to > from {
-            fill_rect(
+            selection_fill(
                 window,
                 Bounds::new(
                     point(from, axis.y(axis.graph_top())),
@@ -492,6 +494,7 @@ impl<'a> Graph<'a> {
                         (axis.bounds.bottom() - axis.y(axis.graph_top())).max(px(0.0)),
                     ),
                 ),
+                px(0.),
                 rgb(p.cue()),
             );
         }
@@ -516,7 +519,7 @@ impl<'a> Graph<'a> {
                 },
             );
             if to > from {
-                pixel_line(window, point(from, y), point(to, y), p.accent, 1.0);
+                line(window, point(from, y), point(to, y), p.accent, 1.0);
             }
             return;
         }
@@ -539,10 +542,10 @@ impl<'a> Graph<'a> {
         let first = self.point(axis, 0);
         let last = self.point(axis, self.keys.len() - 1);
         if first.x > from {
-            pixel_line(window, point(from, first.y), first, p.accent, 1.6);
+            line(window, point(from, first.y), first, p.accent, 1.6);
         }
         if last.x < to {
-            pixel_line(window, last, point(to, last.y), p.accent, 1.6);
+            line(window, last, point(to, last.y), p.accent, 1.6);
         }
         for index in 0..self.keys.len() - 1 {
             let left = self.point(axis, index);

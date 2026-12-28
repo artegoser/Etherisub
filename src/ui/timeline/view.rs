@@ -7,7 +7,9 @@ use gpui::{prelude::*, *};
 
 use crate::model::{Cue, FrameGrid, Property};
 use crate::ui::Editor;
-use crate::ui::drawing::{contains, diamond, fill_rect, label, offset, pixel_line, snap_bounds};
+use crate::ui::drawing::{
+    contains, diamond, fill_rect, label, line, offset, pixel_line, selection_box, snap_bounds,
+};
 use crate::ui::theme::{Palette, mix, palette, radii};
 
 use super::{
@@ -671,7 +673,7 @@ impl RenderOnce for TimelineCanvas {
                                         let effective = frames.time_at(frame+u64::from(frames.time_at(frame,fps)<at-1e-6),fps);
                                         let x=axis.x(effective);
                                         if (axis.x(at)-x).abs()>px(1.) {
-                                            pixel_line(window,point(x,rect.top()),point(x,rect.bottom()),p.playhead,1.);
+                                            line(window,point(x,rect.top()),point(x,rect.bottom()),p.playhead,1.);
                                         }
                                     }
                                 }
@@ -712,7 +714,7 @@ impl RenderOnce for TimelineCanvas {
                                     let left = axis.x(cue.start).max(axis.start_x());
                                     let right = axis.x(cue.end).min(axis.end_x());
                                     if right > left {
-                                        pixel_line(
+                                        line(
                                             window,
                                             point(left, center),
                                             point(right, center),
@@ -973,25 +975,28 @@ fn cue_rect(
 ) {
     let selected = style != ClipStyle::Normal;
     let p = palette(cx);
-    let bounds = snap_bounds(window, bounds);
+    let bounds = if selected {
+        bounds
+    } else {
+        snap_bounds(window, bounds)
+    };
     let radius = radii(cx).control / 2.0;
-    if clip.vector && !selected {
+    if selected {
+        let (fill, border) = if style == ClipStyle::Blocked {
+            (p.danger_bg(), p.danger)
+        } else {
+            (p.accent, p.on_accent)
+        };
+        selection_box(window, bounds, radius, fill, border);
+    } else if clip.vector {
         window.paint_quad(fill(bounds, rgb(vector_color(p))).corner_radii(radius));
     } else {
         window.paint_quad(quad(
             bounds,
             radius,
-            rgb(match style {
-                ClipStyle::Blocked => p.danger_bg(),
-                ClipStyle::Selected | ClipStyle::Trim => p.accent,
-                ClipStyle::Normal => p.cue(),
-            }),
+            rgb(p.cue()),
             px(1.0),
-            rgb(match style {
-                ClipStyle::Blocked => p.danger,
-                ClipStyle::Selected | ClipStyle::Trim => p.on_accent,
-                ClipStyle::Normal => p.cue_outline(),
-            }),
+            rgb(p.cue_outline()),
             BorderStyle::Solid,
         ));
     }
@@ -1010,14 +1015,15 @@ fn cue_rect(
             diamond(window, at, 4.0, label_color);
         } else {
             let color = if selected { p.on_accent } else { p.muted };
-            pixel_line(
+            let stroke = if selected { line } else { pixel_line };
+            stroke(
                 window,
                 offset(at, -3.0, -3.0),
                 offset(at, 3.0, -3.0),
                 color,
                 1.0,
             );
-            pixel_line(
+            stroke(
                 window,
                 offset(at, 0.0, -3.0),
                 offset(at, 0.0, 3.0),
