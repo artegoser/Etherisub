@@ -54,6 +54,8 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
+const INSTRUCTIONS: &str = "Work in the background by default. Inspect and edit the requested content without moving the user's playhead, changing playback, selection, zoom, scroll, tabs or panels. Use get_context, video_frame, video_clip, audio_clip or render_preview to check your work. Use editor controls and screenshots only when the user explicitly requests that interaction. Apply only the requested action. Manage projects, change media or tracks, save, undo, redo or restore a checkpoint only when requested. Preserve unsaved work and never discard or overwrite it without explicit permission.";
+
 pub fn tools() -> Vec<Value> {
     let revision =
         json!({"type":"string","description":"Current revision from project or get_subtitles"});
@@ -122,6 +124,22 @@ pub fn tools() -> Vec<Value> {
     list.extend(authoring::tools());
     list.extend(media::tools());
     list.extend(jobs::tools());
+    // Some clients surface individual descriptions without the server instructions.
+    for tool in &mut list {
+        let guidance = match tool["name"].as_str().unwrap() {
+            "screenshot" | "seek" | "select" | "set_ui_state" | "playback" | "play_range"
+            | "step_frame" | "timeline_view" | "focus_subtitle" => {
+                "Editor control. Use only when the user explicitly requests this interaction."
+            }
+            "new_project" | "open_project" | "close_project" | "save" | "save_as"
+            | "load_media" | "switch_track" | "restore_checkpoint" | "undo" | "redo" => {
+                "Project action. Use only when the user requests this action."
+            }
+            _ => "Background.",
+        };
+        let description = tool["description"].as_str().unwrap();
+        tool["description"] = json!(format!("{guidance} {description}"));
+    }
     list
 }
 
@@ -143,7 +161,7 @@ fn response(request: Value) -> Option<Value> {
                 Some(v @ ("2025-11-25" | "2025-06-18" | "2025-03-26")) => v,
                 _ => "2025-11-25",
             };
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"instructions":INSTRUCTIONS,
                 "serverInfo":{"name":"etherisub","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),

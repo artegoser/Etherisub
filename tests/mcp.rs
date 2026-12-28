@@ -39,6 +39,17 @@ fn stdio_discovery_works_without_an_open_editor() {
         .collect();
     assert_eq!(replies.len(), 6);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    for guidance in [
+        "background by default",
+        "video_frame",
+        "render_preview",
+        "explicitly requests",
+        "only when requested",
+        "unsaved work",
+    ] {
+        assert!(instructions.contains(guidance), "{guidance}");
+    }
     assert_eq!(replies[1]["result"]["tools"][0]["name"], "project");
     let list = replies[1]["result"]["tools"].as_array().unwrap();
     let schemas = list
@@ -46,6 +57,51 @@ fn stdio_discovery_works_without_an_open_editor() {
         .map(|t| (t["name"].as_str().unwrap(), &t["inputSchema"]))
         .collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(list.len(), schemas.len(), "Duplicate MCP names");
+    for tool in list {
+        let name = tool["name"].as_str().unwrap();
+        let expected = match name {
+            "seek" | "select" | "focus_subtitle" | "set_ui_state" | "playback" | "play_range"
+            | "step_frame" | "timeline_view" | "screenshot" => {
+                "Editor control. Use only when the user explicitly requests"
+            }
+            "new_project" | "open_project" | "close_project" | "save" | "save_as"
+            | "load_media" | "switch_track" | "restore_checkpoint" | "undo" | "redo" => {
+                "Project action. Use only when the user requests"
+            }
+            "project"
+            | "get_context"
+            | "get_ui_state"
+            | "list_tracks"
+            | "get_subtitles"
+            | "get_styles"
+            | "edit_subtitles"
+            | "edit_keyframes"
+            | "edit_styles"
+            | "edit_markers"
+            | "import_subtitles"
+            | "sync_subtitles"
+            | "analyze_subtitles"
+            | "audio_activity"
+            | "detect_scene_changes"
+            | "checkpoint"
+            | "project_diff"
+            | "audio_clip"
+            | "video_clip"
+            | "video_frame"
+            | "video_stream"
+            | "render_preview"
+            | "export_video"
+            | "export_audio"
+            | "export_subtitles"
+            | "export_status"
+            | "cancel_export" => "Background.",
+            _ => panic!("Classify the interaction policy for {name}"),
+        };
+        assert!(
+            tool["description"].as_str().unwrap().starts_with(expected),
+            "{name}"
+        );
+    }
     for name in [
         "project",
         "edit_subtitles",
