@@ -13,13 +13,13 @@ static-ffmpeg = ["ffmpeg-next/static"]
 [dependencies]
 anyhow = "1"
 async-channel = "2"
-getrandom = "0.4"
 ciborium = "0.2.2"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.17"
 ffmpeg-next = { version = "9.1", default-features = false, features = ["filter", "format", "software-resampling", "software-scaling"] }
 fontdb = "0.23"
 geo = { version = "0.33.1", default-features = false }
+getrandom = "0.4"
 gpui = "0.2.2"
 gpui-component = "0.5.1"
 libloading = "0.8"
@@ -30,6 +30,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_bytes = "0.11"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
+toml_edit = "0.22"
 track-sync = { path = "crates/track-sync" }
 ttf-parser = "0.25.1"
 unicode-segmentation = "1"
