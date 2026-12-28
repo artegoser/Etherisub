@@ -16,6 +16,7 @@
 
 - Time captions and karaoke on the waveform with frame snapping and millisecond offsets.
 - Sync subtitles and audio tracks locally with Subaligner AI or Classic.
+- Connect local AI agents through MCP to edit subtitles.
 - Share styles and animate text, vector shapes and masks with keyframes.
 - Import and export ETHS, ASS, SSA, SRT, WebVTT, Enhanced LRC and TTML. Save editable projects as `.ether`.
 - Preview exports, manage embedded tracks or render subtitles into the video.
