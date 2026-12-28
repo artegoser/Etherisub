@@ -223,7 +223,7 @@ impl Editor {
         forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.unsaved.is_some()
             || self.episodes.renaming()
             || self.export_review.is_some()
@@ -232,7 +232,7 @@ impl Editor {
             || self.track_sync.is_some()
             || self.inspector.font.confirming()
         {
-            return;
+            return false;
         }
         self.finish_inline(false, window, cx);
         self.finish_cue_list_edit(false, window, cx);
@@ -246,7 +246,7 @@ impl Editor {
         self.cue_range = None;
         self.audio_timeline.cancel_drag();
         let Some(media_changed) = self.document.restore(forward) else {
-            return;
+            return false;
         };
         if self.preview_tool == vector_preview::Tool::EditMask && !self.can_edit_mask() {
             self.leave_mask_edit();
@@ -268,6 +268,7 @@ impl Editor {
         self.graph_range = None;
         self.sync_inspector(self.playback.time, true, window, cx);
         cx.notify();
+        true
     }
 }
 

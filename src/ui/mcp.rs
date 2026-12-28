@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use anyhow::{Context as _, Result, ensure};
@@ -5,7 +6,7 @@ use gpui::{App, Context, Global, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::Editor;
+use super::{Editor, Save, Tab};
 use crate::mcp::{Access, Reply, Request, edit::Batch, media::Source};
 use crate::model::Project;
 
@@ -26,23 +27,64 @@ impl Session {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct Page {
-    #[serde(default)]
     offset: usize,
     limit: Option<usize>,
+    start: Option<f64>,
+    end: Option<f64>,
+    ids: Option<BTreeSet<u64>>,
+    selected: bool,
+    text: Option<String>,
 }
 
-fn snapshot(project: &Project, args: Value) -> Result<Value> {
-    let Page { offset, limit } = serde_json::from_value(args)?;
-    let limit = limit.unwrap_or(50);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AtTime {
+    time: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    ids: BTreeSet<u64>,
+    revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: String,
+}
+
+fn snapshot(project: &Project, page: Page, selected: &BTreeSet<u64>) -> Result<Value> {
+    let limit = page.limit.unwrap_or(50);
+    let offset = page.offset;
+    let start = page.start.unwrap_or(0.);
+    let end = page.end.unwrap_or(f64::INFINITY);
+    ensure!(start >= 0. && end > start, "Invalid time range");
+    let query = page.text.map(|text| text.to_lowercase());
     ensure!(
         (1..=200).contains(&limit),
         "Use a page size between 1 and 200"
     );
-    let cues: Vec<_> = project
-        .sorted()
+    let mut matches: Vec<_> = project
+        .cues
+        .iter()
+        .filter(|cue| {
+            cue.start < end
+                && cue.end > start
+                && (!page.selected || selected.contains(&cue.id))
+                && page.ids.as_ref().is_none_or(|ids| ids.contains(&cue.id))
+                && query
+                    .as_ref()
+                    .is_none_or(|text| cue.text.to_lowercase().contains(text))
+        })
+        .collect();
+    matches.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
+    let total = matches.len();
+    let cues: Vec<_> = matches
         .into_iter()
         .skip(offset)
         .take(limit)
@@ -53,10 +95,7 @@ fn snapshot(project: &Project, args: Value) -> Result<Value> {
             })
         })
         .collect();
-    Ok(
-        json!({"fps":project.fps,"total":project.cues.len(),"offset":offset,"cues":cues,
-        "styles":project.styles.keys().collect::<Vec<_>>(),"layers":project.layers}),
-    )
+    Ok(json!({"total":total,"offset":offset,"cues":cues}))
 }
 
 impl Editor {
@@ -82,10 +121,13 @@ impl Editor {
             .detach();
         })
         .detach();
-        if cx.global::<super::settings::Settings>().mcp_on_startup
-            && let Err(error) = Session::set(true, cx)
-        {
-            self.report(format!("Couldn’t start MCP. {error:#}"), cx);
+        if cx.global::<super::settings::Settings>().mcp_on_startup {
+            // GPUI activates the global observer after the editor window is created.
+            cx.defer_in(window, |editor, _, cx| {
+                if let Err(error) = Session::set(true, cx) {
+                    editor.report(format!("Couldn’t start MCP. {error:#}"), cx);
+                }
+            });
         }
     }
 
@@ -141,31 +183,106 @@ impl Editor {
             };
             return Ok(Reply::Media(source, name.to_owned(), args));
         }
-        if name == "edit_subtitles" {
-            let batch: Batch = serde_json::from_value(args)?;
-            return self.edit_subtitles(batch, window, cx).map(Reply::Text);
+        if matches!(name, "project" | "get_subtitles") {
+            let selected = self.selected_cue_ids();
+            let mut state = snapshot(
+                &self.document.project,
+                serde_json::from_value(args)?,
+                &selected,
+            )?;
+            state["revision"] = json!(self.revision());
+            if name == "project" {
+                let project = &self.document.project;
+                state["fps"] = json!(project.fps);
+                state["styles"] = json!(project.styles.keys().collect::<Vec<_>>());
+                state["layers"] = json!(project.layers);
+                state["dirty"] = json!(self.project_dirty());
+                state["playhead"] = json!(self.playback.time);
+                state["selected"] = json!(selected);
+                state["media"] = json!(self.playback.info.as_ref().map(|info| {
+                    json!({
+                        "video": info.video, "audio": info.audio, "duration": info.duration,
+                        "video_track": info.selected_video, "audio_track": info.selected_audio,
+                        "width": info.width, "height": info.height
+                    })
+                }));
+            }
+            return Ok(Reply::Text(state));
         }
-        ensure!(name == "project", "Unknown tool");
-        let mut state = snapshot(&self.document.project, args)?;
-        state["revision"] = json!(self.revision());
-        state["playhead"] = json!(self.playback.time);
-        state["selected"] = json!(self.selected_cue_ids());
-        state["media"] = json!(self.playback.info.as_ref().map(|info| {
-            json!({
-                "video": info.video, "audio": info.audio, "duration": info.duration,
-                "video_track": info.selected_video, "audio_track": info.selected_audio,
-                "width": info.width, "height": info.height
-            })
-        }));
-        Ok(Reply::Text(state))
+        self.require_idle(window, cx)?;
+        match name {
+            "edit_subtitles" => {
+                return self
+                    .edit_subtitles(serde_json::from_value(args)?, window, cx)
+                    .map(Reply::Text);
+            }
+            "seek" => {
+                let AtTime { time } = serde_json::from_value(args)?;
+                ensure!(
+                    (0.0..=self.duration()).contains(&time),
+                    "Time outside project"
+                );
+                self.seek(time, window, cx);
+                self.reveal_time();
+            }
+            "select" => {
+                let Selection { ids, revision } = serde_json::from_value(args)?;
+                self.check_revision(&revision)?;
+                ensure!(
+                    self.document
+                        .project
+                        .cues
+                        .iter()
+                        .filter(|c| ids.contains(&c.id))
+                        .count()
+                        == ids.len(),
+                    "Unknown subtitle ID"
+                );
+                self.clear_cue_selection(cx);
+                if let Some(&id) = ids.first() {
+                    self.select(id, false, window, cx);
+                    match self.tab {
+                        Tab::Cues => self.cue_tools.selected = ids,
+                        Tab::Timeline => self.timeline_selection.clips = ids,
+                    }
+                } else {
+                    self.sync_inspector(self.playback.time, true, window, cx);
+                }
+            }
+            "undo" | "redo" | "save" => {
+                let Revision { revision } = serde_json::from_value(args)?;
+                self.check_revision(&revision)?;
+                if name == "save" {
+                    let path = self
+                        .document
+                        .path
+                        .clone()
+                        .context("Use Save As in Etherisub first")?;
+                    let (done, result) = std::sync::mpsc::channel();
+                    self.prepare_file(path, Save::Project, None, Some(done), window, cx);
+                    return Ok(Reply::Saving(result));
+                }
+                ensure!(
+                    self.restore_history(name == "redo", window, cx),
+                    "Nothing to {name}"
+                );
+            }
+            _ => anyhow::bail!("Unknown tool"),
+        }
+        Ok(Reply::Text(
+            json!({"playhead":self.playback.time,"selected":self.selected_cue_ids(),"revision":self.revision()}),
+        ))
     }
 
-    fn edit_subtitles(
-        &mut self,
-        batch: Batch,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Value> {
+    fn check_revision(&self, revision: &str) -> Result<()> {
+        ensure!(
+            revision == self.revision(),
+            "The project changed. Read project again."
+        );
+        Ok(())
+    }
+
+    fn require_idle(&self, window: &Window, cx: &Context<Self>) -> Result<()> {
         let busy = self.unsaved.is_some()
             || self.recovery.open
             || self.episodes.renaming()
@@ -189,6 +306,15 @@ impl Editor {
             || self.formatting_editor.drag.is_some()
             || self.formatting_editor.dragging_color;
         ensure!(!busy, "Finish the current editor interaction and retry");
+        Ok(())
+    }
+
+    fn edit_subtitles(
+        &mut self,
+        batch: Batch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value> {
         let (draft, ids) = batch.apply(&self.document.project, &self.revision())?;
         let focus = ids
             .iter()
@@ -220,11 +346,25 @@ mod tests {
         p.add(3., 4., "first");
         p.add(1., 2., "earlier");
         p.cues[0].replace_text("edited");
-        let page = snapshot(&p, json!({"offset":1,"limit":1}))?;
+        let selected = BTreeSet::from([p.cues[1].id]);
+        let read = |v| snapshot(&p, serde_json::from_value(v)?, &selected);
+        let page = read(json!({"offset":1,"limit":1}))?;
         assert_eq!(page["total"], 2);
         assert_eq!(page["cues"][0]["text"], "edited");
         assert_eq!(page["cues"][0]["start"], 3.);
-        assert!(snapshot(&p, json!({"limit":201})).is_err());
+        assert!(read(json!({"limit":201})).is_err());
+        assert!(read(json!({"start":3,"end":2})).is_err());
+        assert_eq!(read(json!({"start":2,"end":3}))?["total"], 0);
+        assert_eq!(
+            read(json!({"ids":[p.cues[0].id]}))?["cues"][0]["text"],
+            "edited"
+        );
+        assert_eq!(
+            read(json!({"selected":true}))?["cues"][0]["text"],
+            "earlier"
+        );
+        assert_eq!(read(json!({"text":"eDIT"}))?["total"], 1);
+        assert_eq!(read(json!({"selected":true,"text":"edited"}))?["total"], 0);
         Ok(())
     }
 }

@@ -10,12 +10,12 @@ impl Editor {
         surface
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &Undo, window, cx| this.restore_history(false, window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &Redo, window, cx| this.restore_history(true, window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Undo, window, cx| {
+                this.restore_history(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| {
+                this.restore_history(true, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FindCues, window, cx| {
                 if this.unsaved.is_none()
                     && !this.episodes.renaming()

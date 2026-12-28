@@ -13,6 +13,7 @@ pub use bridge::{Access, Request};
 pub enum Reply {
     Text(Value),
     Media(media::Source, String, Value),
+    Saving(std::sync::mpsc::Receiver<Result<()>>),
 }
 
 impl Reply {
@@ -20,17 +21,59 @@ impl Reply {
         match self {
             Self::Text(value) => Ok(json!({"content":[{"type":"text","text":value.to_string()}]})),
             Self::Media(source, name, args) => source.read(&name, args),
+            Self::Saving(done) => {
+                done.recv_timeout(std::time::Duration::from_secs(25))??;
+                Self::Text(json!({"saved":true})).content()
+            }
         }
     }
 }
 
 fn tools() -> Vec<Value> {
+    let revision =
+        json!({"type":"string","description":"Current revision from project or get_subtitles"});
+    let ids = json!({"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true});
+    let action = |name: &str, description: &str| {
+        json!({
+            "name":name, "description":description,
+            "inputSchema":{"type":"object","properties":{"revision":revision},
+                "required":["revision"],"additionalProperties":false}
+        })
+    };
     let mut list = vec![
         json!({
             "name":"project", "description":"Inspect the active Etherisub project. Times are seconds.",
             "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}
         }),
         edit::tool(),
+        json!({
+            "name":"get_subtitles",
+            "description":"Find cues in time order. Combine overlap with [start,end) in seconds, IDs, selected only and case-insensitive text. Offset applies after filtering.",
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                "start":{"type":"number","minimum":0},"end":{"type":"number","exclusiveMinimum":0},
+                "ids":ids,"selected":{"type":"boolean"},"text":{"type":"string"},
+                "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}
+            }}
+        }),
+        json!({
+            "name":"seek","description":"Move the editor playhead to a time in seconds. Returns actual frame time.",
+            "inputSchema":{"type":"object","properties":{"time":{"type":"number","minimum":0}},
+                "required":["time"],"additionalProperties":false}
+        }),
+        json!({
+            "name":"select","description":"Replace the editor cue selection without seeking. An empty array clears it.",
+            "inputSchema":{"type":"object","properties":{"revision":revision,"ids":ids},
+                "required":["revision","ids"],"additionalProperties":false}
+        }),
+        action(
+            "undo",
+            "Undo the last editor action, including manual edits.",
+        ),
+        action("redo", "Redo the most recently undone editor action."),
+        action(
+            "save",
+            "Save all changes to the current .ether project. For untitled projects use Save As in the editor first.",
+        ),
     ];
     list.extend(media::tools());
     list

@@ -276,6 +276,7 @@ impl Editor {
                                                             file.path.clone(),
                                                             Save::Export(file.format),
                                                             rate,
+                                                            None,
                                                             window,
                                                             cx,
                                                         );

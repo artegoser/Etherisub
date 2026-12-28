@@ -27,24 +27,13 @@ session=$!
 mutter --headless --wayland --no-x11 --virtual-monitor 1440x960 \
     --wayland-display "$WAYLAND_DISPLAY" >"$TMPDIR/mutter.log" 2>&1 &
 compositor=$!
-trap 'kill ${app:-} "$compositor" "$session" "$audio" 2>/dev/null || true; wait || true' EXIT
+trap 'kill "$compositor" "$session" "$audio" 2>/dev/null || true; wait || true' EXIT
 for _ in {1..100}; do
     [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
     sleep 0.1
 done
-target/debug/etherisub open "$TMPDIR/test.ether" &
-app=$!
-for _ in {1..450}; do
-    kill -0 "$app"
-    grep -q 'media.waveform.ready' "$TMPDIR"/etherisub-debug-*.log 2>/dev/null && break
-    sleep 0.1
-done
-grep -q 'media.waveform.ready' "$TMPDIR"/etherisub-debug-*.log || {
-    tail -20 "$TMPDIR"/etherisub-debug-*.log >&2
-    exit 1
-}
-
 python3 - <<'PY'
+import atexit
 import base64
 import io
 import json
@@ -111,7 +100,7 @@ def click(x, y, modifier=None, end=None):
 
 
 def wait_for(predicate, description):
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 20
     while not predicate():
         if time.monotonic() > deadline:
             raise TimeoutError(description)
@@ -124,23 +113,42 @@ def open_settings():
     time.sleep(1.5)
 
 
+temp = Path(os.environ["TMPDIR"])
+endpoint = Path(os.environ["XDG_CONFIG_HOME"]) / "etherisub/mcp.json"
+
+
+def launch(name="test.ether"):
+    existing = set(temp.glob("etherisub-debug-*.log"))
+    app = subprocess.Popen(["target/debug/etherisub", "open", temp / name])
+    atexit.register(app.terminate)
+    wait_for(lambda: any("media.waveform.ready" in log.read_text()
+                         for log in set(temp.glob("etherisub-debug-*.log")) - existing),
+             "Editor did not load test media")
+    time.sleep(1)
+    return app
+
+
+def close_editor():
+    click(1423, 17)
+    assert app.wait(timeout=10) == 0
+    assert not endpoint.exists()
+
+
 send("Start")
-time.sleep(1)
+app = launch()
 click(310, 700)
 tap(31, ctrl=True)  # Establish keyboard focus on the virtual desktop.
 open_settings()
-endpoint = Path(os.environ["XDG_CONFIG_HOME"]) / "etherisub/mcp.json"
 assert not endpoint.exists()
-click(545, 400)
+click(545, 425)
 wait_for(endpoint.exists, "MCP access did not start")
 assert endpoint.stat().st_mode & 0o077 == 0
-click(850, 473)
+click(850, 498)
 config_path = Path.home() / ".codex/config.toml"
 wait_for(lambda: "etherisub" in config_path.read_text(), "MCP registration failed")
 config = tomllib.loads(config_path.read_text())
 server = config["mcp_servers"]["etherisub"]
 tap(1)
-temp = Path(os.environ["TMPDIR"])
 
 
 def request(method, **params):
@@ -155,7 +163,15 @@ def tool(name, **args):
 
 
 def project():
-    return json.loads(tool("project")["content"][0]["text"])
+    result = tool("project")
+    assert not result.get("isError"), result
+    return json.loads(result["content"][0]["text"])
+
+
+def invoke(name, **args):
+    result = tool(name, **args)
+    assert not result.get("isError"), result
+    return json.loads(result["content"][0]["text"])
 
 
 with subprocess.Popen([server["command"], *server["args"]], text=True,
@@ -164,7 +180,8 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
             clientInfo={"name": "test", "version": "1"})
     client.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     assert {t["name"] for t in request("tools/list")["tools"]} >= {
-        "project", "edit_subtitles", "audio_clip", "video_clip", "video_stream"
+        "project", "edit_subtitles", "audio_clip", "video_clip", "video_stream",
+        "get_subtitles", "seek", "select", "undo", "redo", "save"
     }
     state = project()
     assert state["total"] == 2
@@ -173,7 +190,7 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     click(478, 702, 42, 566)  # Shift
     created = project()
     assert created["selected"] == [3]
-    assert [(c["start"], c["end"]) for c in created["cues"]] == [(1, 3), (4, 5), (7, 9)]
+    assert [(c["start"], c["end"]) for c in created["cues"]] == [(1, 3), (4, 5), (7, 9)], created
     click(308, 700, 29, 126)  # Ctrl
     moved = project()
     assert [(c["start"], c["end"]) for c in moved["cues"]] == [(0, 2), (4, 5), (7, 9)]
@@ -183,6 +200,31 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert project()["cues"][0]["text"] == "First\nNew"
     tap(44, ctrl=True)
     assert project()["cues"] == moved["cues"]
+    rev = moved["revision"]
+    for action in ["undo", "redo", "save"]:
+        assert tool(action, revision=created["revision"])["isError"]
+    redone = invoke("redo", revision=rev)
+    assert project()["cues"][0]["text"] == "First\nNew"
+    invoke("undo", revision=redone["revision"])
+    assert project()["cues"] == moved["cues"]
+    assert invoke("seek", time=1.2)["playhead"] == project()["playhead"] == 1.2
+    assert tool("seek", time=-2)["isError"]
+    assert invoke("select", ids=[1], revision=rev)["selected"] == [1]
+    invoke("select", ids=[1, 2], revision=rev)
+    assert project()["selected"] == [1, 2]
+    assert tool("select", ids=[1, 999], revision=rev)["isError"]
+    assert invoke("get_subtitles", selected=True)["total"] == 2
+    found = invoke("get_subtitles", start=6, end=8, selected=True, ids=[2], text="SeCoNd")
+    assert found["cues"] == [moved["cues"][-1]] and found["revision"] == rev
+    assert invoke("select", ids=[], revision=rev)["selected"] == []
+    assert tool("save", revision=rev, path="/bad")["isError"]
+    assert invoke("save", revision=rev)["saved"]
+    assert not project()["dirty"]
+    close_editor()
+    assert tool("project")["isError"]
+    app = launch()
+    assert project()["cues"] == moved["cues"]
+    print("Restart, query, seek, selection, undo, redo, save and reopen passed", flush=True)
 
     audio = tool("audio_clip", start=2, duration=1)["content"][1]
     with wave.open(io.BytesIO(base64.b64decode(audio["data"]))) as wav:
@@ -209,11 +251,24 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
         args = {"offset": meta["next_offset"], "stream": meta["stream"]}
     assert data == (temp / "demo.mp4").read_bytes()
     open_settings()
-    click(545, 400)
+    click(545, 425)
     wait_for(lambda: not endpoint.exists(), "MCP access did not stop")
     assert tool("project")["isError"]
+    tap(1)
+    close_editor()
+    app = launch("demo.mp4")
+    assert not endpoint.exists() and tool("project")["isError"]
+    open_settings()
+    click(545, 400)
+    wait_for(endpoint.exists, "Session-only access did not start")
+    unbound = tool("save", revision=project()["revision"])
+    assert unbound["isError"] and "Save As" in unbound["content"][0]["text"], unbound
+    click(545, 400)
+    wait_for(lambda: not endpoint.exists(), "Session-only access did not stop")
+    # The untitled project has no destination and would prompt on normal close.
+    app.terminate()
+    app.wait(timeout=10)
 send("Stop")
 PY
-kill -0 "$app"
 echo "MCP registration, waveform edits, undo, media and access revocation passed."
 DESKTOP

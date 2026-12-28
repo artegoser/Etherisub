@@ -478,14 +478,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prepare_file(path, kind, None, window, cx);
+        self.prepare_file(path, kind, None, None, window, cx);
     }
 
-    pub(super) fn prepare_file(
+    pub(in crate::ui) fn prepare_file(
         &mut self,
         path: PathBuf,
         kind: Save,
         sampling: Option<u32>,
+        completion: Option<std::sync::mpsc::Sender<anyhow::Result<()>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -558,8 +559,16 @@ impl Editor {
                             message.push_str(&format!(" · {}", warnings.join(" · ")));
                         }
                         editor.status(message, cx);
+                        if let Some(done) = completion {
+                            let _ = done.send(Ok(()));
+                        }
                     }
-                    Err(error) => editor.report(format!("{error:#}"), cx),
+                    Err(error) => {
+                        editor.report(format!("{error:#}"), cx);
+                        if let Some(done) = completion {
+                            let _ = done.send(Err(error));
+                        }
+                    }
                 }
                 if saving_project {
                     editor.finish_confirmed_save(window, cx);
