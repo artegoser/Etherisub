@@ -7,9 +7,18 @@ use std::{
     time::Duration,
 };
 
+use super::files::Files;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub(super) struct Client;
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = call("disconnect", Value::Null);
+    }
+}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Endpoint {
@@ -38,7 +47,7 @@ pub(super) fn call(name: &str, args: Value) -> Result<Value> {
         .context("Enable MCP in the open editor")?;
     socket.set_read_timeout(Some(Duration::from_secs(30)))?;
     socket.write_all(&endpoint.token)?;
-    serde_json::to_writer(&socket, &(name, args))?;
+    serde_json::to_writer(&socket, &(std::process::id(), name, args))?;
     writeln!(socket)?;
     let bytes =
         line(&mut BufReader::new(socket), 16 * 1024 * 1024)?.context("Editor disconnected")?;
@@ -52,12 +61,14 @@ pub struct Request {
 }
 
 pub struct Access {
+    _directory: tempfile::TempDir,
     endpoint: Endpoint,
     sender: async_channel::Sender<Request>,
 }
 
 impl Access {
     pub fn start() -> Result<(Self, async_channel::Receiver<Request>)> {
+        let (directory, files) = Files::start()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let mut token = [0; 32];
@@ -71,6 +82,7 @@ impl Access {
         file.persist(path)?;
         let (sender, receiver) = async_channel::bounded(1);
         let access = Self {
+            _directory: directory,
             endpoint,
             sender: sender.clone(),
         };
@@ -81,7 +93,7 @@ impl Access {
                     if sender.is_closed() {
                         break;
                     }
-                    let _ = handle(socket, &token, &sender);
+                    let _ = handle(socket, &token, &sender, &files);
                 }
             })?;
         Ok((access, receiver))
@@ -106,6 +118,7 @@ fn handle(
     mut socket: TcpStream,
     token: &[u8; 32],
     sender: &async_channel::Sender<Request>,
+    files: &Files,
 ) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(3)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -113,14 +126,19 @@ fn handle(
     socket.read_exact(&mut provided)?;
     ensure!(provided == *token, "Access denied");
     let bytes = line(&mut BufReader::new(&socket), 1024 * 1024)?.context("Missing tool call")?;
-    let (name, args) = serde_json::from_slice(&bytes)?;
+    let (client, name, args): (u32, String, Value) = serde_json::from_slice(&bytes)?;
+    if name == "disconnect" {
+        files.disconnect(client);
+        writeln!(socket, "null")?;
+        return Ok(());
+    }
     let (reply, result) = mpsc::channel();
     sender
         .send_blocking(Request { name, args, reply })
         .context("Access disabled")?;
     let value = result
         .recv_timeout(Duration::from_secs(25))?
-        .and_then(super::Reply::content)
+        .and_then(|reply| reply.content(files, client))
         .unwrap_or_else(|e| super::failure(format!("{e:#}")));
     ensure!(!sender.is_closed(), "Access disabled");
     serde_json::to_writer(&socket, &value)?;

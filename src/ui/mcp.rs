@@ -164,7 +164,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Reply> {
-        if matches!(name, "video_stream" | "audio_clip" | "video_clip") {
+        if matches!(
+            name,
+            "video_stream" | "audio_clip" | "video_clip" | "video_frame"
+        ) {
             let info = self
                 .playback
                 .info

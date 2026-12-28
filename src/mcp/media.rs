@@ -15,32 +15,47 @@ use serde_json::{Value, json};
 const CHUNK: u64 = 1024 * 1024;
 const RATE: u32 = 16_000;
 
-pub fn tools() -> [Value; 3] {
+const VIDEO_MAX: u32 = 60;
+const AUDIO_MAX: u32 = 30;
+
+pub fn tools() -> [Value; 4] {
     let clip = |name: &str, description: &str, maximum: u32| {
+        let mut properties = json!({
+            "start":{"type":"number","minimum":0},
+            "duration":{"type":"number","minimum":0.1,"maximum":maximum}
+        });
+        if name == "audio_clip" {
+            properties["inline"] = json!({"type":"boolean","default":true,"description":"Include a native audio block as well as the file path."});
+        }
         json!({
             "name":name,"description":description,
             "inputSchema":{"type":"object","required":["start","duration"],"additionalProperties":false,
-              "properties":{"start":{"type":"number","minimum":0},"duration":{"type":"number","minimum":0.1,"maximum":maximum}}}
+              "properties":properties}
         })
     };
     [
+        clip(
+            "video_clip",
+            "Render a timed MP4 with selected sound if present. Returns an absolute local path for a video reader. Seconds. Read before disconnect or expiry. Requires ffmpeg.",
+            VIDEO_MAX,
+        ),
+        clip(
+            "audio_clip",
+            "Extract the selected audio to a temporary mono 16 kHz WAV file. Times in seconds.",
+            AUDIO_MAX,
+        ),
+        json!({
+            "name":"video_frame",
+            "description":"Extract a full-resolution PNG from the active video at time in seconds. Returns a temporary local path and image. Requires ffmpeg.",
+            "inputSchema":{"type":"object","required":["time"],"properties":{"time":{"type":"number","minimum":0}},"additionalProperties":false}
+        }),
         json!({
             "name":"video_stream",
-            "description":"Stream the open video file including its original tracks. Start with {}. Append each decoded resource blob in order, sending stream and next_offset as offset until next_offset is null. For a playable time range use video_clip.",
+            "description":"Raw container bytes for programmatic clients only. For viewing use video_clip instead. Append decoded blobs in order, sending stream and next_offset as offset until null.",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{
                 "offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":CHUNK},"stream":{"type":"string"}
             }}
         }),
-        clip(
-            "video_clip",
-            "Get a playable MP4 excerpt of the open video with selected audio, in seconds. Requires ffmpeg on PATH. Use consecutive intervals to continue.",
-            10,
-        ),
-        clip(
-            "audio_clip",
-            "Listen to the selected audio track as mono 16 kHz WAV. Start and duration in seconds.",
-            30,
-        ),
     ]
 }
 
@@ -55,9 +70,16 @@ struct Range {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Frame {
+    time: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Clip {
     start: f64,
     duration: f64,
+    inline: Option<bool>,
 }
 
 pub struct Source {
@@ -68,39 +90,95 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn read(self, name: &str, args: Value) -> Result<Value> {
+    pub(super) fn read(
+        self,
+        name: &str,
+        args: Value,
+        files: &super::files::Files,
+        client: u32,
+    ) -> Result<Value> {
         ensure!(self.path.is_file(), "The active media file is unavailable");
-
         if name == "video_stream" {
             ensure!(self.video.is_some(), "No video loaded");
             return stream(&self.path, serde_json::from_value(args)?);
         }
-        let Clip { start, duration } = serde_json::from_value(args)?;
-        let max = if name == "audio_clip" { 30. } else { 10. };
-        ensure!(
-            start >= 0. && start < self.duration && (0.1..=max).contains(&duration),
-            "Choose a valid media interval of 0.1 to {max} seconds"
-        );
-        let duration = duration.min(self.duration - start);
-        let info = json!({"start":start,"duration":duration,"audio_track":self.audio});
-        let content = match name {
+        let (start, duration, inline) = if name == "video_frame" {
+            let frame: Frame = serde_json::from_value(args)?;
+            (frame.time, None, true)
+        } else {
+            let clip: Clip = serde_json::from_value(args)?;
+            let maximum = if name == "audio_clip" {
+                AUDIO_MAX
+            } else {
+                VIDEO_MAX
+            };
+            ensure!(
+                clip.inline.is_none() || name == "audio_clip",
+                "Only audio supports inline"
+            );
+            ensure!(
+                (0.1..=f64::from(maximum)).contains(&clip.duration),
+                "Invalid duration"
+            );
+            (
+                clip.start,
+                Some(clip.duration.min(self.duration - clip.start)),
+                clip.inline.unwrap_or(true),
+            )
+        };
+        ensure!((0.0..self.duration).contains(&start), "Time outside media");
+        let mut info = json!({"start":start,"expires_in_seconds":super::files::LIFETIME.as_secs()});
+        if let Some(duration) = duration {
+            info["duration"] = json!(duration);
+            info["audio_track"] = json!(self.audio);
+        }
+        let mut extra = None;
+        let output = match name {
             "audio_clip" => {
                 let track = self.audio.context("No audio track selected")?;
-                let pcm = crate::media::audio_excerpt(&self.path, track, start, duration, RATE)?;
-                json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(wav(&pcm))})
+                let pcm = crate::media::audio_excerpt(
+                    &self.path,
+                    track,
+                    start,
+                    duration.context("Missing duration")?,
+                    RATE,
+                )?;
+                let bytes = wav(&pcm);
+                let output = files.create(".wav")?;
+                std::fs::write(&output, &bytes)?;
+                if inline {
+                    extra = Some(
+                        json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(bytes)}),
+                    );
+                }
+                output
             }
-            "video_clip" => {
+            "video_frame" | "video_clip" => {
                 let video = self.video.context("No video loaded")?;
-                let data = video_clip(&self.path, video, self.audio, start, duration)?;
-                resource(
-                    format!("etherisub://clip/{start}/{duration}.mp4"),
-                    "video/mp4",
-                    &data,
-                )
+                info["video_track"] = json!(video);
+                let output = files.create(if duration.is_some() { ".mp4" } else { ".png" })?;
+                render(&self.path, video, self.audio, start, duration, &output)?;
+                if duration.is_none() {
+                    let bytes = std::fs::read(&output)?;
+                    ensure!(
+                        bytes.starts_with(b"\x89PNG") && bytes.len() < 11 * 1024 * 1024,
+                        "No frame or PNG too large for inline delivery"
+                    );
+                    extra = Some(
+                        json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)}),
+                    );
+                } else {
+                    info["has_audio"] = json!(self.audio.is_some());
+                }
+                output
             }
             _ => bail!("Unknown media tool"),
         };
-        Ok(json!({"content":[{"type":"text","text":info.to_string()},content]}))
+        info["path"] = json!(output.to_str().context("Unsupported temporary path")?);
+        files.keep(client, output)?;
+        let mut content = vec![json!({"type":"text","text":info.to_string()})];
+        content.extend(extra);
+        Ok(json!({"content":content}))
     }
 }
 
@@ -177,19 +255,19 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
     bytes
 }
 
-fn video_clip(
+fn render(
     path: &Path,
     video: usize,
     audio: Option<usize>,
     start: f64,
-    duration: f64,
-) -> Result<Vec<u8>> {
-    let dir = tempfile::tempdir()?;
-    let output = dir.path().join("clip.mp4");
+    duration: Option<f64>,
+    output: &Path,
+) -> Result<()> {
     let mut command = Command::new("ffmpeg");
     command
         .args([
             "-nostdin",
+            "-y",
             "-v",
             "error",
             "-protocol_whitelist",
@@ -200,8 +278,6 @@ fn video_clip(
         ])
         .arg(path)
         .args([
-            "-t",
-            &duration.to_string(),
             "-map",
             &format!("0:{video}"),
             "-map_metadata",
@@ -209,20 +285,21 @@ fn video_clip(
             "-map_chapters",
             "-1",
         ]);
-    if let Some(track) = audio {
+    if let Some(duration) = duration {
+        command.args(["-t", &duration.to_string()]);
+        if let Some(track) = audio {
+            command.args([
+                "-map",
+                &format!("0:{track}"),
+                "-c:a",
+                "aac",
+                "-ac",
+                "1",
+                "-b:a",
+                "96k",
+            ]);
+        }
         command.args([
-            "-map",
-            &format!("0:{track}"),
-            "-c:a",
-            "aac",
-            "-ac",
-            "1",
-            "-b:a",
-            "64k",
-        ]);
-    }
-    let mut child = command
-        .args([
             "-vf",
             "scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=24",
             "-c:v",
@@ -231,29 +308,27 @@ fn video_clip(
             "veryfast",
             "-pix_fmt",
             "yuv420p",
-            "-threads",
-            "2",
             "-maxrate",
             "2M",
             "-bufsize",
             "2M",
-            "-fs",
-            "6000000",
             "-movflags",
             "+faststart",
-        ])
-        .arg(&output)
+        ]);
+    } else {
+        command.args(["-frames:v", "1", "-c:v", "png", "-update", "1"]);
+    }
+    let mut child = command
+        .args(["-threads", "2"])
+        .arg(output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .context("Install ffmpeg with H.264 support or use video_stream")?;
-    let deadline = Instant::now() + Duration::from_secs(18);
+        .context("Install ffmpeg to extract video")?;
+    let deadline = Instant::now() + Duration::from_secs(22);
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "Could not encode this interval. Check FFmpeg H.264 support or use video_stream"
-            );
+            ensure!(status.success(), "FFmpeg failed to render this interval");
             break;
         }
         if Instant::now() >= deadline {
@@ -263,11 +338,13 @@ fn video_clip(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    ensure!(
-        crate::media::probe_video_size(&output)?.is_some(),
-        "No video frames in interval"
-    );
-    Ok(std::fs::read(output)?)
+    if duration.is_some() {
+        ensure!(
+            crate::media::probe_video_size(output)?.is_some(),
+            "No video in interval"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -278,6 +355,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("source.mp4");
         std::fs::write(&path, b"0123456789")?;
+        let (_directory, files) = super::super::files::Files::start()?;
         let read = |args| {
             Source {
                 path: path.clone(),
@@ -285,7 +363,7 @@ mod tests {
                 video: Some(0),
                 audio: None,
             }
-            .read("video_stream", args)
+            .read("video_stream", args, &files, 1)
         };
         let first = read(json!({"length":4}))?;
         let meta: Value = serde_json::from_str(first["content"][0]["text"].as_str().unwrap())?;

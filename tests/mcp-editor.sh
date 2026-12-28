@@ -34,6 +34,7 @@ for _ in {1..100}; do
 done
 python3 - <<'PY'
 import atexit
+import array
 import base64
 import io
 import json
@@ -174,15 +175,32 @@ def invoke(name, **args):
     return json.loads(result["content"][0]["text"])
 
 
+def rendered(blocks, suffix):
+    info = json.loads(blocks[0]["text"])
+    path = Path(info["path"])
+    assert path.is_absolute() and path.is_relative_to(temp)
+    assert path.suffix == suffix and path.is_file()
+    assert path.parent.stat().st_mode & 0o077 == 0
+    return path
+
+
+def pixels(source, at, track):
+    return subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(at), "-i", source,
+                                    "-map", track, "-frames:v", "1", "-pix_fmt", "rgb24",
+                                    "-f", "rawvideo", "-"])
+
+
 with subprocess.Popen([server["command"], *server["args"]], text=True,
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
     request("initialize", protocolVersion="2025-11-25", capabilities={},
             clientInfo={"name": "test", "version": "1"})
     client.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    assert {t["name"] for t in request("tools/list")["tools"]} >= {
-        "project", "edit_subtitles", "audio_clip", "video_clip", "video_stream",
+    schemas = {t["name"]: t["inputSchema"] for t in request("tools/list")["tools"]}
+    assert schemas.keys() >= {
+        "project", "edit_subtitles", "audio_clip", "video_clip", "video_stream", "video_frame",
         "get_subtitles", "seek", "select", "undo", "redo", "save"
     }
+    assert schemas["video_clip"]["properties"]["duration"]["maximum"] >= 15
     state = project()
     assert state["total"] == 2
     assert state["media"]["video_track"] == 1 and state["media"]["audio_track"] == 2
@@ -220,25 +238,58 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert tool("save", revision=rev, path="/bad")["isError"]
     assert invoke("save", revision=rev)["saved"]
     assert not project()["dirty"]
+    before_exit = rendered(tool("audio_clip", start=0, duration=1, inline=False)["content"], ".wav")
     close_editor()
+    assert not before_exit.exists()
     assert tool("project")["isError"]
     app = launch()
     assert project()["cues"] == moved["cues"]
     print("Restart, query, seek, selection, undo, redo, save and reopen passed", flush=True)
 
-    audio = tool("audio_clip", start=2, duration=1)["content"][1]
+    blocks = tool("audio_clip", start=2, duration=1)["content"]
+    sound = rendered(blocks, ".wav")
+    audio = blocks[1]
+    assert audio["type"] == "audio" and audio["mimeType"] == "audio/wav"
+    assert sound.read_bytes() == base64.b64decode(audio["data"])
     with wave.open(io.BytesIO(base64.b64decode(audio["data"]))) as wav:
         assert wav.getframerate() == wav.getnframes() == 16000
         assert any(wav.readframes(16000))
-    clip = tool("video_clip", start=3, duration=1)["content"][1]["resource"]
-    assert clip["mimeType"] == "video/mp4"
-    (temp / "clip.mp4").write_bytes(base64.b64decode(clip["blob"]))
+    blocks = tool("audio_clip", start=2, duration=1, inline=False)["content"]
+    assert len(blocks) == 1 and rendered(blocks, ".wav").read_bytes() == sound.read_bytes()
+    assert tool("video_frame", time=-1)["isError"]
+    blocks = tool("video_frame", time=3)["content"]
+    frame = rendered(blocks, ".png")
+    assert blocks[1]["type"] == "image" and blocks[1]["mimeType"] == "image/png"
+    assert base64.b64decode(blocks[1]["data"]) == frame.read_bytes()
+    expected = pixels(temp / "demo.mp4", 3, "0:1")
+    assert len(expected) == 320 * 180 * 3 and pixels(frame, 0, "0:v") == expected
+
+    assert tool("video_clip", start=0, duration=1, path="/bad")["isError"]
+    blocks = tool("video_clip", start=1, duration=15)["content"]
+    assert len(blocks) == 1 and len(blocks[0]["text"]) < 1024
+    clip = rendered(blocks, ".mp4")
     probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v",
-                                     "-show_entries", "stream=width,height", "-of", "json",
-                                     temp / "clip.mp4"])
+                                     "-show_entries", "stream=width,height:format=duration",
+                                     "-of", "json", clip])
     assert json.loads(probe)["streams"] == [{"width": 640, "height": 360}]
-    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", temp / "clip.mp4",
+    assert abs(float(json.loads(probe)["format"]["duration"]) - 15) < 0.1
+    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", clip,
                     "-map", "0:v", "-map", "0:a", "-f", "null", "-"], check=True)
+    samples = array.array("h", subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", clip, "-t", "1", "-map", "0:a", "-f", "s16le", "-"]))
+    assert abs(sum(a < 0 <= b for a, b in zip(samples, samples[1:])) - 550) < 5
+    print("Selected MP4 tracks, full PNG and WAV paths verified", flush=True)
+
+    other = subprocess.Popen([server["command"], *server["args"]], text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with other:
+        message = dict(jsonrpc="2.0", id=1, method="tools/call",
+                       params=dict(name="audio_clip", arguments=dict(start=1, duration=1, inline=False)))
+        other.stdin.write(json.dumps(message) + "\n")
+        other.stdin.flush()
+        second = rendered(json.loads(other.stdout.readline())["result"]["content"], ".wav")
+    wait_for(lambda: not second.exists(), "Client disconnect left a file")
+    assert all(p.exists() for p in (frame, sound, clip))
     data = bytearray()
     args = {"length": 65536}
     while True:
@@ -253,6 +304,7 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     open_settings()
     click(545, 425)
     wait_for(lambda: not endpoint.exists(), "MCP access did not stop")
+    wait_for(lambda: not clip.parent.exists(), "Access revocation left files")
     assert tool("project")["isError"]
     tap(1)
     close_editor()

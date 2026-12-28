@@ -1,6 +1,7 @@
 pub mod agents;
 mod bridge;
 pub mod edit;
+mod files;
 pub mod media;
 
 use std::io::{self, Write};
@@ -17,13 +18,13 @@ pub enum Reply {
 }
 
 impl Reply {
-    fn content(self) -> Result<Value> {
+    fn content(self, files: &files::Files, client: u32) -> Result<Value> {
         match self {
             Self::Text(value) => Ok(json!({"content":[{"type":"text","text":value.to_string()}]})),
-            Self::Media(source, name, args) => source.read(&name, args),
+            Self::Media(source, name, args) => source.read(&name, args, files, client),
             Self::Saving(done) => {
                 done.recv_timeout(std::time::Duration::from_secs(25))??;
-                Self::Text(json!({"saved":true})).content()
+                Self::Text(json!({"saved":true})).content(files, client)
             }
         }
     }
@@ -128,6 +129,7 @@ fn failure(message: String) -> Value {
 }
 
 pub fn serve() -> Result<()> {
+    let _client = bridge::Client;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     while let Some(line) = bridge::line(&mut input, 1024 * 1024)? {
