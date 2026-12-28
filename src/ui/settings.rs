@@ -27,6 +27,7 @@ pub(super) struct Settings {
     custom_themes: Vec<CustomTheme>,
     snap_grid_inset: Option<u8>,
     embedded_fonts_workflow: bool,
+    pub(super) mcp_on_startup: bool,
     pub(super) remove_unused_styles_on_import: bool,
     pub(super) classic_sync: bool,
     pub(super) percent: std::collections::BTreeSet<super::number_input::Length>,
@@ -62,6 +63,7 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             snap_grid_inset: Some(5),
             embedded_fonts_workflow: false,
+            mcp_on_startup: false,
             remove_unused_styles_on_import: false,
             classic_sync: false,
             percent: Default::default(),
@@ -782,6 +784,24 @@ fn theme_swatch(sample: ThemeStyle) -> Div {
 mod tests {
     use super::{Appearance, CustomTheme, Settings, ThemeSelection, read_settings, save_settings};
     use std::fs;
+
+    #[test]
+    fn mcp_startup_requires_a_saved_opt_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        assert!(!read_settings(&path).mcp_on_startup);
+        fs::write(&path, r#"{"classic_sync":true}"#).unwrap();
+        let mut settings = read_settings(&path);
+        assert!(!settings.mcp_on_startup);
+        for enabled in [true, false] {
+            settings.mcp_on_startup = enabled;
+            save_settings(&path, &settings).unwrap();
+            settings = read_settings(&path);
+            assert_eq!(settings.mcp_on_startup, enabled);
+            assert!(settings.classic_sync);
+        }
+        assert!(save_settings(&path.join("nested"), &settings).is_err());
+    }
 
     #[test]
     fn built_in_and_custom_theme_preferences_round_trip() {
