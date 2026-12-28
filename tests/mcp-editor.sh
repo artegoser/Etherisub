@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run after cargo build on a Linux host with Mutter, PipeWire, PyGObject and FFmpeg.
+# Run after cargo build on a Linux host with Mutter, PipeWire, PyGObject, espeak-ng and FFmpeg.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,9 +9,12 @@ export TMPDIR="$XDG_RUNTIME_DIR" LIBGL_ALWAYS_SOFTWARE=1 ETHERISUB_DEBUG=1
 export HOME="$TMPDIR/home" CODEX_HOME="$TMPDIR/home/.codex"
 mkdir -p "$CODEX_HOME"
 printf '# isolated test\n' >"$CODEX_HOME/config.toml"
+espeak-ng -w "$TMPDIR/voice.wav" "This is a recording for testing the subtitle editor."
 ffmpeg -nostdin -v error -f lavfi -i color=red:s=240x240:d=16 \
-    -f lavfi -i testsrc2=s=320x180:d=16 -f lavfi -i sine=frequency=550:duration=16 \
-    -map 0:v -map 1:v -map 2:a -disposition:v:0 0 -disposition:v:1 default \
+    -f lavfi -i "testsrc2=s=320x180:d=16,drawbox=color=black:t=fill:enable='gte(t,12)'" \
+    -f lavfi -i sine=frequency=550:duration=7 -i "$TMPDIR/voice.wav" \
+    -filter_complex "[3:a]adelay=10000,apad=whole_dur=16[voice];[2:a][voice]amix[a]" \
+    -map 0:v -map 1:v -map "[a]" -disposition:v:0 0 -disposition:v:1 default \
     -c:v mpeg4 -c:a aac "$TMPDIR/demo.mp4"
 cat > "$TMPDIR/test.json" <<'JSON'
 {"version":1,"fps":25,"media":"demo.mp4","cues":[
@@ -310,6 +313,26 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     expected = pixels(temp / "demo.mp4", 3, "0:1")
     assert len(expected) == 320 * 180 * 3 and pixels(frame, 0, "0:v") == expected
 
+    batch = tool("video_frame", times=[5, 1])["content"]
+    assert len(batch) == 4
+    for i, t in enumerate([5, 1]):
+        still = rendered(batch[2*i:], ".png")
+        assert json.loads(batch[2*i]["text"])["start"] == t
+        assert pixels(still, 0, "0:v") == pixels(temp / "demo.mp4", t, "0:1")
+    for args in (dict(times=[]), dict(times=[0]*13), dict(times=[1, 17]), dict(times=[1], time=1)):
+        assert tool("video_frame", **args)["isError"]
+    activity = tool("audio_activity", start=8, duration=7)["content"]
+    assert len(activity) == 1 and activity[0]["type"] == "text"
+    info = json.loads(activity[0]["text"])
+    assert info["audio_track"] == 2 and "path" not in info
+    intervals = info["intervals"]
+    assert intervals[0]["kind"] == "silence" and intervals[0]["start"] == 8
+    assert 9.9 <= intervals[0]["end"] <= 10.1 and intervals[-1]["end"] == 15
+    assert sum(i["end"]-i["start"] for i in intervals if i["kind"] == "speech") > 0.5, intervals
+    assert invoke("detect_scene_changes", start=11, duration=3)["cuts"] == [12]
+    assert invoke("detect_scene_changes", start=13, duration=2)["cuts"] == []
+    print("Ordered frames, voice and silence intervals and 12s cut passed", flush=True)
+
     assert tool("video_clip", start=0, duration=1, path="/bad")["isError"]
     blocks = tool("video_clip", start=1, duration=15)["content"]
     assert len(blocks) == 1 and len(blocks[0]["text"]) < 1024
@@ -325,6 +348,20 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
         ["ffmpeg", "-v", "error", "-i", clip, "-t", "1", "-map", "0:a", "-f", "s16le", "-"]))
     assert abs(sum(a < 0 <= b for a, b in zip(samples, samples[1:])) - 550) < 5
     print("Selected MP4 tracks, full PNG and WAV paths verified", flush=True)
+
+    def streams(path):
+        return json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+            "stream=codec_type,width,height,r_frame_rate", "-of", "json", path]))["streams"]
+
+    assert streams(clip)[0]["r_frame_rate"] == "24/1"
+    options = dict(start=1, duration=2, width=320, height=240, fps=12, audio=False)
+    high, low = [rendered(tool("video_clip", quality=q, **options)["content"], ".mp4")
+                 for q in (10, 40)]
+    assert high.stat().st_size > 2 * low.stat().st_size
+    assert streams(high) == [dict(codec_type="video", width=320, height=180, r_frame_rate="12/1")]
+    for invalid in (dict(quality=52),dict(width=9999),dict(fps=0),dict(height=0)):
+        assert tool("video_clip", start=1, duration=2, **invalid)["isError"]
+    print("Custom aspect, fps, CRF and audio exclusion passed", flush=True)
 
     # Cue 3 is empty on disk. A render must use its unsaved text from the editor.
     invoke("edit_subtitles", revision=project()["revision"],

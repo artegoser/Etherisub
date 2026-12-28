@@ -203,7 +203,12 @@ impl Editor {
     ) -> Result<Reply> {
         if matches!(
             name,
-            "video_stream" | "audio_clip" | "video_clip" | "video_frame"
+            "video_stream"
+                | "audio_clip"
+                | "video_clip"
+                | "video_frame"
+                | "audio_activity"
+                | "detect_scene_changes"
         ) {
             let info = self
                 .playback

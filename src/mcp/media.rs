@@ -20,7 +20,7 @@ const RATE: u32 = 16_000;
 const VIDEO_MAX: u32 = 60;
 const AUDIO_MAX: u32 = 30;
 
-pub fn tools() -> [Value; 4] {
+pub fn tools() -> [Value; 6] {
     let subtitles = json!({"type":"boolean","default":false,"description":"Burn in current editor subtitles, including unsaved edits. Requires FFmpeg with libass."});
     let clip = |name: &str, description: &str, maximum: u32| {
         let mut properties = json!({
@@ -29,7 +29,13 @@ pub fn tools() -> [Value; 4] {
         });
         if name == "audio_clip" {
             properties["inline"] = json!({"type":"boolean","default":true,"description":"Include a native audio block as well as the file path."});
-        } else {
+        } else if name == "video_clip" {
+            properties["width"] = json!({"type":"integer","minimum":16,"maximum":3840,"default":640,"description":"Bounding box width in pixels. Aspect ratio is preserved."});
+            properties["height"] =
+                json!({"type":"integer","minimum":16,"maximum":2160,"default":360});
+            properties["fps"] = json!({"type":"number","minimum":1,"maximum":60,"default":24});
+            properties["quality"] = json!({"type":"integer","minimum":0,"maximum":51,"default":23,"description":"H.264 CRF. Lower values retain more detail."});
+            properties["audio"] = json!({"type":"boolean","default":true});
             properties["subtitles"] = subtitles.clone();
         }
         json!({
@@ -39,6 +45,16 @@ pub fn tools() -> [Value; 4] {
         })
     };
     [
+        clip(
+            "audio_activity",
+            "Estimate speech, silence and other sound on the selected audio track. Returns contiguous absolute intervals in seconds without audio.",
+            AUDIO_MAX,
+        ),
+        clip(
+            "detect_scene_changes",
+            "Detect hard cuts on the selected video track. Returns absolute timestamps in seconds.",
+            VIDEO_MAX,
+        ),
         clip(
             "video_clip",
             "Render a timed MP4 with selected sound if present. Returns an absolute local path for a video reader. Seconds. Read before disconnect or expiry. Requires ffmpeg.",
@@ -51,8 +67,8 @@ pub fn tools() -> [Value; 4] {
         ),
         json!({
             "name":"video_frame",
-            "description":"Extract a full-resolution PNG at time in seconds. Returns a temporary local path plus an inline image up to 45 MiB. Requires ffmpeg.",
-            "inputSchema":{"type":"object","required":["time"],"properties":{"time":{"type":"number","minimum":0},"subtitles":subtitles},"additionalProperties":false}
+            "description":"Extract PNGs at time or times (seconds) in request order. Each path is followed by its image if it fits the shared 45 MiB inline budget. Requires ffmpeg.",
+            "inputSchema":{"type":"object","oneOf":[{"required":["time"]},{"required":["times"]}],"properties":{"times":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"number","minimum":0}},"time":{"type":"number","minimum":0},"subtitles":subtitles},"additionalProperties":false}
         }),
         json!({
             "name":"video_stream",
@@ -76,7 +92,24 @@ struct Range {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame {
-    time: f64,
+    time: Option<f64>,
+    times: Option<Vec<f64>>,
+}
+
+impl Frame {
+    fn parse(args: Value, duration: f64) -> Result<Vec<f64>> {
+        let Self { time, times } = serde_json::from_value(args)?;
+        let times = match (time, times) {
+            (Some(at), None) => vec![at],
+            (None, Some(times)) => times,
+            _ => bail!("Supply time or times"),
+        };
+        ensure!(
+            (1..=12).contains(&times.len()) && times.iter().all(|t| (0.0..duration).contains(t)),
+            "Expected 1 to 12 timestamps within media"
+        );
+        Ok(times)
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,6 +118,28 @@ struct Clip {
     start: f64,
     duration: f64,
     inline: Option<bool>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<f64>,
+    quality: Option<u8>,
+    audio: Option<bool>,
+}
+impl Clip {
+    fn filter(&self) -> Result<String> {
+        let width = self.width.unwrap_or(640);
+        let height = self.height.unwrap_or(360);
+        let fps = self.fps.unwrap_or(24.);
+        ensure!(
+            (16..=3840).contains(&width)
+                && (16..=2160).contains(&height)
+                && (1.0..=60.).contains(&fps)
+                && self.quality.unwrap_or(23) <= 51,
+            "Invalid video dimensions, fps or quality"
+        );
+        Ok(format!(
+            "fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+        ))
+    }
 }
 
 pub struct Source {
@@ -111,24 +166,28 @@ pub fn capture_subtitles(
     if !enabled.as_bool().context("subtitles must be a boolean")? {
         return Ok(None);
     }
-    let (start, end) = if name == "video_frame" {
-        let frame: Frame = serde_json::from_value(args.clone())?;
-        (frame.time, None)
+    let ranges = if name == "video_frame" {
+        Frame::parse(args.clone(), media.duration)?
+            .into_iter()
+            .map(|t| (t, None))
+            .collect()
     } else {
         let clip: Clip = serde_json::from_value(args.clone())?;
-        (
+        vec![(
             clip.start,
             Some(clip.start + clip.duration.min(f64::from(VIDEO_MAX))),
-        )
+        )]
     };
     let cues = project
         .cues
         .iter()
         .filter(|cue| {
-            end.map_or_else(
-                || cue.contains(start),
-                |end| cue.end > start && cue.start < end,
-            )
+            ranges.iter().any(|&(start, end)| {
+                end.map_or_else(
+                    || cue.contains(start),
+                    |end| cue.end > start && cue.start < end,
+                )
+            })
         })
         .cloned()
         .collect();
@@ -163,95 +222,180 @@ impl Source {
             ensure!(self.video.is_some(), "No video loaded");
             return stream(&self.path, serde_json::from_value(args)?);
         }
-        let (start, duration, inline) = if name == "video_frame" {
-            let frame: Frame = serde_json::from_value(args)?;
-            (frame.time, None, true)
-        } else {
-            let clip: Clip = serde_json::from_value(args)?;
-            let maximum = if name == "audio_clip" {
-                AUDIO_MAX
-            } else {
-                VIDEO_MAX
+        let deadline = Instant::now() + Duration::from_secs(22);
+        let mut content = Vec::new();
+        let mut keep =
+            |output: tempfile::TempPath, mut info: Value, inline: Option<Value>| -> Result<()> {
+                info["path"] = json!(output.to_str().context("Unsupported temporary path")?);
+                info["expires_in_seconds"] = json!(super::files::LIFETIME.as_secs());
+                files.keep(client, output)?;
+                content.push(json!({"type":"text","text":info.to_string()}));
+                content.extend(inline);
+                Ok(())
             };
-            ensure!(
-                clip.inline.is_none() || name == "audio_clip",
-                "Only audio supports inline"
-            );
-            ensure!(
-                (0.1..=f64::from(maximum)).contains(&clip.duration),
-                "Invalid duration"
-            );
-            (
-                clip.start,
-                Some(clip.duration.min(self.duration - clip.start)),
-                clip.inline.unwrap_or(true),
-            )
+        if name == "video_frame" {
+            let video = self.video.context("No video loaded")?;
+            let mut budget = 45 * 1024 * 1024;
+            for start in Frame::parse(args, self.duration)? {
+                let output = files.create(".png")?;
+                self.render(video, start, None, &output, deadline)?;
+                let size = output.metadata()?.len();
+                ensure!(size > 0, "No frame at this time");
+                let inline = if size <= budget {
+                    budget -= size;
+                    Some(
+                        json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(std::fs::read(&output)?)}),
+                    )
+                } else {
+                    None
+                };
+                keep(
+                    output,
+                    json!({"start":start,"video_track":video,"subtitles":self.subtitles.is_some(),"inline":inline.is_some()}),
+                    inline,
+                )?;
+            }
+            return Ok(json!({"content":content}));
+        }
+        let mut clip: Clip = serde_json::from_value(args)?;
+        let start = clip.start;
+        let maximum = if matches!(name, "audio_clip" | "audio_activity") {
+            AUDIO_MAX
+        } else {
+            VIDEO_MAX
         };
         ensure!((0.0..self.duration).contains(&start), "Time outside media");
-        let mut info = json!({"start":start,"expires_in_seconds":super::files::LIFETIME.as_secs()});
-        if let Some(duration) = duration {
-            info["duration"] = json!(duration);
-            info["audio_track"] = json!(self.audio);
-        }
-        let mut extra = None;
-        let output = match name {
-            "audio_clip" => {
+        ensure!(
+            (0.1..=f64::from(maximum)).contains(&clip.duration),
+            "Invalid duration"
+        );
+        ensure!(
+            clip.inline.is_none() || name == "audio_clip",
+            "Only audio_clip supports inline"
+        );
+        ensure!(
+            name == "video_clip"
+                || (clip.audio.is_none()
+                    && clip.fps.is_none()
+                    && clip.width.is_none()
+                    && clip.height.is_none()
+                    && clip.quality.is_none()),
+            "Options require video_clip"
+        );
+        clip.duration = clip.duration.min(self.duration - start);
+        let mut info = json!({"start":start,"duration":clip.duration});
+        match name {
+            "audio_clip" | "audio_activity" => {
                 let track = self.audio.context("No audio track selected")?;
-                let pcm = crate::media::audio_excerpt(
-                    &self.path,
-                    track,
-                    start,
-                    duration.context("Missing duration")?,
-                    RATE,
-                )?;
+                let pcm =
+                    crate::media::audio_excerpt(&self.path, track, start, clip.duration, RATE)?;
+                info["audio_track"] = json!(track);
+                if name == "audio_activity" {
+                    info["intervals"] = activity(&pcm, start);
+                    return super::Reply::Text(info).content(files, client);
+                }
                 let bytes = wav(&pcm);
                 let output = files.create(".wav")?;
                 std::fs::write(&output, &bytes)?;
-                if inline {
-                    extra = Some(
-                        json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(bytes)}),
-                    );
-                }
-                output
+                let inline = clip.inline.unwrap_or(true).then(
+                    || json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(bytes)}),
+                );
+                keep(output, info, inline)?;
             }
-            "video_frame" | "video_clip" => {
+            "video_clip" | "detect_scene_changes" => {
                 let video = self.video.context("No video loaded")?;
                 info["video_track"] = json!(video);
-                info["subtitles"] = json!(self.subtitles.is_some());
-                let output = files.create(if duration.is_some() { ".mp4" } else { ".png" })?;
-                render(
-                    &self.path,
-                    video,
-                    self.audio,
-                    start,
-                    duration,
-                    self.subtitles,
-                    &output,
-                )?;
-                if duration.is_none() {
-                    // Leave room for base64 expansion and metadata in the 64 MiB response.
-                    let size = output.metadata()?.len();
-                    ensure!(size > 0, "No frame at this time");
-                    if size <= 45 * 1024 * 1024 {
-                        let bytes = std::fs::read(&output)?;
-                        extra = Some(
-                            json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)}),
-                        );
-                    }
-                    info["inline"] = json!(extra.is_some());
-                } else {
-                    info["has_audio"] = json!(self.audio.is_some());
+                if name == "detect_scene_changes" {
+                    info["cuts"] = json!(self.cuts(video, &clip, deadline)?);
+                    return super::Reply::Text(info).content(files, client);
                 }
-                output
+                let output = files.create(".mp4")?;
+                self.render(video, start, Some(&clip), &output, deadline)?;
+                let audio = self.audio.filter(|_| clip.audio.unwrap_or(true));
+                info["audio_track"] = json!(audio);
+                info["has_audio"] = json!(audio.is_some());
+                info["subtitles"] = json!(self.subtitles.is_some());
+                keep(output, info, None)?;
             }
             _ => bail!("Unknown media tool"),
-        };
-        info["path"] = json!(output.to_str().context("Unsupported temporary path")?);
-        files.keep(client, output)?;
-        let mut content = vec![json!({"type":"text","text":info.to_string()})];
-        content.extend(extra);
+        }
         Ok(json!({"content":content}))
     }
+
+    fn cuts(&self, video: usize, clip: &Clip, deadline: Instant) -> Result<Vec<f64>> {
+        let mut log = tempfile::tempfile()?;
+        let mut command = Command::new("ffmpeg");
+        command
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-ss",
+                &clip.start.to_string(),
+                "-t",
+                &clip.duration.to_string(),
+                "-i",
+            ])
+            .arg(&self.path)
+            .args([
+                "-map",
+                &format!("0:{video}"),
+                "-an",
+                "-vf",
+                "scale=256:-2,select='gt(scene,0.3)',metadata=print:key=lavfi.scene_score:file=-",
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdout(Stdio::from(log.try_clone()?));
+        run_ffmpeg(command, deadline)?;
+        log.rewind()?;
+        let mut data = String::new();
+        log.read_to_string(&mut data)?;
+        data.lines()
+            .filter_map(|s| s.split_once("pts_time:"))
+            .map(|(_, pts)| Ok(clip.start + pts.trim().parse::<f64>()?))
+            .collect()
+    }
+}
+
+// Use the same speech network as synchronization. Low energy is a separate
+// condition: a confident non-speech score alone does not imply silence.
+fn activity(pcm: &[i16], start: f64) -> Value {
+    let mut features = track_sync::AudioFeatures::new(track_sync::Method::Subaligner);
+    let frame = RATE as usize / 50;
+    for (i, samples) in pcm.chunks(frame).enumerate() {
+        let stereo = samples
+            .iter()
+            .map(|&s| [f32::from(s) / 32768.; 2])
+            .collect::<Vec<_>>();
+        features.push((i * frame) as i64, &stereo);
+    }
+    let analysis = features.finish();
+    let mut intervals = Vec::<Value>::new();
+    for (i, samples) in pcm.chunks(frame).enumerate() {
+        let energy =
+            samples.iter().map(|&s| f32::from(s).powi(2)).sum::<f32>() / samples.len() as f32;
+        let kind = if energy < 10000. {
+            "silence"
+        } else if analysis.dialogue_scores()[i] >= 0.5 {
+            "speech"
+        } else {
+            "other"
+        };
+        let at = start + (i * frame) as f64 / f64::from(RATE);
+        let end = at + samples.len() as f64 / f64::from(RATE);
+        if let Some(last) = intervals.last_mut()
+            && last["kind"] == kind
+        {
+            last["end"] = json!(end);
+        } else {
+            intervals.push(json!({"kind":kind,"start":at,"end":end}));
+        }
+    }
+    json!(intervals)
 }
 
 fn resource(uri: String, mime: &str, data: &[u8]) -> Value {
@@ -327,119 +471,134 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
     bytes
 }
 
-fn render(
-    path: &Path,
-    video: usize,
-    audio: Option<usize>,
-    start: f64,
-    duration: Option<f64>,
-    subtitles: Option<Box<Project>>,
-    output: &Path,
-) -> Result<()> {
-    let mut command = Command::new("ffmpeg");
-    let mut filters = Vec::new();
-    if duration.is_some() {
-        filters.push(
-            "fps=24,scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2"
-                .to_owned(),
-        );
-    }
-    // Keep filter filenames constant even if the system temp path contains
-    // characters with special meaning in FFmpeg's filter syntax.
-    let _scratch = if let Some(mut project) = subtitles.filter(|p| !p.cues.is_empty()) {
-        let dir = tempfile::tempdir_in(output.parent().context("Missing output folder")?)?;
-        command.current_dir(dir.path());
-        let mut filter = String::from("ass=clip.ass");
-        if !project.rendering.fonts.is_empty() {
-            let fonts = std::mem::take(&mut std::sync::Arc::make_mut(&mut project.rendering).fonts);
-            let folder = dir.path().join("fonts");
-            std::fs::create_dir(&folder)?;
-            for (i, font) in fonts.iter().enumerate() {
-                std::fs::write(folder.join(format!("{i}.ttf")), font.bytes.as_ref())?;
+impl Source {
+    fn render(
+        &self,
+        video: usize,
+        start: f64,
+        clip: Option<&Clip>,
+        output: &Path,
+        deadline: Instant,
+    ) -> Result<()> {
+        let mut command = Command::new("ffmpeg");
+        let mut filters = Vec::new();
+        if let Some(clip) = clip {
+            filters.push(clip.filter()?);
+        }
+        // Keep filter filenames constant even if the system temp path contains
+        // characters with special meaning in FFmpeg's filter syntax.
+        let _scratch = if let Some(mut project) = self
+            .subtitles
+            .as_deref()
+            .filter(|p| !p.cues.is_empty())
+            .cloned()
+        {
+            let dir = tempfile::tempdir_in(output.parent().context("Missing output folder")?)?;
+            command.current_dir(dir.path());
+            let mut filter = String::from("ass=clip.ass");
+            if !project.rendering.fonts.is_empty() {
+                let fonts =
+                    std::mem::take(&mut std::sync::Arc::make_mut(&mut project.rendering).fonts);
+                let folder = dir.path().join("fonts");
+                std::fs::create_dir(&folder)?;
+                for (i, font) in fonts.iter().enumerate() {
+                    std::fs::write(folder.join(format!("{i}.ttf")), font.bytes.as_ref())?;
+                }
+                filter.push_str(":fontsdir=fonts");
             }
-            filter.push_str(":fontsdir=fonts");
-        }
-        let mut script = Vec::new();
-        if duration.is_some() {
-            crate::formats::encode(&project, crate::formats::Format::Ass, &mut script)?;
+            let mut script = Vec::new();
+            if clip.is_some() {
+                crate::formats::encode(&project, crate::formats::Format::Ass, &mut script)?;
+            } else {
+                crate::formats::write_preview(
+                    &crate::libass::snapshot(&project, start),
+                    &mut script,
+                )?;
+            }
+            std::fs::write(dir.path().join("clip.ass"), script)?;
+            // Seek before decoding, restore project time for libass, then rebase
+            // timestamps for the clip. One filter instance caches glyphs and layouts.
+            filters.push(format!(
+                "settb=AVTB,setpts=PTS+{start}/TB,{filter},setpts=PTS-{start}/TB"
+            ));
+            Some(dir)
         } else {
-            crate::formats::write_preview(&crate::libass::snapshot(&project, start), &mut script)?;
-        }
-        std::fs::write(dir.path().join("clip.ass"), script)?;
-        // Seek before decoding, restore project time for libass, then rebase
-        // timestamps for the clip. One filter instance caches glyphs and layouts.
-        filters.push(format!(
-            "settb=AVTB,setpts=PTS+{start}/TB,{filter},setpts=PTS-{start}/TB"
-        ));
-        Some(dir)
-    } else {
-        None
-    };
-    command
-        .args([
-            "-nostdin",
-            "-y",
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-filter_threads",
-            "2",
-            "-ss",
-            &start.to_string(),
-            "-i",
-        ])
-        .arg(std::path::absolute(path)?)
-        .args([
-            "-map",
-            &format!("0:{video}"),
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-        ]);
-    if !filters.is_empty() {
-        command.args(["-vf", &filters.join(",")]);
-    }
-    if let Some(duration) = duration {
-        command.args(["-t", &duration.to_string()]);
-        if let Some(track) = audio {
-            command.args([
+            None
+        };
+        command
+            .args([
+                "-nostdin",
+                "-y",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-filter_threads",
+                "2",
+                "-ss",
+                &start.to_string(),
+                "-i",
+            ])
+            .arg(std::path::absolute(&self.path)?)
+            .args([
                 "-map",
-                &format!("0:{track}"),
-                "-c:a",
-                "aac",
-                "-ac",
-                "1",
-                "-b:a",
-                "96k",
+                &format!("0:{video}"),
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
             ]);
+        if !filters.is_empty() {
+            command.args(["-vf", &filters.join(",")]);
         }
-        command.args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-maxrate",
-            "2M",
-            "-bufsize",
-            "2M",
-            "-movflags",
-            "+faststart",
-        ]);
-    } else {
-        command.args(["-frames:v", "1", "-c:v", "png", "-update", "1"]);
+        if let Some(clip) = clip {
+            command.args(["-t", &clip.duration.to_string()]);
+            if let Some(track) = self.audio.filter(|_| clip.audio.unwrap_or(true)) {
+                command.args([
+                    "-map",
+                    &format!("0:{track}"),
+                    "-c:a",
+                    "aac",
+                    "-ac",
+                    "1",
+                    "-b:a",
+                    "96k",
+                ]);
+            }
+            command.args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-crf",
+                &clip.quality.unwrap_or(23).to_string(),
+                "-movflags",
+                "+faststart",
+            ]);
+        } else {
+            command.args(["-frames:v", "1", "-c:v", "png", "-update", "1"]);
+        }
+        command
+            .args(["-threads", "2"])
+            .arg(output)
+            .stdout(Stdio::null());
+        run_ffmpeg(command, deadline)?;
+        if clip.is_some() {
+            ensure!(
+                crate::media::probe_video_size(output)?.is_some(),
+                "No video in interval"
+            );
+        }
+        Ok(())
     }
+}
+fn run_ffmpeg(mut command: Command, deadline: Instant) -> Result<()> {
     let mut child = command
-        .args(["-threads", "2"])
-        .arg(output)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .spawn()
         .context("Install ffmpeg to extract video")?;
-    let deadline = Instant::now() + Duration::from_secs(22);
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(status.success(), "FFmpeg failed to render this interval");
@@ -451,12 +610,6 @@ fn render(
             bail!("Video encoding timed out. Try a shorter interval");
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
-    if duration.is_some() {
-        ensure!(
-            crate::media::probe_video_size(output)?.is_some(),
-            "No video in interval"
-        );
     }
     Ok(())
 }

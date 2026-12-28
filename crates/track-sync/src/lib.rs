@@ -196,6 +196,11 @@ pub struct Section {
 }
 
 impl AudioActivity {
+    /// Dialogue scores in chronological order, one per 20 ms analysis frame.
+    pub fn dialogue_scores(&self) -> &[f32] {
+        &self.dialogue
+    }
+
     pub fn align_audio(&self, target: &Self) -> Option<Offset> {
         self.spectrum
             .as_ref()
