@@ -40,6 +40,65 @@ fn stdio_discovery_works_without_an_open_editor() {
     assert_eq!(replies.len(), 6);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(replies[1]["result"]["tools"][0]["name"], "project");
+    let list = replies[1]["result"]["tools"].as_array().unwrap();
+    let schemas = list
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap(), &t["inputSchema"]))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(list.len(), schemas.len(), "Duplicate MCP names");
+    for name in [
+        "project",
+        "edit_subtitles",
+        "get_subtitles",
+        "select",
+        "seek",
+        "undo",
+        "redo",
+        "save",
+        "audio_clip",
+        "video_clip",
+        "video_stream",
+        "video_frame",
+        "audio_activity",
+        "detect_scene_changes",
+        "get_styles",
+        "edit_styles",
+        "edit_keyframes",
+        "get_context",
+        "analyze_subtitles",
+        "checkpoint",
+        "restore_checkpoint",
+        "project_diff",
+        "sync_subtitles",
+        "export_subtitles",
+    ] {
+        let schema = schemas[name];
+        assert_eq!(schema["type"], "object", "{name}");
+        assert_eq!(schema["additionalProperties"], false, "{name}");
+        for key in schema["required"].as_array().into_iter().flatten() {
+            assert!(
+                schema["properties"].get(key.as_str().unwrap()).is_some(),
+                "{name}: {key}"
+            );
+        }
+    }
+    for (name, fields) in [
+        (
+            "video_clip",
+            &["width", "height", "fps", "quality", "audio", "subtitles"][..],
+        ),
+        ("video_frame", &["time", "times", "subtitles"]),
+        ("get_subtitles", &["speaker", "regex", "layer"]),
+        ("edit_subtitles", &["dry_run", "operations"]),
+        ("sync_subtitles", &["method", "apply", "refine", "ids"]),
+    ] {
+        for field in fields {
+            assert!(
+                schemas[name]["properties"].get(field).is_some(),
+                "{name}: {field}"
+            );
+        }
+    }
     assert_eq!(replies[2]["id"], "read");
     assert_eq!(replies[2]["result"]["isError"], true);
     assert_eq!(replies[3]["error"]["code"], -32602);
