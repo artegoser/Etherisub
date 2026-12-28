@@ -167,6 +167,9 @@ fn stdio_discovery_works_without_an_open_editor() {
             );
         }
     }
+    let operations = &schemas["edit_subtitles"]["properties"]["operations"];
+    assert_eq!(operations["minItems"], 1);
+    assert!(operations.get("maxItems").is_none());
     for name in ["video_frame", "video_clip"] {
         let tiled = &schemas[name]["properties"]["tiled"];
         assert_eq!(tiled["type"], "boolean");

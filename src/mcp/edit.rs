@@ -89,7 +89,7 @@ pub fn tool() -> Value {
         "description":"Apply an ordered batch in one undo step to the open project. Read project first for revision and IDs. Times in seconds. Add uses the nearest free layer. Merge at least two cues in time order. Returns affected IDs per operation. Does not save to disk.",
         "inputSchema":{"type":"object","required":["revision","operations"],"additionalProperties":false,"properties":{
             "revision":{"type":"string"},"dry_run":{"type":"boolean","default":false,"description":"Validate and return predicted IDs and changes without modifying the editor."},
-            "operations":{"type":"array","minItems":1,"maxItems":100,"items":{"oneOf":variants}}
+            "operations":{"type":"array","minItems":1,"items":{"oneOf":variants}}
         }}
     })
 }
@@ -101,8 +101,8 @@ impl Batch {
             "The project changed. Read project again before editing."
         );
         ensure!(
-            (1..=100).contains(&self.operations.len()),
-            "Provide 1 to 100 operations"
+            !self.operations.is_empty(),
+            "Provide at least one operation"
         );
         let mut draft = source.clone();
         let mut results = Vec::new();
@@ -326,8 +326,25 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn large_batch_applies_in_order_or_fails_as_a_whole() -> Result<()> {
+        let source = project();
+        let mut ops: Vec<_> = (1..=162)
+            .map(|i| json!({"op":"update","id":2,"text":i.to_string()}))
+            .collect();
+        let (draft, ids) = batch(json!(ops)).apply(&source, "r")?;
+        assert_eq!(ids, vec![vec![2]; 162]);
+        assert_eq!(draft.cues[1].text, "162");
+
+        ops.push(json!({"op":"delete","ids":[999]}));
+        let error = batch(json!(ops)).apply(&source, "r").unwrap_err();
+        assert_eq!(error.to_string(), "Operation 163");
+        assert_eq!(source, project());
+        Ok(())
+    }
+    #[test]
     fn stale_or_invalid_batch_never_commits() {
         let p = project();
+        assert!(batch(json!([])).apply(&p, "r").is_err());
         let ops = json!([{"op":"delete","ids":[1]},{"op":"move","ids":[2,90],"seconds":1}]);
         assert!(batch(ops).apply(&p, "r").is_err());
         assert!(

@@ -524,6 +524,23 @@ with subprocess.Popen([server["command"], *server["args"]], text=True,
     assert tool("export_subtitles", format="ether")["isError"]
     assert not project()["dirty"]
 
+    additions = [dict(op="add", start=i, end=i + 1, text=f"Original {i}") for i in range(20, 182)]
+    added = invoke("edit_subtitles", revision=project()["revision"], operations=additions)
+    ids = [cue_id for [cue_id] in added["ids"]]
+    before = invoke("get_subtitles", limit=200)["cues"]
+    assert len(set(ids)) == 162 and set(ids) <= {c["id"] for c in before}
+    rewrite = [dict(op="update", id=i, text=f"Rewritten {i}") for i in ids]
+    edited = invoke("edit_subtitles", revision=added["revision"], operations=rewrite)
+    assert edited["ids"] == added["ids"]
+    assert invoke("get_subtitles", limit=200)["cues"] == [
+        dict(c, text=f"Rewritten {c['id']}") if c["id"] in ids else c for c in before
+    ]
+    restored = invoke("undo", revision=edited["revision"])
+    assert invoke("get_subtitles", limit=200)["cues"] == before
+    invoke("undo", revision=restored["revision"])  # Remove the fixture cues.
+    assert not project()["dirty"]
+    print("162 subtitle updates reverted in a single undo step", flush=True)
+
     other = subprocess.Popen([server["command"], *server["args"]], text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     with other:
